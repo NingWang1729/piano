@@ -16,6 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import copy
 import os
 import subprocess
 import sys
@@ -448,6 +449,103 @@ def test_training_step_compiles_into_one_graph(distribution):
     result = subprocess.run([sys.executable, '-c', code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == ['1', '0']  # One graph, no graph breaks
+
+
+# ---------------------------------------------------------------------------
+# exact=True: bit for bit as scvi-tools 1.4.2's VAE, from the same seed (initial weights) and the same random state
+# (training step); EXACT_CONFIGS adds continuous covariates (the last number) to CONFIGS' settings
+# ---------------------------------------------------------------------------
+EXACT_CONFIGS = [(3, (), 1, 0), (3, (5,), 2, 0), (1, (), 2, 0), (3, (1, 5), 2, 2)]
+
+
+def exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov, dropout_rate=0.1):
+    return EtudeSCVI(
+        N_GENES, n_batch, n_cats_per_cov, n_layers=n_layers, dropout_rate=dropout_rate, distribution=distribution,
+        n_continuous_cov=n_continuous_cov, exact=True, **ARCH,
+    )
+
+
+def assert_equals_scvi_weights(model, reference):
+    """Every tensor of the model bit-identical to scvi-tools' (converted to the model's names)."""
+    converted = EtudeSCVI.state_dict_from_scvi(reference.state_dict(), model.distribution)
+    state = model.state_dict()
+    assert state.keys() == converted.keys()
+    different = [k for k in state if not torch.equal(state[k], converted[k])]
+    assert not different, f'tensors differ: {different}'
+
+
+@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
+@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers, n_continuous_cov', EXACT_CONFIGS)
+def test_exact_initial_weights_equal_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution):
+    # The same seed gives the same initial weights, and leaves torch's generator in the same state (training goes on
+    # drawing from it), although EtudeSCVI keeps none of scvi-tools' unused layers
+    torch.manual_seed(0)
+    reference = scvi_vae(n_batch, n_cats_per_cov, n_layers, distribution=distribution, n_continuous_cov=n_continuous_cov)
+    reference_next_draw = torch.rand(8)
+    torch.manual_seed(0)
+    model = exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov)
+    assert_equals_scvi_weights(model, reference)
+    assert torch.equal(torch.rand(8), reference_next_draw)
+
+
+def assert_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution, device):
+    # Training mode with dropout: the same dropout masks and latent draw from the same random state, so the same loss
+    # terms, and after an Adam step the same weights, bit for bit
+    torch.manual_seed(0)
+    reference = scvi_vae(n_batch, n_cats_per_cov, n_layers, distribution=distribution, n_continuous_cov=n_continuous_cov)
+    model = exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov)
+    model.load_scvi_state_dict(reference.state_dict())
+    reference, model = reference.to(device), model.to(device)
+    tensors, x, batch_one_hot, covariates = make_batch(n_batch, n_cats_per_cov, device, rate=COUNT_RATE[distribution])
+    continuous = continuous_covariates(x.cpu(), n_continuous_cov).to(device) if n_continuous_cov else None
+    if continuous is not None:
+        tensors['extra_continuous_covs'] = continuous
+    kl_weight = torch.tensor(5 / 400, device=device)  # scVI's KL weight in epoch 5 of its 400-epoch warm-up
+
+    outputs = {}
+    def reference_loss():
+        outputs['reference'] = reference(tensors, loss_kwargs={'kl_weight': kl_weight})[2]
+        return outputs['reference'].loss
+    def model_loss():
+        outputs['model'] = model.loss_terms(x, batch_one_hot, covariates, kl_weight, continuous_covariates=continuous)
+        return outputs['model']['loss']
+    reference_loss_value = train_step(reference, reference_loss)
+    loss = train_step(model, model_loss)
+
+    assert torch.equal(loss, reference_loss_value)
+    assert torch.equal(outputs['model']['reconstruction'], outputs['reference'].reconstruction_loss['reconstruction_loss'])
+    assert torch.equal(outputs['model']['kl'], outputs['reference'].kl_local['kl_divergence_z'])
+    # Every gradient (in the model's names), then the weights after the Adam step
+    reference_gradients = EtudeSCVI.state_dict_from_scvi(
+        {name: p.grad for name, p in reference.named_parameters() if p.grad is not None}, model.distribution)
+    gradients = {name: p.grad for name, p in model.named_parameters()}
+    assert gradients.keys() == reference_gradients.keys()
+    different = [name for name in gradients if not torch.equal(gradients[name], reference_gradients[name])]
+    assert not different, f'gradients differ: {different}'
+    assert_equals_scvi_weights(model, reference)
+
+
+@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
+@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers, n_continuous_cov', EXACT_CONFIGS)
+def test_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution):
+    assert_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution, 'cpu')
+
+
+@GPU
+@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
+@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers, n_continuous_cov', EXACT_CONFIGS)
+def test_exact_training_step_equals_scvi_on_gpu(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution):
+    assert_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution, 'cuda')
+
+
+def test_exact_is_kept_with_the_model():
+    # The flag is part of the model, so a pickled or copied model computes the same way
+    model = EtudeSCVI(N_GENES, 3, exact=True, **ARCH)
+    assert model.exact and not EtudeSCVI(N_GENES, 3, **ARCH).exact
+    assert copy.deepcopy(model).exact
+    # A model pickled before the flag existed reads the class default: not exact
+    del model.exact
+    assert model.exact is False
 
 
 # ---------------------------------------------------------------------------

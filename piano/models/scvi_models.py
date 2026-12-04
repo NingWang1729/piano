@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch.distributions import Normal
+from torch.distributions import Normal, kl_divergence
 
 from piano.models.base_models import Etude
 
@@ -33,7 +33,16 @@ class EtudeSCVI(nn.Module):
     Covariates enter the decoder only, as scvi-tools' defaults: the one-hot batch and categorical covariates are appended
     to the input of every decoder layer, the continuous covariates (raw values, not rescaled) to the latent only, at the
     decoder's input.
+
+    exact=True computes bit for bit as scvi-tools 1.4.2's VAE (on the same device type, without torch.compile and TF32):
+    from the same torch seed it draws the same initial weights and leaves torch's random generator in the same state,
+    and from the same weights and random state a training step gives the same losses and gradients. It reproduces
+    scvi-tools' order of random draws and float operations, which the default (exact=False) does not keep, for speed
+    and a training step that compiles into one graph.
     """
+
+    # Models pickled before exact existed (within a Composer) were not exact
+    exact = False
 
     # scvi-tools key prefixes and this model's names for them
     SCVI_RENAMES = {
@@ -60,8 +69,12 @@ class EtudeSCVI(nn.Module):
         dropout_rate: float = 0.1,
         distribution: str = 'nb',
         n_continuous_cov: int = 0,
+        exact: bool = False,
     ):
         super().__init__()
+
+        # Bit for bit as scvi-tools (see the class docstring)
+        self.exact = bool(exact)
 
         # Likelihood of the counts: NB, or ZINB with a dropout head
         EtudeSCVI._check_distribution(distribution)
@@ -111,6 +124,11 @@ class EtudeSCVI(nn.Module):
         self.encoder_mean = nn.Linear(self.n_hidden, self.latent_size)
         self.encoder_log_var = nn.Linear(self.n_hidden, self.latent_size)
 
+        # exact: scvi-tools' VAE builds a library size encoder next (one hidden layer, then mean and variance heads), unused
+        # with the observed library size; drawing its initial weights keeps the random draws of the layers below aligned
+        if self.exact:
+            self._draw_unused_initial_weights([(self.input_size, self.n_hidden), (self.n_hidden, 1), (self.n_hidden, 1)])
+
         # Decoder layers: one block per hidden layer, each fed the categorical covariates too; the first also reads the
         # continuous covariates, appended to the latent
         blocks = []
@@ -121,10 +139,25 @@ class EtudeSCVI(nn.Module):
         self.decoder_recon = nn.Linear(self.n_hidden, self.input_size)
         self.decoder_recon_act = nn.Softmax(dim=-1)
 
+        # exact: scvi-tools' decoder then builds a per-cell dispersion head, unused with one dispersion per gene and batch
+        if self.exact:
+            self._draw_unused_initial_weights([(self.n_hidden, self.input_size)])
+
         # ZINB only: zero-inflation (dropout) logits per gene from the decoder's last hidden layer (no activation); not
-        # dropout layers, which this decoder does not have
+        # dropout layers, which this decoder does not have. scvi-tools builds this head for NB too (exact draws it)
         if self.distribution == 'zinb':
             self.decoder_dropouts = nn.Linear(self.n_hidden, self.input_size)
+        elif self.exact:
+            self._draw_unused_initial_weights([(self.n_hidden, self.input_size)])
+
+    @staticmethod
+    def _draw_unused_initial_weights(layer_sizes):
+        """
+        Draw and discard the initial weights of linear layers of these (in_size, out_size), in order: building a layer
+        draws from torch's random generator (weight, then bias), so later layers get the draws they would get after it.
+        """
+        for in_size, out_size in layer_sizes:
+            nn.Linear(in_size, out_size)
 
     def _decoder_covariate_columns(self):
         """
@@ -227,8 +260,43 @@ class EtudeSCVI(nn.Module):
         # x < nb_eps is the zero-count test, as in scvi-tools
         return torch.where(x < self.nb_eps, case_zero, case_positive)  # Shape (N, G)
 
+    def _exact_zinb_log_likelihood(self, x, mu, theta, zi_dropout_logits):
+        """
+        The ZINB log likelihood of _zinb_log_likelihood, computed with scvi-tools' operations in its order (exact=True),
+        which gives other float bits. With the dropout logit l, softplus(-l) = -log(1 - pi) and the NB log probability of
+        a zero nb_log_zero:
+            x = 0: softplus(-l + nb_log_zero) - softplus(-l)
+            x > 0: -softplus(-l) + (-l + nb_log_zero) + x * (log(mu) - log(theta + mu)) + lgamma terms
+        (in the second case -l + nb_log_zero - softplus(-l) = nb_log_zero - softplus(l), as in _zinb_log_likelihood).
+        Both are computed for every entry and multiplied by float masks (x < nb_eps, x > nb_eps), then added, rather than
+        picked with torch.where; a NaN or infinity in the unused case therefore propagates, as in scvi-tools.
+        """
+        # The steps are created in scvi-tools' order: autograd adds a tensor's gradients up in an order that follows the
+        # order its uses were created in, which changes the float bits of theta's and mu's gradients
+        softplus_neg_logits = F.softplus(-zi_dropout_logits)  # Shape (N, G)
+        log_theta_eps = torch.log(theta + self.nb_eps)  # Shape (N, G)
+        log_theta_mu = torch.log(theta + mu + self.nb_eps)  # Shape (N, G)
+        # -l plus the NB log probability of a zero count. The logits are negated a second time rather than reusing the
+        # first negation, as scvi-tools does: their gradient then sums the same terms in the same order
+        neg_logits_nb_zero = -zi_dropout_logits + theta * (log_theta_eps - log_theta_mu)  # Shape (N, G)
+
+        case_zero = F.softplus(neg_logits_nb_zero) - softplus_neg_logits  # Shape (N, G)
+        zero_term = torch.mul((x < self.nb_eps).to(torch.float32), case_zero)  # Shape (N, G)
+        case_positive = (
+            -softplus_neg_logits
+            + neg_logits_nb_zero
+            + x * (torch.log(mu + self.nb_eps) - log_theta_mu)
+            + torch.lgamma(x + theta)
+            - torch.lgamma(theta)
+            - torch.lgamma(x + 1)
+        )  # Shape (N, G)
+        positive_term = torch.mul((x > self.nb_eps).to(torch.float32), case_positive)  # Shape (N, G)
+        return zero_term + positive_term  # Shape (N, G)
+
     def _log_likelihood(self, x, mu, theta, x_decoded):
         """Log likelihood per cell and gene of the model's distribution; ZINB reads its dropout logits from x_decoded."""
+        if self.distribution == 'zinb' and self.exact:
+            return self._exact_zinb_log_likelihood(x, mu, theta, self.decoder_dropouts(x_decoded))
         if self.distribution == 'zinb':
             return self._zinb_log_likelihood(x, mu, theta, self.decoder_dropouts(x_decoded))
         return self._nb_log_likelihood(x, mu, theta)
@@ -255,8 +323,11 @@ class EtudeSCVI(nn.Module):
         if continuous_covariates.shape[1] != self.n_continuous_cov:
             raise ValueError(f'Expected {self.n_continuous_cov} continuous covariates, got {continuous_covariates.shape[1]}')
 
-        # Observed library size
+        # Observed library size; exact as scvi-tools, which keeps its log and takes the exponential again (not bitwise
+        # the sum)
         library = x.sum(dim=1, keepdim=True)  # Shape (N, 1)
+        if self.exact:
+            library = torch.exp(torch.log(library))  # Shape (N, 1)
 
         # Encode, then reparameterization trick
         posterior_dist = self.posterior(x)
@@ -266,15 +337,23 @@ class EtudeSCVI(nn.Module):
         x_decoded = self._decode_hidden(posterior_latent, covariates, continuous_covariates)  # Shape (N, H)
         x_bar = self._expression_proportions(x_decoded)  # Shape (N, G)
 
-        # Parameterize NB: mean from the library size, inverse dispersion from the batch
+        # Parameterize NB: mean from the library size, inverse dispersion from the batch. exact selects the batch's
+        # column with F.linear, as scvi-tools: the same values, but its gradient is another matmul
         nb_mu = library * x_bar  # Shape (N, G)
-        nb_theta = torch.exp(batch_one_hot @ self.log_dispersion.T)  # Shape (N, B) @ (B, G)
+        if self.exact:
+            nb_theta = torch.exp(F.linear(batch_one_hot, self.log_dispersion))  # Shape (N, B) x (G, B)^T -> (N, G)
+        else:
+            nb_theta = torch.exp(batch_one_hot @ self.log_dispersion.T)  # Shape (N, B) @ (B, G)
 
-        # Per-cell losses
+        # Per-cell losses; exact takes the KL from torch.distributions and adds scvi-tools' zero library KL term
         reconstruction = -self._log_likelihood(x, nb_mu, nb_theta, x_decoded).sum(dim=-1)  # Shape (N,)
-        kl = self._kl_to_standard_normal(posterior_dist)  # Shape (N,)
-
-        loss = torch.mean(reconstruction + kl_weight * kl)
+        if self.exact:
+            standard_normal = Normal(torch.zeros_like(posterior_latent), torch.ones_like(posterior_latent))
+            kl = kl_divergence(posterior_dist, standard_normal).sum(dim=-1)  # Shape (N,)
+            loss = torch.mean(reconstruction + (kl_weight * kl + torch.zeros_like(kl)))
+        else:
+            kl = self._kl_to_standard_normal(posterior_dist)  # Shape (N,)
+            loss = torch.mean(reconstruction + kl_weight * kl)
         return {'loss': loss, 'reconstruction': reconstruction, 'kl': kl}
 
     def _parse_augmented_matrix(self, x_aug):
