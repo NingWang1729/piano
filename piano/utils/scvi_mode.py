@@ -45,6 +45,13 @@ SCVI_DEFAULTS = {
     'matmul_precision': 'high',  # TF32 on Ampere and newer GPUs; scvi-tools trains in FP32
 }
 
+# Exact scVI mode (Composer(mode='scvi', exact=True)), bit-identical to scvi-tools: its defaults are SCVI_DEFAULTS but for
+# the matmul precision, FP32 as in scvi-tools (compile_model defaults to False there too, see Composer)
+EXACT_SCVI_DEFAULTS = {**SCVI_DEFAULTS, 'matmul_precision': 'highest'}
+
+# Cells per minibatch of scvi-tools' get_latent_representation (scvi.settings.batch_size), which exact scVI mode uses
+SCVI_INFERENCE_BATCH_SIZE = 128
+
 # scVI trains on this fraction of the cells and keeps the rest for validation
 SCVI_TRAIN_FRACTION = 0.9
 

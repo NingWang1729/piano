@@ -26,7 +26,7 @@ import pickle
 import random
 import warnings
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from typing import Iterable, Literal, Union, List
 
@@ -37,14 +37,14 @@ import pandas as pd
 import torch
 from scipy.sparse import issparse
 from torch.cuda import nvtx
-from torch.utils.data import DataLoader
+from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 from tqdm import tqdm
 
 from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI
-from piano.utils.covariates import encode_categorical_covariates, encode_sparse_continuous_covariates, get_unseen_values
+from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates, get_unseen_values
 from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch
-from piano.utils.scvi_mode import SCVI_ADAM_EPS, SCVI_DEFAULTS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_max_epochs, scvi_split, scvi_split_sizes
+from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, SCVI_INFERENCE_BATCH_SIZE, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_max_epochs, scvi_split, scvi_split_sizes
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES, highly_variable_genes, read_gene_set_genes, _uses_hvg_selection, _select_hvgs_within_gene_set, _warn_n_top_genes_above_gene_set
 
 # Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
@@ -70,6 +70,9 @@ PIANO_DEFAULTS = {
 SCVI_MODE_FIXED_SETTINGS = (
     'batchnorm_eps', 'batchnorm_momentum', 'epsilon', 'min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate',
 )
+
+# Cells per minibatch of get_latent_representation, unless given (exact scVI mode: scvi_mode.SCVI_INFERENCE_BATCH_SIZE)
+DEFAULT_INFERENCE_BATCH_SIZE = 4096
 
 # Memory mode used instead of each GPU memory mode when no CUDA GPU is available: the CPU mode with the same data layout
 CPU_FALLBACK_MEMORY_MODES = {'GPU': 'CPU', 'SparseGPU': 'SparseCPU'}
@@ -190,6 +193,8 @@ class _ComposerUnpickler(pickle.Unpickler):
 
 
 class Composer():
+    # Composers pickled before exact scVI mode existed were not exact
+    exact = False
     # Composers pickled before history existed have none
     history = None
 
@@ -207,8 +212,9 @@ class Composer():
         # Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning
         memory_mode: Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'] = 'GPU',
         # Compile the training step with torch.compile, on a CUDA GPU or the CPU. On the CPU, compilation needs a C++
-        # compiler (as torch finds it: $CXX, else g++, or clang++ on macOS), else a RuntimeError at creation
-        compile_model: bool = True,
+        # compiler (as torch finds it: $CXX, else g++, or clang++ on macOS), else a RuntimeError at creation. None (default)
+        # compiles, except with exact=True, whose training is bit-identical to scvi-tools' only uncompiled
+        compile_model: bool | None = None,
         # Each column must hold one kind of value (number, str, bool, or one other type), else a ValueError at creation;
         # missing values and the unlabeled value are not a kind, so e.g. [1, 2, 'Unknown'] is accepted; int mixed with
         # float warns, since equal values such as 1 and 1.0 share one category; a column with no labeled values (only
@@ -231,6 +237,13 @@ class Composer():
         # categorical covariates
         mode: Literal['piano', 'scvi'] = 'piano',
         batch_key: str = None,
+        # scVI mode only: train bit-identically to scvi-tools 1.4.2 (README, "Exact scVI mode"): the same weights,
+        # per-epoch metrics (history), early-stopping epoch and latent representation as scvi.model.SCVI with the same
+        # AnnData, settings and seed (random_seed as scvi.settings.seed), on the same device type. Slower: uncompiled,
+        # FP32. Needs one training AnnData with no missing or unlabeled categorical values, a random_seed and shuffle=True;
+        # compile_model=True and matmul_precision='high' raise. Encodes categories in pandas' category order, as scvi-tools;
+        # trains with scvi-tools' cuDNN settings, so deterministic has no effect on training
+        exact: bool = False,
 
         # Gene selection
         flavor: str = 'seurat_v3',  # Only Seurat V3 is supported (for multiple AnnDatas)
@@ -300,7 +313,7 @@ class Composer():
         # Float32 matmul precision of train, get_latent_representation and get_counterfactual (any case): 'high' (TF32 on
         # Ampere and newer GPUs; the same as 'highest' on the CPU) or 'highest' (FP32). Set only while these run, then the
         # caller's setting is restored; it is process-wide, so other threads see it during a call
-        matmul_precision: Literal['highest', 'high'] | None = None,  # 'high' in both modes
+        matmul_precision: Literal['highest', 'high'] | None = None,  # 'high' in both modes ('highest' in exact scVI mode)
 
         # Reproducibility
         deterministic: bool | None = True,
@@ -312,6 +325,7 @@ class Composer():
     ):
         self._init_params = self._inspect_init_params(locals())
         self._init_mode(self._init_params)
+        self._init_exact(self._init_params)
         self._init_pipeline_flags()
         self._init_hardware(self._init_params)
         self._init_data_config(self._init_params)
@@ -380,6 +394,34 @@ class Composer():
             if params[key] != defaults[key].default:
                 raise ValueError(f"{key} has no meaning in scVI mode, which uses scVI's own values: leave it at its default")
 
+    def _init_exact(self, params):
+        """Set exact, raising at creation for settings that exact scVI mode cannot honour."""
+        self.exact = params['exact']
+        if not self.exact:
+            return
+        if self.mode != 'scvi':
+            raise ValueError("exact=True reproduces scvi-tools' training, so it needs mode='scvi' (with batch_key): set "
+                             "mode='scvi', or leave exact=False")
+        if params['compile_model']:
+            raise ValueError("exact=True trains uncompiled, as compiled training is not bit-identical to scvi-tools': "
+                             "pass compile_model=False or leave it as None")
+        if str(params['matmul_precision']).lower() == 'high':
+            raise ValueError("exact=True trains with FP32 matmuls, as scvi-tools does (TF32 changes the results): pass "
+                             "matmul_precision='highest' or leave it as None")
+        self._check_exact_random_seed(params['random_seed'])
+        if not params['shuffle']:
+            raise ValueError("exact=True shuffles the training cells as scvi-tools does: leave shuffle=True")
+        if isinstance(params['adata'], (list, tuple)) and len(params['adata']) != 1:
+            raise ValueError("exact=True needs one AnnData, as scvi-tools trains on one (its categories in that AnnData's "
+                             "order): concatenate the training AnnDatas first")
+
+    @staticmethod
+    def _check_exact_random_seed(random_seed):
+        """Raise unless random_seed is a seed scvi-tools accepts (scvi.settings.seed): an integer from 0 to 2**32 - 1."""
+        if not isinstance(random_seed, numbers.Integral) or isinstance(random_seed, bool) or not 0 <= random_seed < 2**32:
+            raise ValueError(f"exact=True reproduces a seeded scvi-tools run, so random_seed must be an integer from 0 to "
+                             f"2**32 - 1 (scvi.settings.seed), not {random_seed!r}")
+
     def _warn_batch_key_without_effect(self):
         """Warn that batch_key is unused in PIANO mode, where every categorical covariate is treated alike."""
         if self.batch_key is not None:
@@ -394,7 +436,7 @@ class Composer():
         Replace the settings left as None by the mode's defaults: PIANO_DEFAULTS, or scVI's (SCVI_DEFAULTS, and scVI's
         number of epochs for the training cells). Needs the training AnnDatas, for the number of cells.
         """
-        defaults = SCVI_DEFAULTS if self.mode == 'scvi' else PIANO_DEFAULTS
+        defaults = {'piano': PIANO_DEFAULTS, 'scvi': EXACT_SCVI_DEFAULTS if self.exact else SCVI_DEFAULTS}[self.mode]
         for key, value in defaults.items():
             if params[key] is None:
                 params[key] = value
@@ -411,7 +453,8 @@ class Composer():
 
     def _init_hardware(self, params):
         self.memory_mode = self._canonical_memory_mode(params['memory_mode'])
-        self.compile_model = params['compile_model']
+        # None compiles, except in exact scVI mode (checked in _init_exact)
+        self.compile_model = (not self.exact) if params['compile_model'] is None else params['compile_model']
         if torch.cuda.is_available():
             self.device = 'cuda'
         else:
@@ -532,6 +575,8 @@ class Composer():
             self._check_continuous_covariates(adata, index)
             self._check_sparse_continuous_covariates(adata, index)
         self._check_categorical_covariates_have_labels()
+        if self.exact:
+            self._check_exact_categorical_labels(self.adata[0])
         # After the checks, so a column that raises does not also warn
         for index, adata in enumerate(self.adata):
             self._warn_missing_categorical_covariate_values(adata, index)
@@ -547,6 +592,23 @@ class Composer():
         self.categorical_mask = None
         self.train_adataset = None
         self.train_adata_loader = None
+
+    def _check_exact_categorical_labels(self, adata):
+        """
+        Raise if a categorical covariate (batch_key included) has missing values or the unlabeled value: PIANO encodes
+        them as zeros, scvi-tools as a category of their own (or fails), so exact training cannot match. The unlabeled
+        value is also refused as an unused category of a pandas Categorical, which would get a code of its own.
+        """
+        for column in self.categorical_covariate_keys:
+            values = adata.obs[column]
+            categories = values.cat.categories.astype(str) if isinstance(values.dtype, pd.CategoricalDtype) else []
+            if values.isna().any() or (values.astype(str) == self.unlabeled).any() or self.unlabeled in categories:
+                raise ValueError(
+                    f"exact=True needs a label for every cell, but obs column '{column}' has missing values or the "
+                    f"unlabeled value '{self.unlabeled}' (as a value or a category), which scvi-tools treats differently: "
+                    f"fill them with a category of their own (or, if '{self.unlabeled}' is a real category, pass another "
+                    f"unlabeled)"
+                )
 
     def _check_sparse_continuous_covariate_keys(self, memory_mode):
         """
@@ -1381,7 +1443,7 @@ class Composer():
         self,
         adata=None,
         memory_mode: Union[Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'] | None] = None,
-        batch_size: int = 4096,
+        batch_size: int | None = None,
         mc_samples: int = 0,
     ):
         """
@@ -1393,6 +1455,8 @@ class Composer():
         :param memory_mode: Memory mode for the data. Default (None) uses the Composer's memory mode. Without a CUDA GPU,
             'GPU' and 'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning. 'GPU' and 'SparseGPU' use 0 DataLoader
             workers for this call, with a warning if the Composer has num_workers > 0.
+        :param batch_size: Cells per minibatch. None (default): 4096, or in exact scVI mode 128, scvi-tools' own, as the
+            minibatch size can change the float bits of the results (another size may not be bit-identical).
         :param mc_samples: 0 (default) returns each cell's posterior mean, which is deterministic. A positive number returns
             the average of that many random draws from each cell's posterior; mc_samples=1 gives one draw, which differs from
             call to call by about the posterior's standard deviation.
@@ -1417,9 +1481,11 @@ class Composer():
         random weights.
 
         Runs the model with torch's float32 matmul precision set to the Composer's matmul_precision (by default 'high',
-        TF32 on Ampere and newer GPUs, in both modes), then restores the caller's setting.
+        TF32 on Ampere and newer GPUs, in both modes; 'highest' in exact scVI mode), then restores the caller's setting.
         """
         self._check_model_is_ready()  # First: nothing below can succeed without a model
+        if batch_size is None:
+            batch_size = SCVI_INFERENCE_BATCH_SIZE if self.exact else DEFAULT_INFERENCE_BATCH_SIZE
         self._warn_untrained_model()
         self._check_mc_samples(mc_samples)
         memory_mode = self._get_inference_memory_mode(memory_mode)
@@ -1444,7 +1510,9 @@ class Composer():
             sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
         )
         # Only the model's passes run matmuls; the checks and warnings above keep pointing at the user's call
-        with self._matmul_precision_scope():
+        # Exact scVI mode also with scvi-tools' cuDNN settings, as its inference runs after training
+        backend_settings = self._scvi_tools_backend_settings() if self.exact else nullcontext()
+        with self._matmul_precision_scope(), backend_settings:
             latent_space = self.model.get_latent_representation(
                 adata_loader, mc_samples=mc_samples,
             )
@@ -2110,7 +2178,9 @@ class Composer():
 
         # Encode covariates
         obs_list = [_.obs for _ in self.adata]
-        self.counterfactual_categorical_covariates, self.obs_encoding_dict, self.obs_decoding_dict = encode_categorical_covariates(obs_list, self.categorical_covariate_keys, self.unlabeled)
+        # exact scVI mode numbers the categories as scvi-tools does (pandas' category order), on its single AnnData
+        encode = encode_categorical_covariates_as_pandas if self.exact else encode_categorical_covariates
+        self.counterfactual_categorical_covariates, self.obs_encoding_dict, self.obs_decoding_dict = encode(obs_list, self.categorical_covariate_keys, self.unlabeled)
         self.sparse_continuous_covariates_dict = encode_sparse_continuous_covariates(obs_list, self.sparse_continuous_covariate_keys)
 
         # Save number of covariate dimensions
@@ -2151,7 +2221,8 @@ class Composer():
 
         With a random_seed, the initial weights come from torch's CPU generator seeded with random_seed in a forked RNG,
         so they do not depend on earlier random draws and the caller's torch RNG state is left unchanged. With
-        random_seed=None, the model is built from the caller's torch RNG.
+        random_seed=None, the model is built from the caller's torch RNG. In exact scVI mode, the generator's state after
+        building the model is kept: training goes on from it, as scvi-tools' training goes on from its seeded generator.
         """
         if not self.prepared_data:
             print("Warning: Data not prepared. Calling self.prepare_data()")
@@ -2179,6 +2250,9 @@ class Composer():
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(self.random_seed)
                 self.model = self._build_model(model_kwargs)
+                if self.exact:
+                    # A numpy copy, which a Composer pickle may hold (see _COMPOSER_PICKLE_GLOBALS)
+                    self.exact_training_rng_state = torch.random.default_generator.get_state().numpy()
         # The weights are built on the CPU above and moved afterwards, so they do not depend on the device
         self._move_model_to_device(self.device)
         print(
@@ -2212,7 +2286,7 @@ class Composer():
         return EtudeSCVI(
             self.input_size, n_categories[0], n_categories[1:], n_hidden=model_kwargs['n_hidden'],
             latent_size=model_kwargs['latent_size'], n_layers=model_kwargs['n_layers'], dropout_rate=model_kwargs['dropout_rate'],
-            distribution=model_kwargs['distribution'], n_continuous_cov=len(self.continuous_covariate_keys),
+            distribution=model_kwargs['distribution'], n_continuous_cov=len(self.continuous_covariate_keys), exact=self.exact,
         )
 
     def deepcopy_model(self):
@@ -2223,7 +2297,7 @@ class Composer():
     def train(self, early_stopping_metric='ref'):
         """
         Train the model. Runs with torch's float32 matmul precision set to the Composer's matmul_precision (by default
-        'high', TF32 on Ampere and newer GPUs, in both modes), so the train step is also
+        'high', TF32 on Ampere and newer GPUs, in both modes; 'highest' in exact scVI mode), so the train step is also
         compiled with it, then restores the caller's setting, also on an exception. early_stopping_metric (PIANO mode) is
         the training loss that early stopping monitors; scVI mode monitors the validation ELBO, as scVI does, so it must
         keep the default there.
@@ -2238,6 +2312,12 @@ class Composer():
                     "early_stopping_metric cannot be chosen in scVI mode, whose early stopping monitors the validation ELBO, "
                     "as scVI's: leave it at its default"
                 )
+            if not self.prepared_model:
+                print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
+                self.prepare_model(**self.model_kwargs)
+            if self.exact:
+                with self._exact_random_state(), self._scvi_tools_backend_settings():
+                    return self._train_scvi()
             return self._train_scvi()
 
         # Check the metric before any training, checkpoint or NVTX range
@@ -2433,18 +2513,53 @@ class Composer():
         for name, value in metrics.items():
             self.history.setdefault(name, []).append(value)
 
+    @contextmanager
+    def _exact_random_state(self):
+        """
+        Exact scVI mode: inside the with block, torch's CPU generator is in its state after building the model
+        (prepare_model) and this device's CUDA generator is seeded with random_seed, as after scvi.settings.seed and
+        scvi.model.SCVI(...): training draws (shuffling, dropout, posterior samples) then follow scvi-tools'. The caller's
+        generators are restored on exit, so training is repeatable and leaves the caller's random state unchanged.
+        """
+        cuda_devices = [torch.device(self.device)] if torch.device(self.device).type == 'cuda' else []
+        with torch.random.fork_rng(devices=cuda_devices):
+            torch.random.default_generator.set_state(torch.from_numpy(self.exact_training_rng_state))
+            if cuda_devices:
+                with torch.cuda.device(cuda_devices[0]):
+                    torch.cuda.manual_seed(self.random_seed)
+            yield
+
+    @contextmanager
+    def _scvi_tools_backend_settings(self):
+        """
+        Exact scVI mode: inside the with block, torch's cuDNN and determinism settings are those scvi-tools trains with
+        (cudnn.deterministic and cudnn.benchmark on, no torch.use_deterministic_algorithms), whatever deterministic is;
+        the caller's settings are restored on exit. They are process-wide, so other threads see them during the block.
+        """
+        caller_settings = (torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark,
+                           torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled())
+        torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, True
+        torch.use_deterministic_algorithms(False)
+        try:
+            yield
+        finally:
+            torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = caller_settings[:2]
+            torch.use_deterministic_algorithms(caller_settings[2], warn_only=caller_settings[3])
+
     def _initialize_scvi_training(self):
         """Split the cells as scVI does (train_indices, validation_indices), then build their loaders and the optimizer."""
-        if not self.prepared_model:
-            print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
-            self.prepare_model(**self.model_kwargs)
         self._make_checkpoint_dir()
 
         # scVI's split; the validation loader reads its cells in order, as scVI's does
         self.train_indices, self.validation_indices = scvi_split(len(self.train_adataset), self.batch_size, self.drop_last, self.random_seed)
-        seed_worker, dataloader_generator = self.set_determinism()
-        train_loader = self._get_subset_loader(self.train_indices, self.shuffle, self.drop_last, seed_worker, dataloader_generator)
-        validation_loader = self._get_subset_loader(self.validation_indices, False, False, seed_worker, dataloader_generator)
+        if self.exact:
+            # Not reseeded: training goes on from the random state of _exact_random_state
+            train_loader = self._get_exact_subset_loader(self.train_indices, shuffle=True, drop_last=self.drop_last)
+            validation_loader = self._get_exact_subset_loader(self.validation_indices, shuffle=False, drop_last=False)
+        else:
+            seed_worker, dataloader_generator = self.set_determinism()
+            train_loader = self._get_subset_loader(self.train_indices, self.shuffle, self.drop_last, seed_worker, dataloader_generator)
+            validation_loader = self._get_subset_loader(self.validation_indices, False, False, seed_worker, dataloader_generator)
 
         print(
             f'Training in scVI mode on {len(self.train_indices)} cells ({len(self.validation_indices)} for validation) using '
@@ -2466,6 +2581,22 @@ class Composer():
             worker_init_fn=worker_init_fn,
             generator=generator,
             persistent_workers=self.num_workers > 0,
+            pin_memory=(self.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
+        )
+
+    def _get_exact_subset_loader(self, indices, shuffle, drop_last):
+        """
+        DataLoader over the given cells of the training dataset in minibatches of batch_size, drawing its random numbers
+        as scvi-tools' loaders do: each iteration draws the loader's base seed from torch's CPU generator, then, when
+        shuffling, torch's RandomSampler draws its own seed from it and permutes the cells with a generator of that seed.
+        So the loader has no generator of its own, and no persistent workers (which would draw the base seed only once).
+        """
+        subset = SubsetAnnDataset(self.train_adataset, indices, device=self._get_sampler_device(self.memory_mode))
+        order = RandomSampler(subset) if shuffle else SequentialSampler(subset)
+        return DataLoader(
+            subset, batch_size=None, num_workers=self.num_workers,
+            sampler=BatchSampler(order, batch_size=self.batch_size, drop_last=drop_last),
+            persistent_workers=False,
             pin_memory=(self.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
         )
 
