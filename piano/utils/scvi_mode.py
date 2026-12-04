@@ -20,6 +20,7 @@ import math
 import warnings
 
 import numpy as np
+import torch
 
 # Composer settings in scVI mode (Composer(mode='scvi')) when not passed: those of scvi.model.SCVI and its train() in
 # scvi-tools 1.4.2, except the architecture, the batch size and the matmul precision (larger and faster, with equivalent
@@ -99,4 +100,86 @@ def scvi_kl_weight(epoch, n_annealing_epochs, min_kl_weight, max_kl_weight):
     """
     if epoch >= n_annealing_epochs:
         return max_kl_weight
-    return min_kl_weight + (max_kl_weight - min_kl_weight) * epoch / n_annealing_epochs
+    # In scvi-tools' order of operations, so the float rounding is the same: the fraction of the warm-up done first
+    return (max_kl_weight - min_kl_weight) * (epoch / n_annealing_epochs) + min_kl_weight
+
+
+class ScviEpochMetrics:
+    """
+    One epoch's metrics of a set of cells ('train' or 'validation'), computed as scvi-tools 1.4.2 does, so they match
+    its model.history_ to the bit: per metric, float32 sums over the minibatches, in minibatch order, divided at the end
+    by a float32 count. add() takes each minibatch's losses from EtudeSCVI.training_step ('loss', the mean loss, and
+    the per-batch sums 'reconstruction' and 'kl'); compute() returns the epoch's values as Python floats (float32 values).
+    """
+
+    def __init__(self, device):
+        # The counts are float32, as scvi-tools': exact up to 2**24 cells
+        def zero(dtype=torch.float32):
+            return torch.zeros((), dtype=dtype, device=device)
+        self.reconstruction, self.n_reconstruction = zero(), zero()
+        self.kl, self.n_kl = zero(), zero()
+        # The global KL term of scvi-tools' loss is 0 in this model, but it enters the ELBO, so it is summed too
+        self.kl_global, self.n_batches = zero(), zero()
+        # The mean loss weighted by the batch size; its count is an integer
+        self.loss, self.n_loss = zero(), zero(torch.int64)
+
+    def add(self, losses, n_cells):
+        """Add a minibatch of n_cells cells (a Python int)."""
+        self.reconstruction += losses['reconstruction']
+        self.n_reconstruction += n_cells
+        self.kl += losses['kl']
+        self.n_kl += n_cells
+        # 0 * loss, not a constant: a loss that is not finite makes the global KL term (and so the ELBO) NaN, as in scvi-tools
+        self.kl_global += 0 * losses['loss']
+        self.n_batches += 1
+        self.loss += losses['loss'] * n_cells
+        self.n_loss += n_cells
+
+    def compute(self, name, n_cells):
+        """
+        The epoch's metrics, named as scvi-tools' (e.g. 'elbo_train' for name='train'): the mean reconstruction loss and
+        KL divergence per cell, their sum plus the global KL term over n_cells (the cells of the set) as the ELBO, and the
+        loss averaged over cells. Python floats.
+        """
+        reconstruction = self.reconstruction / self.n_reconstruction
+        kl = self.kl / self.n_kl
+        kl_global = self.kl_global / self.n_batches
+        # max(n_cells, 1): scvi-tools' guard against an empty set
+        elbo = torch.add(torch.add(reconstruction, kl), torch.mul(1 / max(n_cells, 1), kl_global))
+        loss = self.loss / self.n_loss
+        metrics = {
+            f'{name}_loss': loss, f'elbo_{name}': elbo, f'reconstruction_loss_{name}': reconstruction,
+            f'kl_local_{name}': kl, f'kl_global_{name}': kl_global,
+        }
+        return {key: value.item() for key, value in metrics.items()}
+
+
+class ScviEarlyStopping:
+    """
+    scvi-tools' early stopping on the validation ELBO (Lightning's, minimising): an epoch improves when its ELBO plus
+    min_delta is below the best so far, compared in float32 as scvi-tools does; training stops after patience epochs in a
+    row without improvement, or at once on an ELBO that is not finite.
+    """
+
+    def __init__(self, min_delta, patience):
+        self.min_delta = min_delta
+        self.patience = patience
+        # On the CPU, as scvi-tools keeps it; the float32 comparison gives the same result on any device
+        self.best = torch.tensor(math.inf, dtype=torch.float32)
+        self.n_epochs_no_improvement = 0
+        self.last_elbo_is_finite = True
+
+    def record(self, validation_elbo):
+        """Record an epoch's validation ELBO (a Python float holding a float32 value)."""
+        current = torch.tensor(validation_elbo, dtype=torch.float32)
+        self.last_elbo_is_finite = bool(torch.isfinite(current))
+        if not self.last_elbo_is_finite:
+            return
+        if torch.lt(current + self.min_delta, self.best):
+            self.best, self.n_epochs_no_improvement = current, 0
+        else:
+            self.n_epochs_no_improvement += 1
+
+    def should_stop(self):
+        """Whether training stops after the epochs recorded so far."""
+        return not self.last_elbo_is_finite or self.n_epochs_no_improvement >= self.patience

@@ -27,7 +27,7 @@ from scipy.sparse import csr_matrix
 
 from piano import Composer
 from piano.models import EtudeSCVI
-from piano.utils.scvi_mode import scvi_kl_weight, scvi_max_epochs, scvi_split_sizes
+from piano.utils.scvi_mode import ScviEarlyStopping, scvi_kl_weight, scvi_max_epochs, scvi_split_sizes
 
 N_CELLS = 200
 N_GENES = 50
@@ -133,13 +133,15 @@ def test_split_sizes_match_scvi(n_cells, batch_size, drop_last):
     assert scvi_split_sizes(n_cells, batch_size, drop_last) == tuple(expected)
 
 
-@pytest.mark.parametrize('n_annealing_epochs', [400, 5])
-def test_kl_weight_matches_scvi(n_annealing_epochs):
-    # Constant within an epoch, linear in the epoch index, then the maximum
+@pytest.mark.parametrize('n_annealing_epochs', [400, 5, 7])
+@pytest.mark.parametrize('min_kl_weight, max_kl_weight', [(0.0, 1.0), (0.1, 0.7)])
+def test_kl_weight_matches_scvi(n_annealing_epochs, min_kl_weight, max_kl_weight):
+    # Constant within an epoch, linear in the epoch index, then the maximum; to the bit, also for weights whose float
+    # rounding depends on the order of operations
     trainingplans = pytest.importorskip('scvi.train._trainingplans')
     for epoch in range(12):
-        expected = trainingplans._compute_kl_weight(epoch, 0, n_annealing_epochs, None, 1.0, 0.0)
-        assert scvi_kl_weight(epoch, n_annealing_epochs, 0.0, 1.0) == pytest.approx(expected)
+        expected = trainingplans._compute_kl_weight(epoch, 0, n_annealing_epochs, None, max_kl_weight, min_kl_weight)
+        assert scvi_kl_weight(epoch, n_annealing_epochs, min_kl_weight, max_kl_weight) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -332,6 +334,101 @@ def test_training_runs_at_the_composers_matmul_precision(tmp_path, matmul_precis
         assert torch.get_float32_matmul_precision() == 'medium'
     finally:
         torch.set_float32_matmul_precision(previous)
+
+
+# ---------------------------------------------------------------------------
+# Per-epoch metrics as scvi-tools computes and names them (Composer.history), and its early stopping
+# ---------------------------------------------------------------------------
+TRAINING_METRICS = {'train_loss', 'elbo_train', 'reconstruction_loss_train', 'kl_local_train', 'kl_global_train'}
+VALIDATION_METRICS = {'validation_loss', 'elbo_validation', 'reconstruction_loss_validation', 'kl_local_validation',
+                      'kl_global_validation'}
+
+
+@pytest.mark.parametrize('early_stopping, expected', [(False, TRAINING_METRICS),
+                                                      (True, TRAINING_METRICS | VALIDATION_METRICS)])
+def test_history_has_each_epochs_metrics(tmp_path, early_stopping, expected):
+    # The validation metrics only when the validation set is scored (with early stopping), as in scvi-tools
+    pianist = make_composer(tmp_path, max_epochs=3, early_stopping=early_stopping, patience=10)
+    assert pianist.history is None  # Before training
+    pianist.run_pipeline()
+    assert set(pianist.history) == expected
+    assert all(len(values) == 3 and all(np.isfinite(values)) for values in pianist.history.values())
+    # The ELBO is the mean reconstruction loss plus the mean KL divergence (float32), the global KL term is 0
+    for name in ('train', 'validation') if early_stopping else ('train',):
+        rec, kl = (np.float32(pianist.history[f'{k}_{name}']) for k in ('reconstruction_loss', 'kl_local'))
+        assert (np.float32(pianist.history[f'elbo_{name}']) == rec + kl).all()
+        assert pianist.history[f'kl_global_{name}'] == [0.0, 0.0, 0.0]
+
+
+@pytest.mark.parametrize('name, training, n_cells', [('train', True, 180), ('validation', False, 20)])
+def test_history_holds_float32_means_over_cells(tmp_path, name, training, n_cells):
+    # Each minibatch's summed losses (and its mean loss, weighted by the batch size) are added up in float32 in
+    # minibatch order and divided by the number of cells of the set (scVI's split), as scvi-tools does
+    pianist = make_composer(tmp_path, max_epochs=1, early_stopping=True, patience=10)
+    pianist.prepare_data()
+    pianist.prepare_model()
+    batches = []
+    training_step = pianist.model.training_step
+    def recording_training_step(batch, kld_weight, adv_weight=None):
+        losses = training_step(batch, kld_weight, adv_weight)
+        if pianist.model.training == training:
+            batches.append((batch.shape[0], {k: v.detach().cpu().numpy() for k, v in losses.items()}))
+        return losses
+    pianist.model.training_step = recording_training_step
+    pianist.train()
+
+    sums = {k: np.float32(0) for k in ('reconstruction', 'kl', 'loss')}
+    for batch_size, losses in batches:
+        sums['reconstruction'] += losses['reconstruction']
+        sums['kl'] += losses['kl']
+        sums['loss'] += losses['loss'] * np.float32(batch_size)
+    assert sum(n for n, _ in batches) == n_cells
+    assert pianist.history[f'reconstruction_loss_{name}'] == [sums['reconstruction'] / np.float32(n_cells)]
+    assert pianist.history[f'kl_local_{name}'] == [sums['kl'] / np.float32(n_cells)]
+    assert pianist.history[f'{name}_loss'] == [sums['loss'] / np.float32(n_cells)]
+
+
+def test_history_is_none_in_a_composer_pickled_before_it_existed(tmp_path):
+    # Such a Composer has no history attribute of its own: it reads the class default
+    pianist = make_composer(tmp_path)
+    del pianist.history
+    assert pianist.history is None
+
+
+def test_early_stopping_compares_in_float32():
+    # An ELBO one float32 step below the best improves on it by 2**-24, less than min_delta = 4e-8 in float64, but
+    # adding min_delta in float32 rounds back to the best: no improvement, as in scvi-tools
+    early_stopping = ScviEarlyStopping(min_delta=4e-8, patience=2)
+    for elbo in (1.0, float(np.float32(1) - np.float32(2**-24))):
+        early_stopping.record(elbo)
+        assert not early_stopping.should_stop()
+    assert early_stopping.n_epochs_no_improvement == 1
+
+
+def test_early_stopping_waits_patience_epochs_after_the_last_improvement():
+    # The count of epochs without improvement restarts at each improvement; training stops when it reaches patience
+    early_stopping = ScviEarlyStopping(min_delta=0.5, patience=2)
+    stops = []
+    for elbo in [10.0, 9.8, 9.0, 8.9, 8.8]:
+        early_stopping.record(elbo)
+        stops.append(early_stopping.should_stop())
+    assert stops == [False, False, False, False, True]
+
+
+def test_early_stopping_stops_at_a_non_finite_validation_elbo(tmp_path):
+    # As scvi-tools: a NaN validation ELBO stops training at once, not after patience epochs
+    pianist = make_composer(tmp_path, max_epochs=5, early_stopping=True, patience=3)
+    pianist.prepare_data()
+    pianist.prepare_model()
+    training_step = pianist.model.training_step
+    def training_step_with_nan_validation(batch, kld_weight, adv_weight=None):
+        losses = training_step(batch, kld_weight, adv_weight)
+        if not pianist.model.training:
+            losses['reconstruction'] = losses['reconstruction'] + float('nan')
+        return losses
+    pianist.model.training_step = training_step_with_nan_validation
+    pianist.train()
+    assert len(pianist.history['elbo_validation']) == 1
 
 
 def test_save_load_round_trip_with_continuous_covariates(tmp_path):

@@ -44,7 +44,7 @@ from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_sparse_continuous_covariates, get_unseen_values
 from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch
-from piano.utils.scvi_mode import SCVI_ADAM_EPS, SCVI_DEFAULTS, scvi_kl_weight, scvi_max_epochs, scvi_split, scvi_split_sizes
+from piano.utils.scvi_mode import SCVI_ADAM_EPS, SCVI_DEFAULTS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_max_epochs, scvi_split, scvi_split_sizes
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES, highly_variable_genes, read_gene_set_genes, _uses_hvg_selection, _select_hvgs_within_gene_set, _warn_n_top_genes_above_gene_set
 
 # Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
@@ -190,6 +190,9 @@ class _ComposerUnpickler(pickle.Unpickler):
 
 
 class Composer():
+    # Composers pickled before history existed have none
+    history = None
+
     # ======================
     # Construction & I/O
     # ======================
@@ -1064,6 +1067,9 @@ class Composer():
         self._check_checkpoint_every_n_epochs(self.checkpoint_every_n_epochs)
         self.checkpoint_epochs = self._check_checkpoint_epochs(params['checkpoint_epochs'], self.max_epochs)
         self.best_epoch = None  # Set by training: the best epoch, as a number of epochs trained (1-based)
+        # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
+        # epoch]} (Python floats holding float32 values); the validation metrics only when the validation set was scored
+        self.history = None
         if self.mode == 'scvi':
             self._check_scvi_validation_cells()  # Needs early_stopping and checkpoint_epochs, which score them
 
@@ -2369,47 +2375,49 @@ class Composer():
     def _train_scvi(self):
         """
         Train as scvi-tools' SCVI.train: on the training cells of scVI's split, with scVI's optimizer and the KL weight of
-        each epoch (scvi_kl_weight), and with early_stopping, score the validation ELBO after each epoch and stop after
-        patience epochs without an improvement of more than min_delta. Keeps the last epoch's weights, as scVI does.
-        With checkpoint_epochs, also score the validation ELBO every epoch and save the lowest's weights to model_best.pt.
+        each epoch (scvi_kl_weight), and with early_stopping, score the validation set after each epoch and stop as
+        scVI's early stopping does (scvi_mode.ScviEarlyStopping). Keeps the last epoch's weights, as scVI does. With
+        checkpoint_epochs, also score the validation set every epoch and save the lowest validation ELBO's weights to
+        model_best.pt. Each epoch's metrics, computed as scvi-tools' (scvi_mode.ScviEpochMetrics), go to self.history.
         """
         self.best_epoch = None  # Known only when the validation ELBO is scored
+        self.history = {}
         nvtx.range_push("Train model (scVI mode)")
         optimizer, train_loader, validation_loader = self._initialize_scvi_training()
         # dynamic=False: one compiled graph per minibatch shape (full and the last partial batch), both kept after epoch 0
         compiled_train_step = self._compile_train_step(training_metric='loss', dynamic=False)
         kld_weight = torch.zeros((), dtype=torch.float32, device=self.device)
-        best_validation_elbo, n_epochs_no_improvement = math.inf, 0
+        early_stopping = ScviEarlyStopping(self.min_delta, self.patience)
         # With checkpoint_epochs, the epoch of the lowest validation ELBO is kept for model_best.pt (no min_delta)
         lowest_validation_elbo, best_model_weights = math.inf, None
         for epoch_idx in range(self.max_epochs):
             kld_weight.fill_(scvi_kl_weight(epoch_idx, self.n_annealing_epochs, self.min_kld_weight, self.max_kld_weight))
-            terms = self._train_scvi_epoch(compiled_train_step, optimizer, train_loader, kld_weight, epoch_idx)
-            msg = f"Epoch {epoch_idx} Reconstruction: {terms['reconstruction']:.3f}, KL: {terms['kl']:.3f}, KLD weight: {kld_weight:.6f}"
+            metrics = self._train_scvi_epoch(compiled_train_step, optimizer, train_loader, kld_weight, epoch_idx)
+            msg = (f"Epoch {epoch_idx} Reconstruction: {metrics['reconstruction_loss_train']:.3f}, "
+                   f"KL: {metrics['kl_local_train']:.3f}, KLD weight: {kld_weight:.6f}")
             self._save_model_checkpoint(epoch_idx)
             if not self.early_stopping and self.checkpoint_epochs is None:
+                self._record_history(metrics)
                 print(msg, flush=True)
                 continue
 
-            # Without early stopping the validation ELBO is scored only to find the best epoch, so it must not use up the
+            # Without early stopping the validation set is scored only to find the best epoch, so it must not use up the
             # random numbers training draws (the posterior samples), or turning checkpoint_epochs on would change training.
-            # With early stopping it is scored as before
-            validation_elbo = self._scvi_validation_elbo(validation_loader, kld_weight, keep_random_state=not self.early_stopping)
+            # With early stopping it draws them, as scVI's validation does
+            metrics |= self._scvi_validation_metrics(validation_loader, kld_weight, keep_random_state=not self.early_stopping)
+            self._record_history(metrics)
+            validation_elbo = metrics['elbo_validation']
             print(f"{msg}, Validation ELBO: {validation_elbo:.3f}", flush=True)
             if self.checkpoint_epochs is not None and validation_elbo < lowest_validation_elbo:
                 lowest_validation_elbo, self.best_epoch = validation_elbo, epoch_idx + 1
                 best_model_weights = copy.deepcopy(self.model.state_dict())
-            if not self.early_stopping:
-                continue
-
-            # Early stopping as scVI's: improve on the best validation ELBO by more than min_delta, within patience epochs
-            if validation_elbo < best_validation_elbo - self.min_delta:
-                best_validation_elbo, n_epochs_no_improvement = validation_elbo, 0
-            else:
-                n_epochs_no_improvement += 1
-                if n_epochs_no_improvement >= self.patience:
-                    print(f'No improvement of the validation ELBO in the last {self.patience} epochs. Early stopping', flush=True)
-                    break
+            if self.early_stopping:
+                early_stopping.record(validation_elbo)
+            if self.early_stopping and early_stopping.should_stop():
+                reason = (f'No improvement of the validation ELBO in the last {self.patience} epochs'
+                          if early_stopping.last_elbo_is_finite else 'The validation ELBO is not finite')
+                print(f'{reason}. Early stopping', flush=True)
+                break
         self._save_last_model(epoch_idx)
         # stacklevel=5 points the warning at the user's train(): user -> train -> _train -> _train_scvi -> helper
         self._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1, stacklevel=5)
@@ -2419,6 +2427,11 @@ class Composer():
         nvtx.range_pop()  # "Train model (scVI mode)"
 
         return self.model
+
+    def _record_history(self, metrics):
+        """Append an epoch's metrics (name: value) to self.history, which holds a list of per-epoch values per name."""
+        for name, value in metrics.items():
+            self.history.setdefault(name, []).append(value)
 
     def _initialize_scvi_training(self):
         """Split the cells as scVI does (train_indices, validation_indices), then build their loaders and the optimizer."""
@@ -2462,18 +2475,14 @@ class Composer():
 
     def _train_scvi_epoch(self, train_step, optimizer, train_loader, kld_weight, epoch_idx):
         """
-        Train one epoch; return the mean per-cell reconstruction loss and KL divergence over the training cells.
+        Train one epoch; return its training metrics, as scvi-tools names them (scvi_mode.ScviEpochMetrics).
         Raises RuntimeError if they are not finite, since training would then go on with broken weights.
         """
-        sums = {k: torch.zeros((), dtype=torch.float32, device=self.device) for k in ('reconstruction', 'kl')}
-        n_cells = 0
+        metrics = ScviEpochMetrics(self.device)
         for batch in tqdm(train_loader, desc=f"Epoch {epoch_idx}/{self.max_epochs}: ", unit="batch", total=len(train_loader)):
             batch = batch.to(device=self.device, non_blocking=True)  # For non-GPU memory modes
-            losses = train_step(self.model, optimizer, batch, kld_weight=kld_weight, adv_weight=None)
-            for k in sums:
-                sums[k] += losses[k]
-            n_cells += batch.shape[0]
-        means = {k: (v / n_cells).item() for k, v in sums.items()}
+            metrics.add(train_step(self.model, optimizer, batch, kld_weight=kld_weight, adv_weight=None), batch.shape[0])
+        means = metrics.compute('train', n_cells=len(self.train_indices))
         if not all(math.isfinite(v) for v in means.values()):
             raise RuntimeError(
                 f"Training diverged in epoch {epoch_idx}: the loss is not finite ({means}). Check that counts are finite, "
@@ -2481,10 +2490,11 @@ class Composer():
             )
         return means
 
-    def _scvi_validation_elbo(self, validation_loader, kld_weight, keep_random_state=False):
+    def _scvi_validation_metrics(self, validation_loader, kld_weight, keep_random_state=False):
         """
-        The validation ELBO that scVI's early stopping monitors: the mean over validation cells of the reconstruction
-        loss plus the (unweighted) KL divergence, in eval mode. kld_weight only feeds the model's loss, which is unused.
+        The validation metrics, as scvi-tools names them (scvi_mode.ScviEpochMetrics), in eval mode: among them the
+        validation ELBO that scVI's early stopping monitors, the mean reconstruction loss plus the mean (unweighted) KL
+        divergence. kld_weight is that of the last training step, as in scvi-tools: it only enters validation_loss.
         With keep_random_state, the random numbers it draws (posterior samples, the loader's seed) come from a copy of
         the random state, so training afterwards draws the same numbers as without this call.
         """
@@ -2493,22 +2503,19 @@ class Composer():
             cuda_devices = [torch.device(self.device)] if torch.device(self.device).type == 'cuda' else []
             generator_state = validation_loader.generator.get_state() if validation_loader.generator is not None else None
             with torch.random.fork_rng(devices=cuda_devices):
-                validation_elbo = self._scvi_validation_elbo(validation_loader, kld_weight)
+                metrics = self._scvi_validation_metrics(validation_loader, kld_weight)
             if generator_state is not None:
                 validation_loader.generator.set_state(generator_state)
-            return validation_elbo
+            return metrics
 
         self.model.eval()
-        total = torch.zeros((), dtype=torch.float32, device=self.device)
-        n_cells = 0
+        metrics = ScviEpochMetrics(self.device)
         with torch.no_grad():
             for batch in validation_loader:
                 batch = batch.to(device=self.device, non_blocking=True)
-                losses = self.model.training_step(batch, kld_weight, adv_weight=None)
-                total += losses['reconstruction'] + losses['kl']
-                n_cells += batch.shape[0]
+                metrics.add(self.model.training_step(batch, kld_weight, adv_weight=None), batch.shape[0])
         self.model.train()
-        return (total / n_cells).item()
+        return metrics.compute('validation', n_cells=len(self.validation_indices))
 
     def _compile_train_step(self, training_metric='total', dynamic=None):
         nvtx.range_push("Compile train step")
