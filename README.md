@@ -65,8 +65,8 @@ pip install piano-integration[rapids]
 ```
 
 ### C++ compiler for CPU training:
-With `compile_model=True` (the default), training on the CPU compiles the training step with torch.compile, which
-needs a C++ compiler; without one, the Composer raises a `RuntimeError` when it is created.
+With `compile_model=True` (or the default None, except in exact scVI mode), training on the CPU compiles the training
+step with torch.compile, which needs a C++ compiler; without one, the Composer raises a `RuntimeError` when it is created.
 - Linux: `g++` (usually installed already; on a cluster, e.g. `module load gcc`).
 - macOS: the Xcode Command Line Tools (`xcode-select --install`), which provide `clang++`.
 - Windows: MSVC (`cl`, from Visual Studio's C++ build tools).
@@ -95,7 +95,7 @@ Training runs max_epochs=50 epochs by default, without early stopping. On a larg
 
 dropout_rate (default 0.1) is the dropout of the encoder layers only, and decoder_dropout_rate that of the decoder layers (default 0, no dropout; None uses dropout_rate there too); the adversary has no dropout. More decoder dropout mixes batches less; it can raise label-transfer accuracy in the largest cell types, but not the average over cell types. On small, balanced atlases decoder_dropout_rate=0.1 can do slightly better.
 
-Training and inference (train, get_latent_representation and get_counterfactual) use TF32 matmuls by default (matmul_precision='high'; 'highest' gives full FP32). TF32 needs an Ampere or newer GPU and gives the same results as FP32 on the CPU. TF32 can train noticeably faster on GPUs when there are many genes, and changes the integration scores less than training with another seed does. The precision is set only while these methods run the model, and the caller's own setting (torch.set_float32_matmul_precision) is restored afterwards; since torch's setting is process-wide, other threads of the process see it during a call.
+Training and inference (train, get_latent_representation and get_counterfactual) use TF32 matmuls by default (matmul_precision='high'; 'highest' gives full FP32, and is the default in exact scVI mode). TF32 needs an Ampere or newer GPU and gives the same results as FP32 on the CPU. TF32 can train noticeably faster on GPUs when there are many genes, and changes the integration scores less than training with another seed does. The precision is set only while these methods run the model, and the caller's own setting (torch.set_float32_matmul_precision) is restored afterwards; since torch's setting is process-wide, other threads of the process see it during a call.
 
 ### Pipeline:
 A simple use case is provided in run_piano_integration.py  
@@ -160,7 +160,7 @@ adata: Union[ad.AnnData | List[ad.AnnData]],
 
 # Composer arguments
 memory_mode: Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'] = 'GPU',  # Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning, also when a Composer saved in them is loaded
-compile_model: bool = True,  # Compiles the training step with torch.compile on a CUDA GPU or the CPU; the CPU needs a C++ compiler (torch looks for $CXX, else g++, or clang++ on macOS), else a RuntimeError at creation: pass compile_model=False to train without compiling
+compile_model: bool | None = None,  # None: True (False in exact scVI mode). Compiles the training step with torch.compile on a CUDA GPU or the CPU; the CPU needs a C++ compiler (torch looks for $CXX, else g++, or clang++ on macOS), else a RuntimeError at creation: pass compile_model=False to train without compiling
 categorical_covariate_keys=None,  # Each column holds one kind of value (number, str or bool), apart from missing values and the unlabeled value, else a ValueError; int mixed with float warns; a column with no labeled values (only missing values or the unlabeled value) in any training AnnData is a ValueError
 continuous_covariate_keys=None,
 unlabeled: str = 'Unknown',  # Cells with this value, or a missing value (NaN, None, pd.NA), in a categorical covariate have no label: their covariate values are all zeros; missing values warn once per column, at Composer creation and in get_latent_representation and get_counterfactual; a missing value given as a counterfactual categorical covariate raises (pass this value instead)
@@ -168,6 +168,7 @@ unlabeled: str = 'Unknown',  # Cells with this value, or a missing value (NaN, N
 # Mode (see "scVI mode" below)
 mode: Literal['piano', 'scvi'] = 'piano',
 batch_key: str = None,  # scVI mode only: the batch column
+exact: bool = False,  # scVI mode only: train bit-identically to scvi-tools (see "Exact scVI mode" below)
 
 # Gene selection
 flavor: str = 'seurat_v3',  # Only Seurat V3 is supported (for multiple AnnDatas)
@@ -215,7 +216,7 @@ save_initial_weights: bool = False,
 checkpoint_every_n_epochs = None,
 checkpoint_epochs: list[int] | None = None,  # e.g. [50, 100]: save the weights after exactly these numbers of epochs (see Checkpoints below)
 ## Precision
-matmul_precision: Literal['highest', 'high'] | None = None,  # 'high' in both modes. Any case; TF32 ('high') or FP32 ('highest') matmuls during train and inference, restoring the caller's setting afterwards (process-wide while a call runs)
+matmul_precision: Literal['highest', 'high'] | None = None,  # 'high' in both modes ('highest' in exact scVI mode). Any case; TF32 ('high') or FP32 ('highest') matmuls during train and inference, restoring the caller's setting afterwards (process-wide while a call runs)
 
 # Reproducibility
 deterministic: bool | None = True,  # None: same as False
@@ -241,6 +242,13 @@ pianist.train()  # 50 more epochs, from the loaded weights
 
 #### scVI mode
 `Composer(adata, mode='scvi', batch_key='batch', categorical_covariate_keys=[...])` trains the model of scvi-tools 1.4.2's `scvi.model.SCVI` (NB likelihood by default, or ZINB with `distribution='zinb'`, as scVI's `gene_likelihood`; one dispersion per gene and batch, the batch and other categorical covariates fed to every decoder layer, continuous covariates (`continuous_covariate_keys`, raw values as scVI uses them, e.g. the number of genes expressed per cell) appended to the latent at the decoder's input) with scVI's training: Adam with its large epsilon, the mean loss over cells, a KL weight that rises once per epoch over 400 epochs, 90% of the cells for training and 10% for validation, early stopping on the validation ELBO when `early_stopping=True` (off by default, as in scVI), and the last epoch's weights. Settings left as None take scVI's defaults, listed above, and users may override them. They differ from scvi-tools' in three ways, for speed and a larger network with equivalent results: 4 hidden layers of 512 units instead of scvi-tools' 1 x 128, which is rarely used as is (pass n_layers=1, n_hidden=128 for scvi-tools' own); batch_size 512 instead of 128; and TF32 matmuls instead of FP32 (matmul_precision='highest' for FP32). dropout_rate is the encoder's dropout, as in scvi-tools. It runs on PIANO's faster path (data on the GPU, compiled training step) and aims for results equivalent to scvi-tools', not identical numbers. PIANO's own code computes the model; scvi-tools is not needed (it is only used by the tests, as a reference).
+
+`pianist.history` holds each epoch's metrics after training, computed and named as scvi-tools' `model.history_` (`train_loss`, `elbo_train`, `reconstruction_loss_train`, `kl_local_train`, `kl_global_train`, and the same `_validation` metrics when the validation cells are scored: with early stopping, or with `checkpoint_epochs`): a dict of per-epoch lists of floats. Early stopping follows scvi-tools': an epoch improves when its validation ELBO plus `min_delta` is below the best so far (in float32), training stops after `patience` epochs without improvement or at once on a validation ELBO that is not finite.
+
+#### Exact scVI mode
+`Composer(adata, mode='scvi', exact=True, batch_key='batch', ...)` trains bit-identically to scvi-tools 1.4.2: given the same AnnData, settings and seed as `scvi.settings.seed = random_seed`, `scvi.model.SCVI.setup_anndata(adata, batch_key=..., categorical_covariate_keys=..., continuous_covariate_keys=...)`, `scvi.model.SCVI(adata, n_hidden=..., n_latent=latent_size, n_layers=..., dropout_rate=..., dispersion='gene-batch', gene_likelihood=distribution)` and `.train(max_epochs=..., batch_size=..., early_stopping=..., ...)`, it gives the same trained weights, the same metrics in every epoch (`pianist.history` and `model.history_`; with `checkpoint_epochs` but no early stopping, `history` also holds validation metrics, which scvi-tools does not compute), the same early-stopping epoch and the same latent representation (`get_latent_representation()`, the posterior mean), to the last bit. Pass scvi-tools' settings explicitly where scVI mode's defaults differ (e.g. `n_layers=1, n_hidden=128, batch_size=128` for scvi-tools' defaults). It replicates scvi-tools' random draws (the same initial weights, split, shuffling, dropout and posterior samples, in the same order) and its order of float operations, in every memory mode. It is slower than scVI mode's default path: the training step is not compiled (`compile_model` defaults to False; True raises), matmuls run in FP32 (`matmul_precision` defaults to 'highest'; 'high' raises), and `get_latent_representation` uses scvi-tools' minibatches of 128 cells unless given another `batch_size` (which may not be bit-identical).
+
+Exact scVI mode needs one training AnnData (concatenate several first), a `random_seed` (scvi-tools' seed: an integer from 0 to 2**32 - 1), `shuffle=True`, and a label for every cell in `batch_key` and `categorical_covariate_keys` (no missing values, no unlabeled value); otherwise the Composer raises when it is created. Categories are numbered as scvi-tools does, in pandas' category order (a pandas Categorical keeps its order and its categories without cells; other columns are sorted by value). Training restores the random state after `prepare_model()` built the model (seeded with `random_seed`) and leaves the caller's random state unchanged; it runs with scvi-tools' cuDNN settings (`deterministic` has no effect on training), restored afterwards. Exactness holds for one `train()` after `prepare_model()`: a second call starts again from the same random state, where scvi-tools' would continue its stream. Bit-identity also needs the same torch version, device type (CPU, or the same GPU model with the same CUDA libraries), number of CPU threads and `CUBLAS_WORKSPACE_CONFIG` in both runs (with `deterministic=True`, the default, PIANO sets `CUBLAS_WORKSPACE_CONFIG=':4096:8'` when the Composer is created, unless it is set already: set the same in the scvi-tools run, or pass `deterministic=False`), counts below 65536 (PIANO stores integer counts as uint16 and clips larger ones, with a warning), and a finite training loss (PIANO stops with an error where scvi-tools would go on).
 
 Settings that cannot apply in scVI mode raise when the Composer is created: adversarial training, parameterization, sparse continuous covariates, stratified sampling, and settings without a counterpart in scVI unless left at their default: PIANO's batch-norm settings, the adversarial weights, epsilon (PIANO's minimum posterior scale; scVI has its own variance floor) and decoder_dropout_rate (scVI's decoder has no dropout layers; ZINB's "dropout" is the zero-inflation probability, a separate output head). `get_counterfactual` is not available in scVI mode yet. As in PIANO mode, cells with the unlabeled value get zeros for that covariate (scVI would treat it as a category).
 

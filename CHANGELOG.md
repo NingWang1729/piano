@@ -3,6 +3,28 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
+## [Unreleased]
+
+### Added
+
+- Exact scVI mode, `Composer(mode='scvi', exact=True)`: training bit-identical to scvi-tools 1.4.2's `SCVI` given the
+  same AnnData, settings and seed (weights, per-epoch metrics, early-stopping epoch and latent representation), on the
+  same device type, in every memory mode, with NB or ZINB, the batch, categorical and continuous covariates and early
+  stopping. It trains uncompiled in FP32 (`compile_model` and `matmul_precision` default to False and 'highest' there;
+  True and 'high' raise), and needs one training AnnData, a `random_seed`, `shuffle=True` and a label for every cell
+  in the categorical covariates. See "Exact scVI mode" in the README.
+- `Composer.history` in scVI mode: each epoch's metrics, computed and named as scvi-tools' `model.history_`.
+
+### Changed
+
+- scVI mode computes its epoch metrics and early stopping as scvi-tools does: float32 sums over minibatches, the
+  validation ELBO compared in float32 with `min_delta`, and a validation ELBO that is not finite stops training at once
+  (before, it counted as an epoch without improvement). The KL weight is computed in scvi-tools' order of operations.
+  These change the metrics in the last bits; near the `min_delta` margin this can move the early-stopping epoch or the
+  epoch `checkpoint_epochs` keeps as the best.
+- `compile_model` defaults to None, which compiles as before (True), except in exact scVI mode.
+- `get_latent_representation`'s `batch_size` defaults to None: 4096 as before, or 128 (scvi-tools') in exact scVI mode.
+
 ## [0.2.2] - 2026-11-07
 
 ### Changed

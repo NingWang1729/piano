@@ -39,6 +39,29 @@ def encode_categorical_covariates(obs_list: pd.DataFrame | Iterable[pd.DataFrame
 
     return counterfactual_categorical_covariates, obs_encoding_dict, obs_decoding_dict
 
+def encode_categorical_covariates_as_pandas(obs_list: pd.DataFrame | Iterable[pd.DataFrame], categorical_covariate_keys, unlabeled: str = 'Unknown'):
+    """
+    encode_categorical_covariates' encodings (counterfactual covariates, encoding and decoding dicts), but numbering the
+    categories of one obs as scvi-tools does, in pandas' category order (Series.astype('category')): a pandas Categorical
+    keeps its own order and its categories without cells, other columns are sorted by value (numbers numerically).
+    Labels are str() of the categories, as in encode_categorical_covariates; the unlabeled value keeps code -1.
+    """
+    obs_list = obs_list if isinstance(obs_list, list) else [obs_list]
+    if len(obs_list) != 1:
+        raise ValueError(f"Categories are numbered in pandas' order of one obs, not of {len(obs_list)}")
+
+    counterfactual_categorical_covariates_list = []
+    obs_encoding_dict = {}
+    obs_decoding_dict = {}
+    for categorical_covariate_key in categorical_covariate_keys:
+        labels = [str(category) for category in obs_list[0][categorical_covariate_key].astype('category').cat.categories]
+        obs_encoding_dict[categorical_covariate_key] = {unlabeled: -1} | {label: code for code, label in enumerate(labels)}
+        obs_decoding_dict[categorical_covariate_key] = {-1: unlabeled} | dict(enumerate(labels))
+        counterfactual_categorical_covariates_list.extend([1 / len(labels)] * len(labels))
+    counterfactual_categorical_covariates = np.array(counterfactual_categorical_covariates_list, dtype=np.float32)
+
+    return counterfactual_categorical_covariates, obs_encoding_dict, obs_decoding_dict
+
 def categorical_labels(values: pd.Series, unlabeled: str = 'Unknown') -> list[str]:
     """
     The categorical label of each cell, as a key into the encoding of encode_categorical_covariates.
