@@ -20,6 +20,12 @@ All notable changes to PIANO are listed here, newest first, in the style of
   missing from an AnnData's obs (was a bare `KeyError`); flavors for log-normalized data raise `NotImplementedError`.
 - `piano.highly_variable_genes` warns once if the counts hold non-integer values (`check_values=True`, scanpy's
   default); this includes the highly variable gene selection of the Composer and the command-line scripts.
+- `piano.highly_variable_genes` annotates backed AnnDatas in place (their var and uns in memory, not their file) and
+  returns their highly variable genes with `subset=True, inplace=False`; only `subset=True` with `inplace=True` still
+  raises for them, suggesting `adata = adata[:, adata.var['highly_variable']].to_memory()`. Before, backed AnnDatas
+  needed both False.
+- `piano.highly_variable_genes(genes=...)` works with `inplace` and `subset` (it used to raise): the genes outside
+  `genes` are not highly variable and get NaN statistics.
 
 ## [0.2.3] - 2026-12-05
 

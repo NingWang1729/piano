@@ -231,15 +231,6 @@ def test_genes_not_in_var_names_raise():
         highly_variable_genes(make_adata(), genes=['gene_1', 'not_a_gene', 'gene_2'], n_top_genes=N_TOP_GENES, inplace=False)
 
 
-@pytest.mark.parametrize('inplace, subset', [(True, False), (True, True), (False, True)])
-def test_genes_only_without_inplace_or_subset(inplace, subset):
-    # The other genes would get no statistics, so genes= only returns a DataFrame; the AnnData is left unchanged
-    adata = make_adata()
-    with pytest.raises(ValueError, match='genes'):
-        highly_variable_genes(adata, genes=make_gene_subset(), n_top_genes=N_TOP_GENES, inplace=inplace, subset=subset)
-    assert adata.n_vars == N_GENES and 'highly_variable' not in adata.var
-
-
 # ---------------------------------------------------------------------------
 # scanpy's API: keyword-only arguments, flavors, layer, check_values, outputs and the checks of the arguments
 # ---------------------------------------------------------------------------
@@ -396,3 +387,84 @@ def test_check_values_warns_once_on_non_integer_counts(check_values, scale, dtyp
     found = non_integer_warnings(record)
     assert len(found) == n_expected
     assert all(warning.filename == __file__ for warning in found)  # The warning points at the caller's line
+
+
+@pytest.mark.parametrize('batch_key', ['batch', None], ids=['batch_key', 'no_batch_key'])
+def test_genes_inplace_annotates_every_adata(batch_key):
+    # The given genes get their statistics; the other genes are not highly variable and get NaN statistics (0 batches)
+    parts = make_two_parts()
+    genes = make_gene_subset()
+    expected = highly_variable_genes(parts, genes=genes, n_top_genes=N_TOP_GENES, batch_key=batch_key, inplace=False)
+    assert highly_variable_genes(parts, genes=genes, n_top_genes=N_TOP_GENES, batch_key=batch_key) is None
+    outside = ~parts[0].var_names.isin(genes)
+    for part in parts:
+        assert part.uns['hvg'] == {'flavor': 'seurat_v3'}
+        assert part.n_vars == N_GENES
+        pd.testing.assert_frame_equal(part.var.loc[expected.index], expected.drop(columns='gene_name'),
+                                      check_names=False, check_like=True)
+        assert not part.var['highly_variable'][outside].any()
+        assert part.var.loc[outside, ['means', 'variances', 'variances_norm', 'highly_variable_rank']].isna().all().all()
+        if batch_key is not None:
+            assert (part.var.loc[outside, 'highly_variable_nbatches'] == 0).all()
+
+
+def test_genes_inplace_with_duplicate_gene_names():
+    # Genes are matched by position, so a duplicated gene name works with inplace as with inplace=False
+    adata = make_adata()
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)  # anndata warns about the non-unique var_names
+        adata.var_names = list(adata.var_names[:-1]) + ['gene_7']
+    genes = [gene for gene in make_gene_subset() if gene != 'gene_299'] + ['gene_7']  # gene_299 was renamed
+    expected = highly_variable_genes(adata, genes=genes, n_top_genes=N_TOP_GENES, inplace=False)
+    highly_variable_genes(adata, genes=genes, n_top_genes=N_TOP_GENES)
+    inside = adata.var_names.isin(genes)
+    np.testing.assert_array_equal(adata.var['highly_variable'].to_numpy()[inside], expected['highly_variable'].to_numpy())
+    np.testing.assert_array_equal(adata.var['means'].to_numpy()[inside], expected['means'].to_numpy())
+
+
+@pytest.mark.parametrize('inplace', [True, False], ids=['inplace', 'returned'])
+def test_genes_subset_keeps_the_highly_variable_genes(inplace):
+    adata = make_adata()
+    genes = make_gene_subset()
+    expected = highly_variable_genes(adata, genes=genes, n_top_genes=N_TOP_GENES, batch_key='batch', inplace=False)
+    hvgs = expected.index[expected['highly_variable'].to_numpy()]
+    result = highly_variable_genes(adata, genes=genes, n_top_genes=N_TOP_GENES, batch_key='batch', subset=True,
+                                   inplace=inplace)
+    kept = adata.var_names if inplace else result.index
+    assert list(kept) == list(hvgs)  # The highly variable genes, in var_names order
+
+
+def write_backed(adata, tmp_path):
+    # Backed AnnDatas read their counts from a file, written to tmp_path
+    adata.write_h5ad(tmp_path / 'adata.h5ad')
+    return ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r')
+
+
+@pytest.mark.parametrize('genes', [None, make_gene_subset()], ids=['all_genes', 'genes'])
+def test_backed_inplace_annotates_var(genes, tmp_path):
+    # Previously backed AnnDatas needed inplace=False; the annotations live in memory and are not written to the file
+    in_memory = make_adata()
+    backed = write_backed(in_memory, tmp_path)
+    highly_variable_genes(in_memory, genes=genes, n_top_genes=N_TOP_GENES, batch_key='batch')
+    assert highly_variable_genes(backed, genes=genes, n_top_genes=N_TOP_GENES, batch_key='batch', chunk_size=100) is None
+    assert backed.uns['hvg'] == {'flavor': 'seurat_v3'}
+    np.testing.assert_array_equal(backed.var['highly_variable'].to_numpy(), in_memory.var['highly_variable'].to_numpy())
+    for column in ['means', 'variances', 'variances_norm']:
+        np.testing.assert_allclose(backed.var[column].to_numpy(), in_memory.var[column].to_numpy(), rtol=1e-10,
+                                   equal_nan=True, err_msg=column)
+    assert 'highly_variable' not in ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r').var
+
+
+def test_backed_subset_in_place_raises(tmp_path):
+    backed = write_backed(make_adata(), tmp_path)
+    with pytest.raises(ValueError, match=r"adata\[:, adata\.var\['highly_variable'\]\]"):
+        highly_variable_genes(backed, n_top_genes=N_TOP_GENES, subset=True)
+    assert backed.n_vars == N_GENES and 'highly_variable' not in backed.var
+
+
+def test_backed_subset_returns_the_highly_variable_genes(tmp_path):
+    # Without inplace, subset only filters the returned DataFrame, so backed AnnDatas allow it
+    adata = make_adata()
+    expected = highly_variable_genes(adata, n_top_genes=N_TOP_GENES, inplace=False)
+    result = highly_variable_genes(write_backed(adata, tmp_path), n_top_genes=N_TOP_GENES, subset=True, inplace=False)
+    assert list(result.index) == list(expected.index[expected['highly_variable'].to_numpy()])

@@ -188,12 +188,6 @@ def test_backed_hvgs_match_in_memory(files, source, batch_key, chunk_size):
                                expected['highly_variable_rank'].to_numpy(dtype=np.float64), atol=1, equal_nan=True)
 
 
-def test_hvgs_refuse_to_modify_backed_data_in_place(files):
-    _, paths = files
-    with pytest.raises(ValueError, match='inplace=False'):
-        highly_variable_genes(ad.read_h5ad(paths['csr'], backed='r'), n_top_genes=N_TOP_GENES)
-
-
 def test_backed_composer_selects_genes_like_in_memory(files):
     adata, paths = files
     in_memory = Composer(adata.copy(), memory_mode='CPU', compile_model=False, n_top_genes=N_TOP_GENES, hvg_batch_key='species', batch_size=64, deterministic=False)

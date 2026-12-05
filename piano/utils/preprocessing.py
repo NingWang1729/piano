@@ -233,6 +233,20 @@ class _NonIntegerCountCheck:
             yield chunk
 
 
+def _add_genes_outside_gene_set(df: pd.DataFrame, cols: np.ndarray, var_names: pd.Index) -> pd.DataFrame:
+    """The results df of a gene set (genes=, at positions cols), extended to every gene of var_names for the AnnDatas'
+    var: the genes outside the gene set are not highly variable, are highly variable in 0 batches, and get NaN
+    statistics."""
+    # By position rather than by label, so duplicate gene names work as without genes; each column keeps its dtype
+    fills = {"highly_variable": False, "highly_variable_nbatches": 0}
+    expanded = pd.DataFrame(index=var_names)
+    for column in df.columns.drop("gene_name"):
+        values = np.full(len(var_names), fills.get(column, np.nan), dtype=df[column].dtype)
+        values[cols] = df[column].to_numpy()
+        expanded[column] = values
+    return expanded
+
+
 def _hvg_sort_order(flavor: str) -> tuple[list[str], list[bool]]:
     """The columns, and whether each is sorted ascending, that order genes from most to least highly variable for flavor
     (the order in which the n_top_genes highly variable genes are picked)."""
@@ -296,8 +310,9 @@ def highly_variable_genes(
         and the ranks use only their counts, as if each AnnData held only those genes (adata[:, genes]), and
         n_top_genes of them are selected. This can select different genes than ranking all genes and keeping those
         in the set. Every gene must be in var_names (piano.read_gene_set_genes gives the genes of a gene set file
-        that are). The returned DataFrame holds only these genes, in var_names order. The other genes get no
-        statistics, so genes needs inplace=False and subset=False.
+        that are). The returned DataFrame holds only these genes, in var_names order. With inplace, the other genes
+        are not highly variable and get NaN statistics (and highly_variable_nbatches 0 with batch_key); with subset
+        they are removed.
     chunk_size
         piano extension: the number of cells of a backed AnnData read from disk at a time.
 
@@ -317,16 +332,18 @@ def highly_variable_genes(
     highly_variable_nbatches
         With batch_key, the number of batches in which the gene is among the n_top_genes.
 
-    Backed AnnDatas cannot be changed in place, so they need inplace=False and subset=False.
+    A backed AnnData's var and uns are annotated in memory (not written to its file); it cannot be subset in place,
+    so inplace=True needs subset=False for it.
     """
     # Check every argument before reading any counts
     adata_list = _canonicalize_adata_list(adata)
     flavor = _canonicalize_flavor(flavor)
     _check_n_top_genes(n_top_genes)
-    if any(one_adata.isbacked for one_adata in adata_list) and (inplace or subset):
-        raise ValueError("Backed AnnDatas cannot be changed in place: use inplace=False and subset=False, and select genes from the returned DataFrame")
-    if genes is not None and (inplace or subset):
-        raise ValueError("With genes, only those genes get statistics, so the AnnDatas cannot be changed in place: use inplace=False and subset=False, and select genes from the returned DataFrame")
+    if inplace and subset and any(one_adata.isbacked for one_adata in adata_list):
+        raise ValueError(
+            "Backed AnnDatas cannot be subset in place: use subset=False, which annotates their var, and then subset, "
+            "e.g. adata = adata[:, adata.var['highly_variable']].to_memory()"
+        )
     _check_same_var_names(adata_list)
     _check_layer_present(adata_list, layer)
     if batch_key is not None:
@@ -428,6 +445,9 @@ def highly_variable_genes(
     df.loc[sorted_index[: int(n_top_genes)], "highly_variable"] = True
 
     if inplace:
+        # With a gene set (genes=), the genes outside it are annotated too, so every var column covers all genes
+        if cols is not None:
+            df = _add_genes_outside_gene_set(df, cols, var_names)
         for one_adata in adata_list:
             one_adata.uns["hvg"] = {"flavor": flavor}
             for _ in ["highly_variable", "highly_variable_rank", "means", "variances"]:
