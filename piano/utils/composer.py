@@ -47,6 +47,9 @@ from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDatase
 from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, SCVI_INFERENCE_BATCH_SIZE, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_max_epochs, scvi_split, scvi_split_sizes
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES, highly_variable_genes, read_gene_set_genes, _uses_hvg_selection, _select_hvgs_within_gene_set, _warn_n_top_genes_above_gene_set
 
+# Modes a Composer trains in (mode=..., any case): PIANO's model, or scVI's (see Composer.__init__)
+MODES = ('piano', 'scvi')
+
 # Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
 PIANO_DEFAULTS = {
     'n_hidden': 512,
@@ -190,6 +193,19 @@ class _ComposerUnpickler(pickle.Unpickler):
         except pickle.UnpicklingError as err:
             # torch's message suggests weights_only=False, which Composer.load does not take and which is unsafe
             raise pickle.UnpicklingError(TENSOR_BYTES_REFUSED_MESSAGE) from err
+
+
+def _check_exact_needs_scvi_mode(mode, exact):
+    """Raise for exact=True outside scVI mode (mode in canonical spelling); also used by the command-line scripts."""
+    if exact and mode != 'scvi':
+        raise ValueError("exact=True reproduces scvi-tools' training, so it needs mode='scvi' (with batch_key): set "
+                         "mode='scvi', or leave exact=False")
+
+
+def _check_scvi_batch_key(batch_key):
+    """Raise unless scVI mode has its batch column (batch_key); also used by the command-line scripts."""
+    if batch_key is None:
+        raise ValueError("mode='scvi' needs batch_key, the obs column of the batches (e.g. batch_key='batch')")
 
 
 class Composer():
@@ -362,7 +378,7 @@ class Composer():
     @staticmethod
     def _canonical_mode(mode):
         """Return the canonical (lowercase) spelling of mode given in any case ('scVI' gives 'scvi'), raising for others."""
-        if not isinstance(mode, str) or mode.lower() not in ('piano', 'scvi'):
+        if not isinstance(mode, str) or mode.lower() not in MODES:
             raise ValueError(f"mode must be 'piano' or 'scvi' (in any case), not {mode!r}")
         return mode.lower()
 
@@ -372,8 +388,7 @@ class Composer():
         in scVI's model or training, NotImplementedError for those scVI mode could support later.
         """
         batch_key = params['batch_key']
-        if batch_key is None:
-            raise ValueError("mode='scvi' needs batch_key, the obs column of the batches (e.g. batch_key='batch')")
+        _check_scvi_batch_key(batch_key)
         if batch_key in (params['categorical_covariate_keys'] or []):
             raise ValueError(
                 f"batch_key '{batch_key}' is also in categorical_covariate_keys: in scVI mode it is the batch, so list only "
@@ -397,11 +412,9 @@ class Composer():
     def _init_exact(self, params):
         """Set exact, raising at creation for settings that exact scVI mode cannot honour."""
         self.exact = params['exact']
+        _check_exact_needs_scvi_mode(self.mode, self.exact)
         if not self.exact:
             return
-        if self.mode != 'scvi':
-            raise ValueError("exact=True reproduces scvi-tools' training, so it needs mode='scvi' (with batch_key): set "
-                             "mode='scvi', or leave exact=False")
         if params['compile_model']:
             raise ValueError("exact=True trains uncompiled, as compiled training is not bit-identical to scvi-tools': "
                              "pass compile_model=False or leave it as None")

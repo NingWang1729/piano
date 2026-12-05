@@ -11,7 +11,9 @@ import scanpy as sc
 import torch
 from piano import Composer, time_code, highly_variable_genes, read_gene_set_genes, plot_umaps
 from piano.utils.io import read_adata
+from piano.utils.composer import MODES, PIANO_DEFAULTS, _check_exact_needs_scvi_mode, _check_scvi_batch_key
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES, _uses_hvg_selection, _select_hvgs_within_gene_set, _warn_n_top_genes_above_gene_set
+from piano.utils.scvi_mode import SCVI_DEFAULTS
 from piano.utils.scanpy_umap import scanpy_umap
 
 # On the CPU, piano's copy of sc.tl.umap: the same UMAP, without umap-learn's ARPACK crash on connected components of
@@ -28,6 +30,27 @@ except:
 np.set_printoptions(precision=3, suppress=True)
 torch.set_printoptions(precision=3, sci_mode=False)
 sc.settings.n_jobs = -1
+
+
+def optional_bool(value):
+    """A 'True'/'False' command-line string as a bool; None (not given) stays None, so the Composer uses its mode's default."""
+    return None if value is None else value == 'True'
+
+
+def check_mode_arguments(parser, args):
+    """
+    Stop with a usage error for arguments the mode cannot take, before any data is read: exact without scVI mode, scVI
+    mode without --batch_key (the Composer's own checks, which it makes only when created, after loading the data and
+    selecting genes), and --plot_counterfactual in scVI mode, which has no counterfactuals yet (it would fail after training).
+    """
+    try:
+        _check_exact_needs_scvi_mode(args.mode, args.exact == 'True')
+        if args.mode == 'scvi':
+            _check_scvi_batch_key(args.batch_key)
+    except ValueError as err:
+        parser.error(str(err))
+    if args.mode == 'scvi' and args.plot_counterfactual:
+        parser.error("--plot_counterfactual is not available in scVI mode, which has no counterfactuals yet: leave it out, or use --mode piano")
 
 
 def main(args):
@@ -64,8 +87,8 @@ def main(args):
         print(f"Training on: {adata_train_list}")
         with time_code('HVG selection (Seurat v3)'):
             if args.geneset_path is None:
-                n_top_genes = DEFAULT_N_TOP_GENES if args.n_top_genes is None else args.n_top_genes  # Without a gene set, None means piano's default number of HVGs
-                if _uses_hvg_selection(n_top_genes):  # Same rule as the Composer: n_top_genes > 0 selects HVGs
+                n_top_genes = DEFAULT_N_TOP_GENES if args.n_top_genes is None else args.n_top_genes  # Without a gene set, None means piano's default number of HVGs, in both modes
+                if _uses_hvg_selection(n_top_genes):  # Same rule as the Composer in PIANO mode: n_top_genes > 0 selects HVGs
                     print("  - Finding highly variables genes across all training data!")
                     highly_variable_genes(adata_train_list, n_top_genes=n_top_genes, batch_key=batch_key, subset=False)
                 else:
@@ -75,7 +98,7 @@ def main(args):
             else:
                 gene_set_genes = read_gene_set_genes(adata_train_list[0].var_names, args.geneset_path)  # Same genes and order as the Composer
                 _warn_n_top_genes_above_gene_set(args.n_top_genes, len(gene_set_genes))
-                # Same rule as the Composer: None, <= 0 or at least the set size uses the whole set, else HVGs ranked within it
+                # Same rule as the Composer in PIANO mode: None, <= 0 or at least the set size uses the whole set, else HVGs ranked within it
                 if not _uses_hvg_selection(args.n_top_genes, len(gene_set_genes)):
                     var_names = gene_set_genes
                 else:
@@ -126,9 +149,13 @@ def main(args):
             adata_train_list,
             # Composer arguments
             memory_mode=memory_mode,  # Can select from ['GPU', 'SparseGPU', 'CPU', 'SparseCPU'], trading off speed for memory utilization
-            compile_model=(args.compile_model == 'True'),  # On a GPU or the CPU; the CPU needs a C++ compiler (e.g. g++)
+            compile_model=optional_bool(args.compile_model),  # On a GPU or the CPU; the CPU needs a C++ compiler (e.g. g++)
             categorical_covariate_keys=args.categorical_covariate_keys,
             continuous_covariate_keys=args.continuous_covariate_keys,
+            # Mode; settings left as None below (not given on the command line) take the mode's defaults
+            mode=args.mode,
+            batch_key=batch_key if args.mode == 'scvi' else None,  # PIANO mode treats the batch as any categorical covariate
+            exact=(args.exact == 'True'),
             # Gene selection
             n_top_genes=-1,  # Set to -1, as we have already subset to the top highly variable genes above, so we use all remaining genes
             hvg_batch_key=batch_key,
@@ -136,7 +163,7 @@ def main(args):
             n_hidden=args.n_hidden,
             n_layers=args.n_layers,
             latent_size=args.latent_size,
-            adversarial=(args.adversarial == 'True'),
+            adversarial=optional_bool(args.adversarial),
             distribution=args.distribution,
             parameterization=args.parameterization,
             # Training
@@ -151,7 +178,7 @@ def main(args):
             lr=args.lr,
             weight_decay=args.weight_decay,
             num_workers=num_workers,
-            early_stopping=(args.early_stopping == 'True'),
+            early_stopping=optional_bool(args.early_stopping),
             min_delta=args.min_delta,
             patience=args.patience,
             checkpoint_epochs=args.checkpoint_epochs,
@@ -227,12 +254,14 @@ if __name__ == '__main__':
     parser.add_argument("--outdir", type=str, help="Path to output directory")
     parser.add_argument("--random_seed", type=int, default=0, help="Random seed")
     parser.add_argument("--memory_mode", type=str, default='GPU', help="Memory mode. Default = 'GPU'")
+    parser.add_argument("--mode", type=str.lower, choices=MODES, default='piano', help="Train PIANO's model ('piano') or scVI's ('scvi'), in any case. scVI mode needs --batch_key, the scVI batch, which is then not listed in --categorical_covariate_keys. Settings not given take the mode's defaults. Default = 'piano'")
+    parser.add_argument("--exact", type=str, choices=['True', 'False'], default='False', help="With --mode scvi: train bit-identically to scvi-tools (True/False); slower (uncompiled, FP32). Default = False")
 
     # Model parameters
     parser.add_argument("--n_top_genes", type=int, default=None, help="Number of highly variable genes (Seurat v3). Default = None: 4096 HVGs without --geneset_path, and the whole gene set with it. With --geneset_path, a smaller number selects that many HVGs ranked within the gene set (the mean-variance trend is fitted on the gene-set genes only, with --batch_key as batches), which can differ from ranking the whole transcriptome first; a larger number uses the whole set with a warning, and a very small set may have too few variable genes to fit the trend (ValueError). <= 0 uses all genes (or the whole gene set)")
-    parser.add_argument("--n_hidden", type=int, default=512, help="Number of nodes per hidden layer. Default = 512")
-    parser.add_argument("--n_layers", type=int, default=4, help="Number of hidden layers. Default = 4")
-    parser.add_argument("--latent_size", type=int, default=32, help="Number of latent dimensions. Default = 32")
+    parser.add_argument("--n_hidden", type=int, default=None, help=f"Number of nodes per hidden layer. Default = {PIANO_DEFAULTS['n_hidden']} (scVI mode: {SCVI_DEFAULTS['n_hidden']})")
+    parser.add_argument("--n_layers", type=int, default=None, help=f"Number of hidden layers. Default = {PIANO_DEFAULTS['n_layers']} (scVI mode: {SCVI_DEFAULTS['n_layers']})")
+    parser.add_argument("--latent_size", type=int, default=None, help=f"Number of latent dimensions. Default = {PIANO_DEFAULTS['latent_size']} (scVI mode: {SCVI_DEFAULTS['latent_size']})")
     parser.add_argument("--categorical_covariate_keys", type=str, nargs='*', default=[], help="Categorical covariates to regress out")
     parser.add_argument("--continuous_covariate_keys", type=str, nargs='*', default=[], help="Continuous covariates to regress out")
     parser.add_argument("--distribution", type=str, default='nb', help="Distribution for log-likelihood. Default = 'nb'")
@@ -241,25 +270,26 @@ if __name__ == '__main__':
     # Training parameters
     parser.add_argument("--stratify_column", type=str, default=None, help="Column for stratified training")
     parser.add_argument("--samples_per_class", type=int, default=None, help="Max samples per stratification class per epoch. Requires --stratify_column")
-    parser.add_argument("--max_epochs", type=int, default=50, help="Max number of training epochs. Default = 50")
-    parser.add_argument("--batch_size", type=int, default=512, help="Number of cells per mini-batch update. Default = 512")
-    parser.add_argument("--max_kld_weight", type=float, default=0.5, help="Max KLD beta-annealing weight. Default = 0.5")
+    # scVI mode's default is scvi_mode.scvi_max_epochs of the number of training cells, described here in words
+    parser.add_argument("--max_epochs", type=int, default=None, help=f"Max number of training epochs. Default = {PIANO_DEFAULTS['max_epochs']} (scVI mode: 400 up to 20,000 cells, then fewer in proportion)")
+    parser.add_argument("--batch_size", type=int, default=None, help=f"Number of cells per mini-batch update. Default = {PIANO_DEFAULTS['batch_size']} (scVI mode: {SCVI_DEFAULTS['batch_size']})")
+    parser.add_argument("--max_kld_weight", type=float, default=None, help=f"Max KLD beta-annealing weight. Default = {PIANO_DEFAULTS['max_kld_weight']} (scVI mode: {SCVI_DEFAULTS['max_kld_weight']})")
     parser.add_argument("--min_adv_weight", type=float, default=0.50, help="Min ADV beta-annealing weight. Default = 0.50")
     parser.add_argument("--max_adv_weight", type=float, default=0.50, help="Max ADV beta-annealing weight. Default = 0.50")
-    parser.add_argument("--n_annealing_epochs", type=int, default=200, help="Number of epochs for beta annealing. Default = 200")
-    parser.add_argument("--lr", type=float, default=2e-4, help="Learning rate. Default = 2e-4")
-    parser.add_argument("--weight_decay", type=float, default=0.0, help="Weight decay. Default = 0")
-    parser.add_argument("--early_stopping", type=str, default='False', help="Use early stopping (True/False). Default = False.")
-    parser.add_argument("--min_delta", type=float, default=1.0, help="Minimum improvement over previous early stopping improvement. Default = 1.0")
-    parser.add_argument("--patience", type=int, default=5, help="Max number of epochs before improvement over min_delta.")
+    parser.add_argument("--n_annealing_epochs", type=int, default=None, help=f"Number of epochs for beta annealing. Default = {PIANO_DEFAULTS['n_annealing_epochs']} (scVI mode: {SCVI_DEFAULTS['n_annealing_epochs']})")
+    parser.add_argument("--lr", type=float, default=None, help=f"Learning rate. Default = {PIANO_DEFAULTS['lr']} (scVI mode: {SCVI_DEFAULTS['lr']})")
+    parser.add_argument("--weight_decay", type=float, default=None, help=f"Weight decay. Default = {PIANO_DEFAULTS['weight_decay']} (scVI mode: {SCVI_DEFAULTS['weight_decay']})")
+    parser.add_argument("--early_stopping", type=str, default=None, help=f"Use early stopping (True/False). Default = {PIANO_DEFAULTS['early_stopping']} (scVI mode: {SCVI_DEFAULTS['early_stopping']})")
+    parser.add_argument("--min_delta", type=float, default=None, help=f"Minimum improvement over previous early stopping improvement. Default = {PIANO_DEFAULTS['min_delta']} (scVI mode: {SCVI_DEFAULTS['min_delta']})")
+    parser.add_argument("--patience", type=int, default=None, help=f"Max number of epochs before improvement over min_delta. Default = {PIANO_DEFAULTS['patience']} (scVI mode: {SCVI_DEFAULTS['patience']})")
     parser.add_argument("--checkpoint_epochs", type=int, nargs='+', default=None, help="Save the weights after exactly these numbers of trained epochs (e.g. 50 100) to checkpoints/model_epochs=<N>.pt, and the best epoch's to checkpoints/model_best.pt. The last epoch's weights are always saved to checkpoints/model_last.pt. Default = None")
 
-    parser.add_argument("--adversarial", type=str, default='True', help="Use adversarial training (True/False). Default = True.")
+    parser.add_argument("--adversarial", type=str, default=None, help=f"Use adversarial training (True/False). Default = {PIANO_DEFAULTS['adversarial']} (scVI mode: {SCVI_DEFAULTS['adversarial']}, which has no adversary)")
     parser.add_argument("--deterministic", type=str, default='False', help="Use deterministic training (True/False). Default = False.")
-    parser.add_argument("--compile_model", type=str, default='True', help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True.")
+    parser.add_argument("--compile_model", type=str, default=None, help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True (False with --exact True)")
 
     # Validation parameters
-    parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection")
+    parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking; with --mode scvi also the scVI batch")
     parser.add_argument("--geneset_path", type=str, default=None, help="Path to a gene set (one gene per line, no header) to select genes from instead of the whole transcriptome: the whole set by default, or --n_top_genes HVGs within it")
     parser.add_argument("--umap_labels", nargs='*', type=str, help="Colors for UMAPs")
 
@@ -273,6 +303,7 @@ if __name__ == '__main__':
     # Script parameters
     parser.add_argument('--save_adata', action='store_true', help="Save integrated adata")
     args = parser.parse_args()
+    check_mode_arguments(parser, args)
 
     if args.rach2:
         args.rach2 = 'Piano Concerto No. 2 in C minor, Op. 18'
