@@ -31,7 +31,6 @@ from anndata.abc import CSCDataset
 from scipy.sparse import csr_matrix, csc_matrix, csr_array, csc_array, issparse
 from torch.utils.data import Dataset
 from pathlib import Path
-import statsmodels.api as sm
 
 from torch.cuda import nvtx
 from torch.utils.data import Sampler
@@ -751,80 +750,3 @@ class TensorBatchSampler(Sampler):
         if self.shuffle:
             indices = indices[torch.randperm(len(indices), device=self.device)]
         return indices
-
-def streaming_hvg_indices(adata, n_top_genes, chunk_size=10_000, span=0.3):
-    """
-    Highly-variable-gene (HVG) selection for backed AnnData from the mean and variance of
-    log-normalized counts, with a LOWESS trend and no batch key. CPU-based.
-
-    This is not Seurat v3 "vst", which standardizes raw counts with clipping, and it selects
-    different genes than piano.highly_variable_genes. Composer selects backed genes with
-    highly_variable_genes, which reads backed counts in chunks.
-    
-    Parameters
-    ----------
-    adata : AnnData (backed)
-        `.X` must contain **raw counts** (integer UMI matrix).
-    n_top_genes : int
-        Number of HVGs to return.
-    chunk_size : int, optional (default=10 000)
-        Number of cells to load per iteration.
-    span : float, optional (default 0.3)
-        Fraction of genes used as the LOWESS smoothing window (`frac`
-        argument in `statsmodels.nonparametric.lowess`). Set to 0.3 to
-        match Scanpy/scVI defaults (their implementation of Seurat v3 "vst").
-
-    Returns
-    -------
-    np.ndarray
-        Integer array of length `n_top_genes` with column indices
-        (0-based) of the selected HVGs, sorted from lowest to highest index.
-    """
-    n_cells, n_genes = adata.n_obs, adata.n_vars
-    sum_x  = np.zeros(n_genes, dtype=np.float64)
-    sum_x2 = np.zeros(n_genes, dtype=np.float64)
-
-    # compute gene-wise mean, var on log-normalised data
-    # -> chunking by cells but practically I don't see why we 
-    #    couldn't chunk the features instead
-    for start in range(0, n_cells, chunk_size):
-        stop = min(start + chunk_size, n_cells)
-        X = adata.X[start:stop]
-
-        # get dense array (OK — chunk_size keeps memory bounded)
-        X = X.toarray() if hasattr(X, "toarray") else np.asarray(X, dtype=np.float64)
-
-        # library-size normalisation (scale factor 10k, doesn't matter but Seurat default)
-        lib = X.sum(1, keepdims=True)
-        # avoid divide-by-zero when a cell has zero reads (shouldn't happen ever)
-        lib[lib == 0] = 1.0
-        X = np.log1p(X / lib * 1e4)
-
-        sum_x  += X.sum(0)
-        sum_x2 += (X ** 2).sum(0)
-
-    mu  = sum_x / n_cells
-    var = sum_x2 / n_cells - mu**2
-
-    # LOWESS trend fit in log-log space
-    # -> Seurat uses LOESS, but scVI subs LOWESS
-    good = (var > 0) & (mu > 0)
-    log_mu  = np.log10(mu[good])
-    log_var = np.log10(var[good])
-
-    # frac=0.3 matches Seurat/Scanpy default; adjust for smoother/rougher fit
-    trend = sm.nonparametric.lowess(
-        endog=log_var,
-        exog=log_mu,
-        frac=span,   # 30 % of genes
-        it=0,        # same as Scanpy
-        return_sorted=False
-    )
-    # residuals = observed − predicted log(variance)
-    resid = np.full(n_genes, -np.inf, dtype=np.float64)
-    resid[good] = log_var - trend
-
-    # pick top genes by residual
-    top_idx = np.argpartition(resid, -n_top_genes)[-n_top_genes:]
-    # optional: sort the output indices (not required by downstream code)
-    return np.sort(top_idx)

@@ -27,6 +27,12 @@ All notable changes to PIANO are listed here, newest first, in the style of
 - `piano.highly_variable_genes(genes=...)` works with `inplace` and `subset` (it used to raise): the genes outside
   `genes` are not highly variable and get NaN statistics.
 
+### Removed
+
+- `piano.streaming_hvg_indices` (also `piano.utils.streaming_hvg_indices`), which selected genes from log-normalized
+  backed counts and so differed from Seurat v3: use `piano.highly_variable_genes`, which reads backed AnnDatas in
+  chunks. statsmodels, used only by it, is no longer a dependency.
+
 ## [0.2.3] - 2026-12-05
 
 ### Added

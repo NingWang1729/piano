@@ -468,3 +468,12 @@ def test_backed_subset_returns_the_highly_variable_genes(tmp_path):
     expected = highly_variable_genes(adata, n_top_genes=N_TOP_GENES, inplace=False)
     result = highly_variable_genes(write_backed(adata, tmp_path), n_top_genes=N_TOP_GENES, subset=True, inplace=False)
     assert list(result.index) == list(expected.index[expected['highly_variable'].to_numpy()])
+
+
+def test_streaming_hvg_indices_is_removed():
+    # piano.highly_variable_genes reads backed AnnDatas in chunks with Seurat v3, so the log-normalized
+    # streaming_hvg_indices (which selected different genes) was removed
+    assert not hasattr(piano, 'streaming_hvg_indices')
+    assert not hasattr(piano.utils, 'streaming_hvg_indices')
+    assert not hasattr(piano.utils.data, 'streaming_hvg_indices')
+    assert 'streaming_hvg_indices' not in piano.__all__ and 'streaming_hvg_indices' not in piano.utils.__all__

@@ -22,7 +22,6 @@ dependencies = [
     # Imported by piano itself, so declared even though anndata and scanpy also install them
     "h5py",
     "numba",
-    "statsmodels",
     "tqdm",
     "umap-learn",  # piano.utils.umap, which plot_umaps and the command line use
     "scikit-learn",  # piano.utils.scanpy_umap (as umap-learn's spectral layout, which it copies)
