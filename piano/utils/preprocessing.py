@@ -574,6 +574,44 @@ def _warn_n_top_genes_above_gene_set(n_top_genes: int | None, n_gene_set_genes: 
         )
 
 
+def _get_cli_genes(
+    adata_list: List[ad.AnnData],
+    n_top_genes: int | None,
+    batch_key: str | None,
+    gene_set_genes: pd.Index | None,
+) -> pd.Index:
+    """Return the genes both command-line scripts train on, by their --n_top_genes and --geneset_path rules.
+
+    Without a gene set (gene_set_genes None): n_top_genes highly variable genes (None: DEFAULT_N_TOP_GENES), or all
+    genes of the first AnnData for n_top_genes <= 0. With one (read_gene_set_genes): the whole set, unless
+    0 < n_top_genes < its size selects that many highly variable genes ranked within it (warning if n_top_genes is
+    above its size). Highly variable genes are Seurat v3, jointly across the AnnDatas with batch_key as batches; the
+    AnnDatas are left unchanged (inplace=False). The genes are in the first AnnData's gene order (a gene set's genes too,
+    as read_gene_set_genes returns them in that order).
+    """
+    # The same rule as _print_cli_gene_selection, which reports it: change both together
+    if gene_set_genes is not None:
+        _warn_n_top_genes_above_gene_set(n_top_genes, len(gene_set_genes))
+        if not _uses_hvg_selection(n_top_genes, len(gene_set_genes)):
+            return gene_set_genes
+        return _select_hvgs_within_gene_set(adata_list, gene_set_genes, n_top_genes, batch_key=batch_key)
+    n_top_genes = DEFAULT_N_TOP_GENES if n_top_genes is None else n_top_genes
+    if not _uses_hvg_selection(n_top_genes):
+        return adata_list[0].var_names
+    hvg = highly_variable_genes(adata_list, n_top_genes=n_top_genes, batch_key=batch_key, inplace=False)
+    return hvg.index[hvg['highly_variable'].to_numpy()]
+
+
+def _print_cli_gene_selection(n_top_genes: int | None, gene_set_genes: pd.Index | None):
+    """Print the step _get_cli_genes takes with these arguments, as both command-line scripts report it."""
+    # The same rule as _get_cli_genes: change both together
+    if gene_set_genes is None:
+        n_top_genes = DEFAULT_N_TOP_GENES if n_top_genes is None else n_top_genes
+        print("  - Finding highly variables genes across all training data!" if _uses_hvg_selection(n_top_genes) else "  - Using all genes!")
+    elif _uses_hvg_selection(n_top_genes, len(gene_set_genes)):
+        print(f"  - Finding {n_top_genes} highly variable genes within the gene set across all training data!")
+
+
 class _BackedCounts:
     """Counts of some cells (and optionally some genes) of a backed AnnData, read from disk in contiguous chunks of chunk_size cells."""
     def __init__(self, adata: ad.AnnData, mask: np.ndarray, cols: np.ndarray | None, chunk_size: int):

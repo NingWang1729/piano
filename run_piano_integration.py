@@ -10,10 +10,10 @@ import numpy as np
 import pandas as pd
 import scanpy as sc
 import torch
-from piano import Composer, time_code, highly_variable_genes, read_gene_set_genes, plot_umaps
+from piano import Composer, time_code, read_gene_set_genes, plot_umaps
 from piano.utils.io import read_adata  # Reads .h5ad, .zarr or .loom files by extension
 from piano.utils.composer import MODES, PIANO_DEFAULTS, _check_exact_needs_scvi_mode, _check_scvi_batch_key
-from piano.utils.preprocessing import DEFAULT_N_TOP_GENES, _uses_hvg_selection, _select_hvgs_within_gene_set, _warn_n_top_genes_above_gene_set
+from piano.utils.preprocessing import _get_cli_genes, _print_cli_gene_selection
 from piano.utils.scvi_mode import SCVI_DEFAULTS
 
 
@@ -84,28 +84,15 @@ def main(args):
 
         print(f"Training on: {adata_train_list}")
         with time_code('HVG selection (Seurat v3)'):
-            if args.geneset_path is None:
-                n_top_genes = DEFAULT_N_TOP_GENES if args.n_top_genes is None else args.n_top_genes  # Without a gene set, None means piano's default number of HVGs, in both modes
-                if _uses_hvg_selection(n_top_genes):  # Same rule as the Composer in PIANO mode: n_top_genes > 0 selects HVGs
-                    print("  - Finding highly variables genes across all training data!")
-                    highly_variable_genes(adata_train_list, n_top_genes=n_top_genes, batch_key=batch_key, subset=False)
-                else:
-                    for adata_train in adata_train_list:
-                        adata_train.var['highly_variable'] = True
-                    print("  - Using all genes!")
-            else:
-                gene_set_genes = read_gene_set_genes(adata_train_list[0].var_names, args.geneset_path)  # Same genes and order as the Composer
-                _warn_n_top_genes_above_gene_set(args.n_top_genes, len(gene_set_genes))
-                # Same rule as the Composer in PIANO mode: None, <= 0 or at least the set size uses the whole set, else HVGs ranked within it
-                if not _uses_hvg_selection(args.n_top_genes, len(gene_set_genes)):
-                    var_names = gene_set_genes
-                else:
-                    print(f"  - Finding {args.n_top_genes} highly variable genes within the gene set across all training data!")
-                    var_names = _select_hvgs_within_gene_set(adata_train_list, gene_set_genes, args.n_top_genes, batch_key=batch_key)
+            # Default DEFAULT_N_TOP_GENES HVGs, -1 all genes; with a gene set, the whole set unless 0 < --n_top_genes < its size (_get_cli_genes)
+            gene_set_genes = None if args.geneset_path is None else read_gene_set_genes(adata_train_list[0].var_names, args.geneset_path)
+            _print_cli_gene_selection(args.n_top_genes, gene_set_genes)
+            var_names = _get_cli_genes(adata_train_list, args.n_top_genes, batch_key, gene_set_genes)
+            if gene_set_genes is not None:
                 print(f"  - The {len(var_names)} genes used (and set as highly_variable) are: {var_names}")
-                for _ in adata_train_list:
-                    _.var['highly_variable'] = np.isin(_.var_names, var_names)
-                del gene_set_genes, var_names
+            for _ in adata_train_list:
+                _.var['highly_variable'] = np.isin(_.var_names, var_names)
+            del gene_set_genes, var_names
         with time_code("Loading validation data"):
             print("Warning: Validation data using metadata from training data for highly variable genes")
             same_valid_data_as_first_train_data, same_valid_data_as_full_train_data = False, False

@@ -26,6 +26,9 @@ All notable changes to PIANO are listed here, newest first, in the style of
   needed both False.
 - `piano.highly_variable_genes(genes=...)` works with `inplace` and `subset` (it used to raise): the genes outside
   `genes` are not highly variable and get NaN statistics.
+- The command-line scripts select genes with `piano.highly_variable_genes(..., inplace=False)`, by the same rules and
+  with the same results: the training AnnDatas (and so the saved integrated AnnData) get only the `highly_variable`
+  column in var, no longer the highly variable gene statistics or `uns['hvg']`.
 
 ### Removed
 
