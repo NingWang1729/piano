@@ -55,7 +55,7 @@ def make_composer(tmp_path, deterministic, memory_mode='CPU', random_seed=0, ada
     model_kwargs = (dict(mode='scvi', batch_key='batch') if model == 'scvi'
                     else dict(parameterization=model, categorical_covariate_keys=['batch']))
     return Composer(
-        make_adata() if adata is None else adata, memory_mode=memory_mode, compile_model=False, n_top_genes=-1,
+        make_adata() if adata is None else adata, memory_mode=memory_mode, compile_model=False,
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=deterministic, random_seed=random_seed,
         outdir=str(tmp_path), **model_kwargs,
     )
@@ -130,7 +130,7 @@ def test_deterministic_gpu_training_in_a_fresh_process(tmp_path):
     script = (
         f"import anndata, piano; "
         f"pianist = piano.Composer(anndata.read_h5ad({str(path)!r}), memory_mode='GPU', compile_model=False, "
-        f"categorical_covariate_keys=['batch'], n_top_genes=-1, max_epochs=1, batch_size=64, early_stopping=False, "
+        f"categorical_covariate_keys=['batch'], max_epochs=1, batch_size=64, early_stopping=False, "
         f"deterministic=True, outdir={str(tmp_path)!r}); "
         f"pianist.run_pipeline(); print('trained:', pianist.trained_model)"
     )

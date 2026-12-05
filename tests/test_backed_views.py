@@ -53,9 +53,9 @@ def read_backed(tmp_path, name='adata.h5ad'):
 
 
 def make_composer(adata, outdir, memory_mode='backed', **kwargs):
-    # n_top_genes=-1 trains on all genes of the AnnData given; outdir=tmp_path keeps the checkpoints out of the repo
+    # The Composer trains on all genes of the AnnData given; outdir=tmp_path keeps the checkpoints out of the repo
     return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
         max_epochs=1, batch_size=64, deterministic=False, outdir=str(outdir), **SMALL_MODEL, **kwargs,
     )
 

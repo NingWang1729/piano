@@ -63,7 +63,7 @@ def make_adata(n_cells=300, seed=0):
 def test_default_architecture_is_4_layers_of_512(tmp_path):
     # batch_size is passed so the 300 cells give batches; only the architecture is left to its default
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       n_top_genes=-1, batch_size=SMALL_BATCH, deterministic=False, outdir=str(tmp_path))
+                       batch_size=SMALL_BATCH, deterministic=False, outdir=str(tmp_path))
     assert (pianist.model_kwargs['n_hidden'], pianist.model_kwargs['n_layers']) == (DEFAULTS['n_hidden'], DEFAULTS['n_layers'])
     model = pianist.prepare_model()
     # Previously 3 hidden layers of 256 units
@@ -81,7 +81,7 @@ def test_saved_composer_keeps_its_architecture(tmp_path):
     # Coverage: a Composer saved with a non-default architecture loads with it, with or without the checkpoint.
     # The pickle and checkpoint are written to this test's temporary directory
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       n_top_genes=-1, n_hidden=256, n_layers=3, batch_size=SMALL_BATCH, max_epochs=1, deterministic=False,
+                       n_hidden=256, n_layers=3, batch_size=SMALL_BATCH, max_epochs=1, deterministic=False,
                        outdir=str(tmp_path))
     pianist.run_pipeline()
     pianist.save(tmp_path / 'pianist.pkl')
@@ -94,7 +94,7 @@ def test_saved_composer_keeps_its_architecture(tmp_path):
 
 def test_default_max_kld_weight_is_05(tmp_path):
     # The annealing schedule itself is tested in test_training_schedule.py; here only the default maximum
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, n_top_genes=-1, batch_size=SMALL_BATCH,
+    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        deterministic=False, outdir=str(tmp_path))
     # Previously 0.25
     assert pianist.max_kld_weight == DEFAULTS['max_kld_weight']
@@ -103,7 +103,7 @@ def test_default_max_kld_weight_is_05(tmp_path):
 @pytest.mark.parametrize('max_epochs, epoch, expected', [(50, 49, 0.1225), (200, 100, 0.25), (400, 300, 0.5)])
 def test_kl_weight_reaches_its_maximum_at_epoch_200_whatever_max_epochs(tmp_path, max_epochs, epoch, expected):
     # Previously the annealing ran over max_epochs, so 50 epochs reached the maximum and 400 epochs reached it at 400
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, n_top_genes=-1, batch_size=SMALL_BATCH,
+    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        max_epochs=max_epochs, deterministic=False, outdir=str(tmp_path))
     assert pianist.n_annealing_epochs == N_ANNEALING_EPOCHS
     weight = pianist._get_warmup(epoch, 0, 10, pianist.min_kld_weight, pianist.max_kld_weight, pianist.n_annealing_epochs)
@@ -112,14 +112,14 @@ def test_kl_weight_reaches_its_maximum_at_epoch_200_whatever_max_epochs(tmp_path
 
 def test_n_annealing_epochs_none_gives_the_default(tmp_path):
     # None means the default schedule (200 epochs), no longer max_epochs
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, n_top_genes=-1, batch_size=SMALL_BATCH,
+    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        max_epochs=50, n_annealing_epochs=None, deterministic=False, outdir=str(tmp_path))
     assert pianist.n_annealing_epochs == N_ANNEALING_EPOCHS
 
 
 def test_default_adversary_weight_is_a_constant_05(tmp_path):
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       n_top_genes=-1, batch_size=SMALL_BATCH, deterministic=False, outdir=str(tmp_path))
+                       batch_size=SMALL_BATCH, deterministic=False, outdir=str(tmp_path))
     # Previously 1 and 1; equal ends make the annealed weight constant (the schedule is tested in test_training_schedule.py)
     assert (pianist.min_adv_weight, pianist.max_adv_weight) == (DEFAULTS['min_adv_weight'], DEFAULTS['max_adv_weight'])
 
@@ -127,14 +127,14 @@ def test_default_adversary_weight_is_a_constant_05(tmp_path):
 def test_explicit_adversary_weights_are_kept(tmp_path):
     # Users who relied on the old default pass it explicitly
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       n_top_genes=-1, batch_size=SMALL_BATCH, min_adv_weight=1.0, max_adv_weight=1.0, deterministic=False,
+                       batch_size=SMALL_BATCH, min_adv_weight=1.0, max_adv_weight=1.0, deterministic=False,
                        outdir=str(tmp_path))
     assert (pianist.min_adv_weight, pianist.max_adv_weight) == (1.0, 1.0)
 
 
 def test_default_optimizer_settings(tmp_path):
     # AdamW with lr 2e-4 (unchanged), torch's default eps (1e-8) and no weight decay
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, n_top_genes=-1, batch_size=SMALL_BATCH,
+    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        deterministic=False, outdir=str(tmp_path))
     pianist.prepare_model()
     optimizer, _, _ = pianist._initialize_training()
@@ -146,7 +146,7 @@ def test_default_optimizer_settings(tmp_path):
 def test_default_training_runs_50_epochs_and_ends_at_kl_weight_0125(tmp_path, capsys):
     # Previously 200 epochs, ending at KL weight 0.5; the KL annealing still runs over a fixed 200 epochs, so the last
     # epoch's weight is about 0.5 * 50 / 200 (the weight printed is that of the epoch's last mini-batch)
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, n_top_genes=-1, batch_size=SMALL_BATCH,
+    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        deterministic=False, outdir=str(tmp_path))
     pianist.run_pipeline()
     epoch_lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith('Epoch Total')]
@@ -160,7 +160,7 @@ def test_default_trains_every_epoch_without_early_stopping(tmp_path, capsys, ear
     # min_delta is out of reach, so early stopping (patience 1) ends training after the first epoch without that gain;
     # previously the default did so too, like early_stopping=True still does
     kwargs = {} if early_stopping is None else {'early_stopping': early_stopping}
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, n_top_genes=-1, batch_size=SMALL_BATCH,
+    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        max_epochs=4, min_delta=1e9, patience=1, deterministic=False, outdir=str(tmp_path), **kwargs)
     pianist.run_pipeline()
     epoch_lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith('Epoch Total')]
@@ -169,7 +169,7 @@ def test_default_trains_every_epoch_without_early_stopping(tmp_path, capsys, ear
 
 def test_default_batch_size_is_512(tmp_path):
     # 600 cells, so one default batch fits
-    pianist = Composer(make_adata(n_cells=600), memory_mode='CPU', compile_model=False, n_top_genes=-1, deterministic=False,
+    pianist = Composer(make_adata(n_cells=600), memory_mode='CPU', compile_model=False, deterministic=False,
                        outdir=str(tmp_path))
     # Previously 128
     assert pianist.batch_size == DEFAULTS['batch_size']
@@ -178,7 +178,7 @@ def test_default_batch_size_is_512(tmp_path):
 def test_fewer_cells_than_default_batch_raise_at_creation(tmp_path):
     # 300 cells are fewer than one default batch, which drop_last=True drops; previously accepted with batches of 128
     with pytest.raises(ValueError, match=r'Training would have no batches: an epoch draws 300 cells, fewer than batch_size=512'):
-        Composer(make_adata(), memory_mode='CPU', compile_model=False, n_top_genes=-1, deterministic=False, outdir=str(tmp_path))
+        Composer(make_adata(), memory_mode='CPU', compile_model=False, deterministic=False, outdir=str(tmp_path))
 
 
 # ---------------------------------------------------------------------------

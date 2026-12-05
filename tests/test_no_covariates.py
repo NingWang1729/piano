@@ -49,7 +49,7 @@ def make_adata(seed=0):
 def test_training_without_covariates(memory_mode, tmp_path):
     # Sparse modes used to fail at dataset creation with "RuntimeError: hstack expects a non-empty TensorList"
     pianist = Composer(
-        make_adata(), memory_mode=memory_mode, compile_model=False, adversarial=False, n_top_genes=-1,
+        make_adata(), memory_mode=memory_mode, compile_model=False, adversarial=False,
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
     )
     pianist.run_pipeline()
@@ -61,10 +61,10 @@ def test_training_without_covariates(memory_mode, tmp_path):
 
 
 def test_counterfactual_with_an_empty_covariates_dict(tmp_path):
-    # Used to fail with numpy's "need at least one array to concatenate" (SCRUM-35). Without covariates there is nothing
+    # Used to fail with numpy's "need at least one array to concatenate". Without covariates there is nothing
     # to replace, so {} gives the reconstruction, as None and 'marginal' do (posterior means, so all three are exact)
     pianist = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, adversarial=False, n_top_genes=-1,
+        make_adata(), memory_mode='CPU', compile_model=False, adversarial=False,
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
     )
     pianist.run_pipeline()

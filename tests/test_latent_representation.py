@@ -38,7 +38,7 @@ def train_composer(outdir, parameterization='ksi-psi'):
     adata = ad.AnnData(X=csr_matrix(rng.poisson(1.0, size=(N_CELLS, N_GENES)).astype(np.float32)), obs=obs)
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
     pianist = Composer(
-        adata, memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        adata, memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
         parameterization=parameterization, max_epochs=1, batch_size=64, early_stopping=False, deterministic=False,
         outdir=str(outdir),
     )

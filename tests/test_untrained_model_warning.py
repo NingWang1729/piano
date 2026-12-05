@@ -66,7 +66,7 @@ def make_composer(outdir, memory_mode='CPU'):
         warnings.filterwarnings('ignore', message=r"memory_mode='.*' needs a CUDA GPU")
         return Composer(
             make_data(memory_mode, outdir), memory_mode=memory_mode, compile_model=False,
-            categorical_covariate_keys=['batch'], n_top_genes=-1, max_epochs=1, batch_size=64, early_stopping=False,
+            categorical_covariate_keys=['batch'], max_epochs=1, batch_size=64, early_stopping=False,
             deterministic=False, outdir=str(outdir),
         )
 

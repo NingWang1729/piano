@@ -13,7 +13,7 @@ import torch
 from piano import Composer, time_code, read_gene_set_genes, plot_umaps
 from piano.utils.io import read_adata  # Reads .h5ad, .zarr or .loom files by extension
 from piano.utils.composer import MODES, PIANO_DEFAULTS, _check_exact_needs_scvi_mode, _check_scvi_batch_key
-from piano.utils.preprocessing import _get_cli_genes, _print_cli_gene_selection
+from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
 from piano.utils.scvi_mode import SCVI_DEFAULTS
 
 
@@ -88,11 +88,12 @@ def main(args):
             gene_set_genes = None if args.geneset_path is None else read_gene_set_genes(adata_train_list[0].var_names, args.geneset_path)
             _print_cli_gene_selection(args.n_top_genes, gene_set_genes)
             var_names = _get_cli_genes(adata_train_list, args.n_top_genes, batch_key, gene_set_genes)
+            _check_cli_files_have_genes(adata_train_list, var_names)
             if gene_set_genes is not None:
                 print(f"  - The {len(var_names)} genes used (and set as highly_variable) are: {var_names}")
             for _ in adata_train_list:
                 _.var['highly_variable'] = np.isin(_.var_names, var_names)
-            del gene_set_genes, var_names
+            del gene_set_genes
         with time_code("Loading validation data"):
             print("Warning: Validation data using metadata from training data for highly variable genes")
             same_valid_data_as_first_train_data, same_valid_data_as_full_train_data = False, False
@@ -123,7 +124,8 @@ def main(args):
             plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Original__PCA__UMAP')
 
     with time_code('Subset data to training genes'):
-        adata_train_list = [_[:, _.var['highly_variable']].copy() for _ in adata_train_list]
+        # The Composer trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
+        adata_train_list = [_[:, var_names].copy() for _ in adata_train_list]
         if same_valid_data_as_first_train_data:
             adata_valid = adata_train_list[0]  # Reference to the first training adata
         else:
@@ -141,9 +143,6 @@ def main(args):
             mode=args.mode,
             batch_key=batch_key if args.mode == 'scvi' else None,  # PIANO mode treats the batch as any categorical covariate
             exact=(args.exact == 'True'),
-            # Gene selection
-            n_top_genes=-1,  # Set to -1, as we have already subset to the top highly variable genes above, so we use all remaining genes
-            hvg_batch_key=batch_key,
             # Model kwargs
             n_hidden=args.n_hidden,
             n_layers=args.n_layers,

@@ -67,9 +67,9 @@ def make_query(column='drug', unseen=(('C', 30),), **kwargs):
 
 def train(adatas, outdir, sparse_continuous_covariate_keys=(('drug', 'dose'),)):
     # One epoch in SparseCPU mode, the only mode with sparse continuous covariates; not deterministic, which needs
-    # CUBLAS_WORKSPACE_CONFIG on GPU nodes and would stay on for later tests (review item 16)
+    # CUBLAS_WORKSPACE_CONFIG on GPU nodes and would stay on for later tests
     pianist = Composer(
-        adatas, memory_mode='SparseCPU', compile_model=False, n_top_genes=-1,
+        adatas, memory_mode='SparseCPU', compile_model=False,
         categorical_covariate_keys=['batch'], continuous_covariate_keys=['age'],
         sparse_continuous_covariate_keys=list(sparse_continuous_covariate_keys),
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=outdir,
@@ -166,7 +166,7 @@ def test_get_unseen_values_counts_missing_values(missing):
 
 def test_get_unseen_values_matches_dataset_encoding():
     # Unit test of the new helper: the same values count as seen as in the SparseCPU dataset, which looks values up in
-    # a dict: int 1 and float 1.0 are the same key, str '1' is not (key normalisation is left to SCRUM-34)
+    # a dict: int 1 and float 1.0 are the same key, str '1' is not (key normalisation is left for later)
     from piano.utils.covariates import get_unseen_values
     assert get_unseen_values([1.0, 2.0], [1, 2]) == {}
     assert get_unseen_values(['1', 2], [1, 2]) == {'1': 1}
@@ -227,7 +227,7 @@ def test_latent_representation_warns_on_every_call(pianist):
 
 def test_str_query_category_of_int_training_category_is_unseen(tmp_path):
     # Training int 1 and query str '1' are different keys of the sparse encoding, so the query cells are zeroed and
-    # reported as unseen; normalising keys (e.g. to str) is left to SCRUM-34
+    # reported as unseen; normalising keys (e.g. to str) is left for later
     pianist = train(make_adata(drugs=(1, 2)), str(tmp_path))
     query = make_adata(seed=1, drugs=(1, 2))
     n_ones = int((query.obs['drug'] == 1).sum())
@@ -262,8 +262,8 @@ def test_query_with_int_categories_as_floats_does_not_warn(tmp_path):
 
 
 def test_latent_representation_query_without_category_column_raises(pianist):
-    # A query without the category column gets the missing-column error of the sparse continuous covariate checks
-    # (SCRUM-94), with no unseen-category warning first
+    # A query without the category column gets the missing-column error of the sparse continuous covariate checks,
+    # with no unseen-category warning first
     query = make_adata(seed=1)
     del query.obs['drug']
     with warnings.catch_warnings(record=True) as caught:

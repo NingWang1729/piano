@@ -51,10 +51,10 @@ def make_adata(seed=0):
     ('ksi-psi', True), ('ksi-psi', False), ('mu-theta', True), ('mu-theta', False),
 ], ids=lambda param: f'{param[0]}-{"adversarial" if param[1] else "no_adversarial"}')
 def pianist(request, tmp_path_factory):
-    # One CPU epoch of a ZINB model; not deterministic, which needs CUBLAS_WORKSPACE_CONFIG on GPU nodes (review item 16)
+    # One CPU epoch of a ZINB model; not deterministic, which needs CUBLAS_WORKSPACE_CONFIG on GPU nodes
     parameterization, adversarial = request.param
     pianist = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, n_top_genes=-1,
+        make_adata(), memory_mode='CPU', compile_model=False,
         distribution='zinb', parameterization=parameterization, adversarial=adversarial,
         categorical_covariate_keys=['batch'],
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False,
@@ -102,7 +102,7 @@ def expected_gate_ratio(gate_logit):
 
 
 # ---------------------------------------------------------------------------
-# ZINB counterfactuals are the expected counts (1 - sigmoid(gate)) * mu, not the NB mean mu (review item 40)
+# ZINB counterfactuals are the expected counts (1 - sigmoid(gate)) * mu, not the NB mean mu
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('covariates', [None, 'marginal', {'batch': 'b'}], ids=['reconstruction', 'marginal', 'dict'])
 def test_zinb_counterfactuals_apply_gate(pianist, covariates):

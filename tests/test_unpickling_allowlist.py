@@ -192,7 +192,7 @@ def read_adata(memory_mode, seed, tmp_path):
 
 def make_composer(adata, memory_mode, outdir, **kwargs):
     return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, n_top_genes=-1, max_epochs=1, batch_size=64,
+        adata, memory_mode=memory_mode, compile_model=False, max_epochs=1, batch_size=64,
         early_stopping=False, deterministic=False, outdir=str(outdir),
         **{'categorical_covariate_keys': ['batch'], **kwargs},
     )

@@ -55,7 +55,7 @@ def make_adata(seed=0):
 def make_composer(tmp_path, memory_mode='CPU', **kwargs):
     # compile_model=False: a recorder inside the compiled train step would run only when it is traced
     return Composer(make_adata(), memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
-                    n_top_genes=-1, max_epochs=1, batch_size=32, early_stopping=False, deterministic=False,
+                    max_epochs=1, batch_size=32, early_stopping=False, deterministic=False,
                     outdir=str(tmp_path), **SMALL_MODEL, **kwargs)
 
 
@@ -214,7 +214,7 @@ def test_deterministic_gpu_training_with_tf32_repeats_bit_identically(restore_de
     latents = []
     for run in range(2):
         pianist = Composer(make_adata(), memory_mode='GPU', compile_model=False, categorical_covariate_keys=['batch'],
-                           n_top_genes=-1, max_epochs=1, batch_size=32, early_stopping=False, deterministic=True,
+                           max_epochs=1, batch_size=32, early_stopping=False, deterministic=True,
                            random_seed=0, outdir=str(tmp_path / f'run_{run}'), **SMALL_MODEL)
         pianist.run_pipeline()
         latents.append(pianist.get_latent_representation())

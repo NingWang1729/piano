@@ -51,7 +51,7 @@ def make_adata(to_format=np.asarray, non_integer=False, seed=0):
 
 def make_composer(adata, memory_mode, outdir):
     return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
     )
 

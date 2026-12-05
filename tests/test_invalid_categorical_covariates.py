@@ -53,7 +53,7 @@ def make_adata(seed=0):
 def make_composer(adata, outdir):
     return Composer(
         adata, memory_mode='SparseCPU', compile_model=False, categorical_covariate_keys=['batch', 'donor'],
-        n_top_genes=-1, max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
+        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
     )
 
 
@@ -119,7 +119,7 @@ def read_backed(adata, path):
 def train_covariate_composer(adata, memory_mode, outdir, categorical_covariate_keys):
     composer = Composer(
         adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=categorical_covariate_keys,
-        n_top_genes=-1, max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
+        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
         **SMALL_MODEL,
     )
     composer.run_pipeline()
@@ -176,7 +176,7 @@ NON_WHOLE_FLOAT_WARNING = r"adata {}\.obs\['cov'\] .*2 distinct.*continuous_cova
 
 def make_float_composer(adata, outdir):
     return Composer(
-        adata, memory_mode='CPU', compile_model=False, categorical_covariate_keys=['cov'], n_top_genes=-1, max_epochs=1,
+        adata, memory_mode='CPU', compile_model=False, categorical_covariate_keys=['cov'], max_epochs=1,
         batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir), **SMALL_MODEL,
     )
 
@@ -222,7 +222,7 @@ def test_whole_float_categorical_covariate_does_not_warn(values, tmp_path):
 def make_cov_composer(adata, outdir, memory_mode='CPU', **kwargs):
     """A Composer with the 'cov' column as its only categorical covariate; creating it runs the checks, not training."""
     return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['cov'], n_top_genes=-1,
+        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['cov'],
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir), **SMALL_MODEL,
         **kwargs,
     )

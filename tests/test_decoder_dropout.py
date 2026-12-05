@@ -46,7 +46,7 @@ def make_adata(n_cells=N_CELLS, seed=0):
 
 def make_composer(tmp_path, **kwargs):
     return Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                    n_top_genes=-1, batch_size=SMALL_BATCH, early_stopping=False, deterministic=False,
+                    batch_size=SMALL_BATCH, early_stopping=False, deterministic=False,
                     outdir=str(tmp_path), **SMALL_MODEL, **kwargs)
 
 

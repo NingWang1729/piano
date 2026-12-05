@@ -64,7 +64,7 @@ def make_composer(memory_mode, tmp_path):
         warnings.filterwarnings('ignore', message=r"memory_mode='.*' needs a CUDA GPU")
         return Composer(
             make_data(memory_mode, tmp_path), memory_mode=memory_mode, compile_model=False,
-            categorical_covariate_keys=['batch'], n_top_genes=-1, max_epochs=1, batch_size=64, early_stopping=False,
+            categorical_covariate_keys=['batch'], max_epochs=1, batch_size=64, early_stopping=False,
             deterministic=False, outdir=str(tmp_path),
         )
 
@@ -90,7 +90,7 @@ def test_untrained_composer_raises(method, memory_mode, data, tmp_path):
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 @pytest.mark.parametrize('method', METHODS)
 def test_composer_saved_before_training_raises_after_load(method, memory_mode, tmp_path):
-    # Only with a query: adata=None after Composer.load already raises its own error (SCRUM-30)
+    # Only with a query: adata=None after Composer.load already raises its own error
     make_composer(memory_mode, tmp_path).save(tmp_path / 'pianist.pkl')
     pianist = Composer.load(tmp_path / 'pianist.pkl')
     assert pianist.model is None

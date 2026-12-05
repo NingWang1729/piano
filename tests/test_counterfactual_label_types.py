@@ -51,9 +51,9 @@ def pianist(tmp_path_factory):
     # One epoch is enough: these tests only check how counterfactual values are matched to the training labels.
     # One memory mode is enough: counterfactual values are matched to labels from obs_encoding_dict on the host,
     # before any dataset or memory mode is used
-    # Not deterministic, which needs CUBLAS_WORKSPACE_CONFIG on GPU nodes (review item 16)
+    # Not deterministic, which needs CUBLAS_WORKSPACE_CONFIG on GPU nodes
     pianist = Composer(
-        make_adata(), memory_mode='SparseCPU', compile_model=False, n_top_genes=-1,
+        make_adata(), memory_mode='SparseCPU', compile_model=False,
         categorical_covariate_keys=['donor', 'level', 'treated'],
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False,
         outdir=str(tmp_path_factory.mktemp('counterfactual_label_types')),

@@ -49,7 +49,7 @@ def make_adata():
 def make_composer(adata, memory_mode, outdir):
     # No training is needed: initialize_features sets the encodings that the datasets use
     composer = Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
         unlabeled=UNLABELED, batch_size=16, deterministic=False, outdir=str(outdir),
     )
     composer.initialize_features()

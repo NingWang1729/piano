@@ -46,7 +46,7 @@ def make_adata(seed=0):
 def make_composer(adata, outdir):
     return Composer(
         adata, memory_mode='SparseCPU', compile_model=False, categorical_covariate_keys=['batch'],
-        continuous_covariate_keys=['age'], n_top_genes=-1, max_epochs=1, batch_size=64, early_stopping=False,
+        continuous_covariate_keys=['age'], max_epochs=1, batch_size=64, early_stopping=False,
         deterministic=False, outdir=str(outdir),
     )
 
@@ -144,7 +144,7 @@ def test_bool_column_is_accepted_as_categorical_covariate(tmp_path):
     adata.obs['old'] = adata.obs['age'] > 0
     Composer(
         adata, memory_mode='SparseCPU', compile_model=False, categorical_covariate_keys=['batch', 'old'],
-        continuous_covariate_keys=['age'], n_top_genes=-1, max_epochs=1, batch_size=64, early_stopping=False,
+        continuous_covariate_keys=['age'], max_epochs=1, batch_size=64, early_stopping=False,
         deterministic=False, outdir=str(tmp_path),
     )
 

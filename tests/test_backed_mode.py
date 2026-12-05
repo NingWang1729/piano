@@ -188,13 +188,21 @@ def test_backed_hvgs_match_in_memory(files, source, batch_key, chunk_size):
                                expected['highly_variable_rank'].to_numpy(dtype=np.float64), atol=1, equal_nan=True)
 
 
-def test_backed_composer_selects_genes_like_in_memory(files):
+def test_backed_composer_trains_on_genes_selected_first_like_in_memory(files):
+    # Coverage: genes selected first with highly_variable_genes, subset in memory and as a gene-subset view of the backed
+    # AnnData (which cannot be subset in place); the Composer trains on the same genes in both
     adata, paths = files
-    in_memory = Composer(adata.copy(), memory_mode='CPU', compile_model=False, n_top_genes=N_TOP_GENES, hvg_batch_key='species', batch_size=64, deterministic=False)
-    backed = Composer(ad.read_h5ad(paths['csr'], backed='r'), memory_mode='backed', compile_model=False, n_top_genes=N_TOP_GENES, hvg_batch_key='species', batch_size=64, deterministic=False)
-    in_memory.initialize_features()
-    backed.initialize_features()
-    np.testing.assert_array_equal(np.asarray(backed.var_names), np.asarray(in_memory.var_names))
+    in_memory = adata.copy()
+    highly_variable_genes(in_memory, n_top_genes=N_TOP_GENES, batch_key='species', subset=True)
+    backed = ad.read_h5ad(paths['csr'], backed='r')
+    hvg = highly_variable_genes(backed, n_top_genes=N_TOP_GENES, batch_key='species', inplace=False)
+    backed_view = backed[:, hvg.index[hvg['highly_variable'].to_numpy()]]
+    composers = [Composer(in_memory, memory_mode='CPU', compile_model=False, batch_size=64, deterministic=False),
+                 Composer(backed_view, memory_mode='backed', compile_model=False, batch_size=64, deterministic=False)]
+    for pianist in composers:
+        pianist.initialize_features()
+    assert len(composers[0].var_names) == N_TOP_GENES
+    np.testing.assert_array_equal(np.asarray(composers[1].var_names), np.asarray(composers[0].var_names))
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +211,7 @@ def test_backed_composer_selects_genes_like_in_memory(files):
 def train_one_epoch(adata, outdir, **kwargs):
     pianist = Composer(
         adata, memory_mode='backed', compile_model=False, categorical_covariate_keys=COVARIATES,
-        n_top_genes=N_TOP_GENES, max_epochs=1, batch_size=64, deterministic=False, outdir=str(outdir), **SMALL_MODEL, **kwargs,
+        max_epochs=1, batch_size=64, deterministic=False, outdir=str(outdir), **SMALL_MODEL, **kwargs,
     )
     pianist.run_pipeline()
     return pianist.get_latent_representation()
@@ -252,11 +260,11 @@ def test_backed_composer_refuses_sparse_continuous_covariates(files):
                  sparse_continuous_covariate_keys=[('species', 'donor')])
 
 
-def test_backed_datasets_must_share_selected_genes(files, tmp_path):
+def test_backed_datasets_must_share_genes(files, tmp_path):
     adata, paths = files
     adata[:, :N_GENES // 2].copy().write_h5ad(tmp_path / 'half_genes.h5ad')
-    pianist = Composer([ad.read_h5ad(paths['csr'], backed='r'), ad.read_h5ad(tmp_path / 'half_genes.h5ad', backed='r')], memory_mode='backed', compile_model=False,
-                       n_top_genes=-1, deterministic=False)
-    # Raised when the genes are selected, with the total and the fix (previously "missing K of the selected genes" only)
-    with pytest.raises(ValueError, match=rf'adata 1 is missing {N_GENES - N_GENES // 2} of the {N_GENES} selected genes, .*: every training AnnData must have all selected genes'):
-        pianist.initialize_features()
+    # The Composer trains on all genes, so the AnnDatas must have the same genes: raised at creation (previously, when the
+    # genes were selected, that adata 1 is missing some of the first AnnData's genes)
+    with pytest.raises(ValueError, match='adata 1 has other genes than adata 0'):
+        Composer([ad.read_h5ad(paths['csr'], backed='r'), ad.read_h5ad(tmp_path / 'half_genes.h5ad', backed='r')], memory_mode='backed', compile_model=False,
+                 deterministic=False)

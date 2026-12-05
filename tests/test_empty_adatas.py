@@ -64,7 +64,7 @@ def make_training_adatas(memory_mode, tmp_path, n_cells_list):
 def make_composer(adata, memory_mode, outdir, categorical_covariate_keys=None):
     return Composer(
         adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=categorical_covariate_keys,
-        n_top_genes=-1, max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
+        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
         **SMALL_MODEL,
     )
 

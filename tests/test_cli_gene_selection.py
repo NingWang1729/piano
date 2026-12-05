@@ -100,6 +100,12 @@ def in_adata_order(var_names, genes):
     return [gene for gene in var_names if gene in set(genes)]
 
 
+def several_files_args(tmp_path, train_paths, valid_path, *extra):
+    """The scripts' arguments for several training files and a separate validation file, on the CPU."""
+    return ['--adata_train_list', *train_paths, '--adata_valid', valid_path, '--outdir', str(tmp_path / 'outdir'),
+            '--batch_key', 'batch', '--umap_labels', 'batch', '--memory_mode', 'CPU', *extra]
+
+
 def write_with_genes_shuffled(tmp_path, name, seed):
     """Counts as write_adata's (from seed), with the genes in a random order, written to tmp_path / name."""
     directory = tmp_path / name
@@ -157,13 +163,29 @@ def test_gene_set_with_n_top_genes_selects_hvgs_within_set(tmp_path, entry_point
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_gene_set_matched_by_name_in_files_with_other_gene_orders(tmp_path, entry_point):
     # A second training file and a separate validation file with their genes in other orders than the first file's:
-    # each file's highly_variable mask, and so its genes, are matched by gene name
+    # each file's highly_variable mask is matched by gene name, and every training file gets the genes in the first
+    # file's order (before, each training file kept its own gene order)
     first_path = write_adata(tmp_path, n_genes=N_GENES)
     second_path = write_with_genes_shuffled(tmp_path, 'second', seed=1)
     valid_path = write_with_genes_shuffled(tmp_path, 'valid', seed=2)
-    args = ['--adata_train_list', first_path, second_path, '--adata_valid', valid_path, '--outdir', str(tmp_path / 'outdir'),
-            '--batch_key', 'batch', '--umap_labels', 'batch', '--memory_mode', 'CPU',
-            '--geneset_path', write_gene_set(tmp_path, GENE_SET)]
+    args = several_files_args(tmp_path, [first_path, second_path], valid_path, '--geneset_path',
+                              write_gene_set(tmp_path, GENE_SET))
     genes, valid_genes, _ = genes_given_to_composer(entry_point, args)
-    assert genes == [in_adata_order(ad.read_h5ad(path).var_names, GENE_SET) for path in [first_path, second_path]]
+    assert genes == [in_adata_order(ad.read_h5ad(first_path).var_names, GENE_SET)] * 2
     assert valid_genes == in_adata_order(ad.read_h5ad(valid_path).var_names, GENE_SET)
+
+
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+def test_training_file_without_selected_genes_raises_after_gene_selection(tmp_path, entry_point):
+    # All genes of the first file (-1), 10 of which the second file lacks: a ValueError naming the file and the fix,
+    # before the validation data are loaded (without the check, anndata's KeyError when the files are subset, after
+    # the plots)
+    first_path = write_adata(tmp_path, n_genes=N_GENES)
+    (tmp_path / 'second').mkdir()
+    second_path = write_adata(tmp_path / 'second', n_genes=N_GENES - 10, seed=1)
+    result = run_until_composer(entry_point, several_files_args(tmp_path, [first_path, second_path], first_path,
+                                                                '--n_top_genes', '-1'))
+    assert result.returncode != 0
+    assert f'Training file 1 lacks 10 of the {N_GENES} selected genes' in result.stderr
+    assert 'or a --geneset_path of genes present in every file' in result.stderr
+    assert 'Loading validation data' not in result.stdout

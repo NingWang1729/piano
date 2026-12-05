@@ -43,7 +43,7 @@ def make_adata(invalid_values=(), sparse=True, dtype=np.float32, seed=0):
 
 def make_composer(adata, outdir, memory_mode='CPU'):
     return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
     )
 

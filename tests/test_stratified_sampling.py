@@ -188,7 +188,7 @@ def test_concat_dataset_merges_classes_by_name():
 def test_composer_trains_one_epoch(stratify_kwargs, n_adatas, tmp_path):
     pianist = Composer(
         [make_adata(seed=seed) for seed in range(n_adatas)], memory_mode='CPU', compile_model=False,
-        categorical_covariate_keys=['batch'], n_top_genes=N_GENES,
+        categorical_covariate_keys=['batch'],
         max_epochs=1, batch_size=32, outdir=str(tmp_path),
         **stratify_kwargs,
     )
@@ -211,7 +211,7 @@ SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'latent_size': 8}  # Fast to train
 def stratified_pianist(tmp_path_factory):
     """A model trained for one CPU epoch with stratified sampling on cell_type."""
     composer = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=N_GENES,
+        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
         stratify_column='cell_type', samples_per_class=50,
         max_epochs=1, batch_size=32, early_stopping=False, deterministic=False,
         outdir=str(tmp_path_factory.mktemp('stratified_query')), **SMALL_MODEL,

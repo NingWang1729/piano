@@ -45,7 +45,7 @@ def make_adata(seed=0):
 @pytest.mark.parametrize('max_epochs', [1, 3])
 def test_training_without_finite_loss_raises(max_epochs, tmp_path):
     pianist = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
         max_epochs=max_epochs, batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
     )
     pianist.initialize_features()

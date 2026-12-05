@@ -485,8 +485,8 @@ def highly_variable_genes(
 def read_gene_set_genes(var_names: pd.Index, geneset_path: str) -> pd.Index:
     """Return the genes of var_names that are listed in the gene set file at geneset_path.
 
-    Used by the Composer (geneset_path, when it is created) and both command-line entry points, so they select the
-    same genes and report the same problems.
+    Used by both command-line entry points, so they select the same genes and report the same problems; subset the
+    AnnDatas to these genes (adata[:, genes].copy()) before creating the Composer, which trains on all genes given.
 
     Parameters
     ----------
@@ -554,7 +554,7 @@ def _select_hvgs_within_gene_set(
 ) -> pd.Index:
     """Return the n_top_genes Seurat v3 highly variable genes ranked within a gene set, in var_names order.
 
-    Shared by the Composer and the command-line entry points when a gene set is given and
+    Used by the command-line entry points (_get_cli_genes) when a gene set is given and
     _is_whole_gene_set(n_top_genes, len(gene_set_genes)) is False. gene_set_genes are the genes of the gene set
     found in the data (read_gene_set_genes). The genes are ranked among gene_set_genes only (highly_variable_genes
     with genes=), so the mean-variance trend is fitted on those genes; this can select different genes than ranking
@@ -573,7 +573,8 @@ def _uses_hvg_selection(n_top_genes: int | None, n_gene_set_genes: int | None = 
     """
     Whether n_top_genes selects highly variable genes, which needs the counts, rather than the whole gene set of
     n_gene_set_genes genes (with a gene set) or all genes (without one, n_gene_set_genes=None). Without a gene set,
-    n_top_genes must already be an integer (None resolved to DEFAULT_N_TOP_GENES), and > 0 selects HVGs.
+    n_top_genes must already be an integer, and > 0 selects HVGs: the command-line scripts (_get_cli_genes) resolve
+    None to DEFAULT_N_TOP_GENES.
     """
     if n_gene_set_genes is not None:
         return not _is_whole_gene_set(n_top_genes, n_gene_set_genes)
@@ -615,6 +616,21 @@ def _get_cli_genes(
         return adata_list[0].var_names
     hvg = highly_variable_genes(adata_list, n_top_genes=n_top_genes, batch_key=batch_key, inplace=False)
     return hvg.index[hvg['highly_variable'].to_numpy()]
+
+
+def _check_cli_files_have_genes(adata_list: List[ad.AnnData], genes: pd.Index):
+    """
+    Raise a ValueError if a training file of the command-line scripts lacks some of the genes they selected
+    (_get_cli_genes, from the first file's genes), since every file is subset to these genes before training.
+    """
+    for index, adata in enumerate(adata_list):
+        missing = genes[~genes.isin(adata.var_names)]
+        if len(missing) > 0:
+            raise ValueError(
+                f"Training file {index} lacks {len(missing)} of the {len(genes)} selected genes (e.g. "
+                f"{list(missing[:5])}): give training files with the same genes, or a --geneset_path of genes present "
+                f"in every file"
+            )
 
 
 def _print_cli_gene_selection(n_top_genes: int | None, gene_set_genes: pd.Index | None):

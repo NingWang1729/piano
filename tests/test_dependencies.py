@@ -115,7 +115,7 @@ def test_imported_packages_are_declared_dependencies():
 
 
 def test_piano_does_not_depend_on_pyro():
-    """pyro-ppl is no runtime dependency: piano's ZINB is plain torch (SCRUM-46); tests use pyro as the reference."""
+    """pyro-ppl is no runtime dependency: piano's ZINB is plain torch; tests use pyro as the reference."""
     project = read_pyproject()['project']
     assert 'pyro-ppl' not in {distribution_name(requirement) for requirement in project['dependencies']}
     for path in piano_source_files():
@@ -199,7 +199,7 @@ def test_piano_trains_without_triton(tmp_path):
         )
         adata.var_names = [f'gene_{i}' for i in range(20)]
         for memory_mode in ['CPU', 'SparseCPU']:
-            pianist = Composer(adata, memory_mode=memory_mode, categorical_covariate_keys=['batch'], n_top_genes=-1,
+            pianist = Composer(adata, memory_mode=memory_mode, categorical_covariate_keys=['batch'],
                                max_epochs=1, batch_size=32, compile_model=False, deterministic=False,
                                outdir=f'OUTDIR/{memory_mode}')
             pianist.run_pipeline()
@@ -223,7 +223,7 @@ def test_sparse_gpu_names_triton_without_triton():
 
 
 # ---------------------------------------------------------------------------
-# pandas 3 is not supported yet (SCRUM-194), so piano itself excludes it: only the newest anndata caps pandas below
+# pandas 3 is not supported yet, so piano itself excludes it: only the newest anndata caps pandas below
 # 3, and an install with pandas 3 already present resolves to an older anndata without that cap
 # ---------------------------------------------------------------------------
 def test_pandas_3_is_excluded():
