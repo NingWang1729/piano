@@ -318,3 +318,26 @@ def test_exact_end_to_end(tmp_path, memory_mode):
     assert latents[0].shape == (N_CELLS, SETTINGS['latent_size']) and np.isfinite(latents[0]).all()
     assert np.array_equal(latents[0], latents[1])
     assert len(pianist.history['train_loss']) == 2
+
+
+# ---------------------------------------------------------------------------
+# Data loading workers, which the command-line scripts use in every memory mode not on the GPU (CPU, SparseCPU and
+# backed), do not change exact training
+# ---------------------------------------------------------------------------
+# Coverage only (passes before the command-line scripts had an exact mode)
+@pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU', 'backed'])
+def test_exact_training_with_workers_is_bit_identical_to_without(tmp_path, memory_mode):
+    # Early stopping scores the validation cells every epoch, so its loader runs with workers too
+    adata = make_adata()
+    if memory_mode == 'backed':
+        adata.write_h5ad(tmp_path / 'counts.h5ad')
+        adata = ad.read_h5ad(tmp_path / 'counts.h5ad', backed='r')
+    runs = {}
+    for num_workers in (0, 2):
+        runs[num_workers] = train_exact(adata, tmp_path / f'workers_{num_workers}', 'nb', 'covariates', max_epochs=2,
+                                        early_stopping=True, memory_mode=memory_mode, num_workers=num_workers)
+    without, with_workers = runs[0], runs[2]
+    for key, value in without.model.state_dict().items():
+        assert torch.equal(value, with_workers.model.state_dict()[key]), key
+    assert without.history == with_workers.history
+    assert np.array_equal(without.get_latent_representation(), with_workers.get_latent_representation())

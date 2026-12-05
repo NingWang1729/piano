@@ -14,6 +14,7 @@ All notable changes to PIANO are listed here, newest first, in the style of
   True and 'high' raise), and needs one training AnnData, a `random_seed`, `shuffle=True` and a label for every cell
   in the categorical covariates. See "Exact scVI mode" in the README.
 - `Composer.history` in scVI mode: each epoch's metrics, computed and named as scvi-tools' `model.history_`.
+- `--mode piano|scvi` and `--exact True/False` in both command-line scripts, for scVI mode and exact scVI mode.
 
 ### Changed
 
@@ -24,6 +25,8 @@ All notable changes to PIANO are listed here, newest first, in the style of
   epoch `checkpoint_epochs` keeps as the best.
 - `compile_model` defaults to None, which compiles as before (True), except in exact scVI mode.
 - `get_latent_representation`'s `batch_size` defaults to None: 4096 as before, or 128 (scvi-tools') in exact scVI mode.
+- The command-line scripts leave the training settings not given to the Composer, which uses its mode's defaults; the
+  defaults in PIANO mode are unchanged.
 
 ## [0.2.2] - 2026-11-07
 
