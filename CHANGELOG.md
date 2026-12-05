@@ -22,13 +22,19 @@ All notable changes to PIANO are listed here, newest first, in the style of
   default); this includes the highly variable gene selection of the Composer and the command-line scripts.
 - `piano.highly_variable_genes` annotates backed AnnDatas in place (their var and uns in memory, not their file) and
   returns their highly variable genes with `subset=True, inplace=False`; only `subset=True` with `inplace=True` still
-  raises for them, suggesting `adata = adata[:, adata.var['highly_variable']].to_memory()`. Before, backed AnnDatas
-  needed both False.
+  raises for them, suggesting the gene-subset view `adata[:, adata.var['highly_variable']]`, which backed mode reads
+  (or its `.to_memory()`). Before, backed AnnDatas needed both False.
 - `piano.highly_variable_genes(genes=...)` works with `inplace` and `subset` (it used to raise): the genes outside
   `genes` are not highly variable and get NaN statistics.
 - The command-line scripts select genes with `piano.highly_variable_genes(..., inplace=False)`, by the same rules and
   with the same results: the training AnnDatas (and so the saved integrated AnnData) get only the `highly_variable`
   column in var, no longer the highly variable gene statistics or `uns['hvg']`.
+- Backed mode takes views of backed AnnDatas that keep every cell in order, such as the gene subset
+  `adata[:, adata.var['highly_variable']]`, for training and queries, and reads only their genes (it used to raise for
+  any backed view when preparing the data). `piano.highly_variable_genes` reads such a view's counts from its file in
+  chunks (before, it loaded the view's whole X into memory for every chunk). A view that drops, reorders or renames
+  cells raises a `ValueError` when the Composer is created (for a query, when it is passed) and in
+  `piano.highly_variable_genes`: write the subset to a new file, e.g. `adata[cells].copy(filename='subset.h5ad')`.
 
 ### Removed
 

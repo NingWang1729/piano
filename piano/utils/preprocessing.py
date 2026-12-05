@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import numbers
 import warnings
 from functools import singledispatch
@@ -13,6 +14,8 @@ from fast_array_utils import stats
 from numpy.typing import NDArray
 from scipy.sparse import csr_matrix, csc_matrix, csr_array, csc_array
 from skmisc.loess import loess
+
+from piano.utils.data import _check_backed_view_keeps_cells
 
 # From ScanPy: https://github.com/scverse/scanpy/blob/main/src/scanpy/_compat.py#L47
 CSRBase = csr_matrix | csr_array
@@ -333,7 +336,8 @@ def highly_variable_genes(
         With batch_key, the number of batches in which the gene is among the n_top_genes.
 
     A backed AnnData's var and uns are annotated in memory (not written to its file); it cannot be subset in place,
-    so inplace=True needs subset=False for it.
+    so inplace=True needs subset=False for it. For a gene-subset view of a backed AnnData, annotate the full backed
+    AnnData (inplace=True) before taking the view, or use inplace=False.
     """
     # Check every argument before reading any counts
     adata_list = _canonicalize_adata_list(adata)
@@ -342,8 +346,12 @@ def highly_variable_genes(
     if inplace and subset and any(one_adata.isbacked for one_adata in adata_list):
         raise ValueError(
             "Backed AnnDatas cannot be subset in place: use subset=False, which annotates their var, and then subset, "
-            "e.g. adata = adata[:, adata.var['highly_variable']].to_memory()"
+            "e.g. adata = adata[:, adata.var['highly_variable']], a view the Composer reads in backed mode "
+            "(or .to_memory() it)"
         )
+    for index, one_adata in enumerate(adata_list):
+        if one_adata.isbacked:
+            _check_backed_view_keeps_cells(one_adata, f'adata {index}')
     _check_same_var_names(adata_list)
     _check_layer_present(adata_list, layer)
     if batch_key is not None:
@@ -358,67 +366,74 @@ def highly_variable_genes(
         _check_genes_in_var_names(pd.Index(genes), var_names)
         cols = np.flatnonzero(var_names.isin(genes))
 
-    # Means and variances across all cells; the counts are checked for non-integers as they are read
-    df = pd.DataFrame(index=var_names if cols is None else var_names[cols])
-    non_integer_check = _NonIntegerCountCheck()
-    chunks = _iter_counts([_counts(one_adata, None, cols, chunk_size, layer) for one_adata in adata_list])
-    df["means"], df["variances"], obs = mean_var_across_datas(non_integer_check.watch(chunks) if check_values else chunks)
-    if non_integer_check.found:
-        warnings.warn(
-            f"flavor={flavor!r} expects raw counts, but non-integer values were found: give the raw counts in X or "
-            f"in a layer (layer=...), or check_values=False to skip this check",
-            UserWarning, stacklevel=2,
-        )
+    # Where each AnnData's counts are read: the AnnData, or for a backed view its file, opened once here and closed
+    # when all counts are read (also on an error)
+    with contextlib.ExitStack() as opened_files:
+        sources = [_counts_source(one_adata, cols, layer, opened_files) for one_adata in adata_list]
 
-    # Determine all batch labels across all adatas
-    if batch_key is None:
-        all_batches = np.array([0])
-    else:
-        all_batches = np.unique(
-            np.concatenate(
-                [one_adata.obs[batch_key].to_numpy() for one_adata in adata_list]
+        # Means and variances across all cells; the counts are checked for non-integers as they are read
+        df = pd.DataFrame(index=var_names if cols is None else var_names[cols])
+        non_integer_check = _NonIntegerCountCheck()
+        chunks = _iter_counts([_counts(source, None, source_cols, chunk_size, layer)
+                               for source, source_cols in sources])
+        df["means"], df["variances"], obs = mean_var_across_datas(non_integer_check.watch(chunks) if check_values
+                                                                  else chunks)
+        if non_integer_check.found:
+            warnings.warn(
+                f"flavor={flavor!r} expects raw counts, but non-integer values were found: give the raw counts in X or "
+                f"in a layer (layer=...), or check_values=False to skip this check",
+                UserWarning, stacklevel=2,
             )
-        )
 
-    norm_gene_vars = []
-    for batch in all_batches:
-        # Retrieve data for corresponding batch
-        datas = []
-        for adata_i in adata_list:
-            if batch_key is None:
-                mask = slice(None)
-            else:
-                mask = adata_i.obs[batch_key].to_numpy() == batch
-            if np.any(mask):
-                datas.append(_counts(adata_i, mask, cols, chunk_size, layer))
-        if len(datas) == 0:
-            continue
+        # Determine all batch labels across all adatas
+        if batch_key is None:
+            all_batches = np.array([0])
+        else:
+            all_batches = np.unique(
+                np.concatenate(
+                    [one_adata.obs[batch_key].to_numpy() for one_adata in adata_list]
+                )
+            )
 
-        # === distributed mean / var ===
-        mean, var, n_obs = mean_var_across_datas(_iter_counts(datas))
-        non_zero = var > 0
-        _check_enough_variable_genes(non_zero, "all cells" if batch_key is None else f"batch {batch!r} of batch_key '{batch_key}'")
-        estimat_var = np.zeros_like(var, dtype=np.float64)
+        norm_gene_vars = []
+        for batch in all_batches:
+            # Retrieve data for corresponding batch
+            datas = []
+            for adata_i, (source, source_cols) in zip(adata_list, sources):
+                if batch_key is None:
+                    mask = slice(None)
+                else:
+                    mask = adata_i.obs[batch_key].to_numpy() == batch
+                if np.any(mask):
+                    datas.append(_counts(source, mask, source_cols, chunk_size, layer))
+            if len(datas) == 0:
+                continue
 
-        # Run LOESS smoothing
-        log_mean, log_var = np.log10(mean[non_zero]), np.log10(var[non_zero])
-        model = loess(log_mean, log_var, span=span, degree=2)
-        model.fit()
-        estimat_var[non_zero] = model.outputs.fitted_values
-        reg_std = np.sqrt(10 ** estimat_var)
+            # === distributed mean / var ===
+            mean, var, n_obs = mean_var_across_datas(_iter_counts(datas))
+            non_zero = var > 0
+            _check_enough_variable_genes(non_zero, "all cells" if batch_key is None else f"batch {batch!r} of batch_key '{batch_key}'")
+            estimat_var = np.zeros_like(var, dtype=np.float64)
 
-        # Clip larger gene counts to mu + std * sqrt(num_cells) (as in Seurat V3)
-        clip_val = mean + reg_std * np.sqrt(n_obs)
-        squared_batch_counts_sum, batch_counts_sum = np.zeros_like(mean, dtype=np.float64), np.zeros_like(mean, dtype=np.float64)
-        for data in _iter_counts(datas):
-            squared_batch_counts_sum_addend, batch_counts_sum_addend = clip_square_sum(data, clip_val)
-            squared_batch_counts_sum += squared_batch_counts_sum_addend
-            batch_counts_sum += batch_counts_sum_addend
-        norm_gene_var = (
-            (n_obs * mean ** 2 + squared_batch_counts_sum - 2 * batch_counts_sum * mean)
-            / ((n_obs - 1) * reg_std ** 2)
-        )
-        norm_gene_vars.append(norm_gene_var[None, :])
+            # Run LOESS smoothing
+            log_mean, log_var = np.log10(mean[non_zero]), np.log10(var[non_zero])
+            model = loess(log_mean, log_var, span=span, degree=2)
+            model.fit()
+            estimat_var[non_zero] = model.outputs.fitted_values
+            reg_std = np.sqrt(10 ** estimat_var)
+
+            # Clip larger gene counts to mu + std * sqrt(num_cells) (as in Seurat V3)
+            clip_val = mean + reg_std * np.sqrt(n_obs)
+            squared_batch_counts_sum, batch_counts_sum = np.zeros_like(mean, dtype=np.float64), np.zeros_like(mean, dtype=np.float64)
+            for data in _iter_counts(datas):
+                squared_batch_counts_sum_addend, batch_counts_sum_addend = clip_square_sum(data, clip_val)
+                squared_batch_counts_sum += squared_batch_counts_sum_addend
+                batch_counts_sum += batch_counts_sum_addend
+            norm_gene_var = (
+                (n_obs * mean ** 2 + squared_batch_counts_sum - 2 * batch_counts_sum * mean)
+                / ((n_obs - 1) * reg_std ** 2)
+            )
+            norm_gene_vars.append(norm_gene_var[None, :])
 
     norm_gene_vars = np.concatenate(norm_gene_vars, axis=0)
     # Argsort twice gives ranks, small rank means most variable
@@ -627,6 +642,28 @@ class _BackedCounts:
             keep = self.mask[start:start + self.chunk_size]
             if keep.any():
                 yield _select_columns(self.adata.X[start:start + self.chunk_size][keep], self.cols)
+
+
+def _counts_source(
+    adata: ad.AnnData,
+    cols: np.ndarray | None,
+    layer: str | None,
+    opened_files: contextlib.ExitStack,
+) -> tuple[ad.AnnData, np.ndarray | None]:
+    """
+    The AnnData that _counts reads adata's counts from, and the columns of the genes cols there (None for all): adata
+    itself, except for X of a backed view, whose file is opened read-only instead (closed with opened_files), since
+    anndata would load the view's whole X into memory each time a chunk is read. The view keeps every cell of its file
+    in order (checked by _check_backed_view_keeps_cells), so its cells are the file's rows; its genes are found among
+    the file's by name.
+    Possible optimization: open only the file's X (read_h5ad also reads its obs, var and layers into memory).
+    """
+    if not (adata.isbacked and adata.is_view and layer is None):
+        return adata, cols
+    stored = ad.read_h5ad(adata.filename, backed='r')
+    opened_files.callback(stored.file.close)
+    view_cols = stored.var_names.get_indexer(adata.var_names)
+    return stored, view_cols if cols is None else view_cols[cols]
 
 
 def _select_columns(counts, cols):

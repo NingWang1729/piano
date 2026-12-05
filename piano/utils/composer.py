@@ -31,7 +31,6 @@ from functools import partial
 from typing import Iterable, Literal, Union, List
 
 import anndata as ad
-import h5py
 import numpy as np
 import pandas as pd
 import torch
@@ -43,7 +42,7 @@ from tqdm import tqdm
 from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates, get_unseen_values
-from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch
+from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch, _read_stored_obs, _check_backed_view_keeps_cells
 from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, SCVI_INFERENCE_BATCH_SIZE, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_max_epochs, scvi_split, scvi_split_sizes
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES, highly_variable_genes, read_gene_set_genes, _uses_hvg_selection, _select_hvgs_within_gene_set, _warn_n_top_genes_above_gene_set
 
@@ -643,8 +642,9 @@ class Composer():
 
         Composer takes AnnData objects only; reading files is left to the caller (e.g. the command line interface).
         Backed mode keeps counts on disk, so it takes AnnDatas read with read_h5ad(path, backed='r'), whose obs and var
-        are in memory. The other memory modes need the counts in memory, so backed AnnDatas are refused rather than
-        silently loaded whole.
+        are in memory, and views of them that keep every cell in order (e.g. adata[:, genes]); a view that drops,
+        reorders or renames cells is refused, since cells are read by their position in the file. The other memory
+        modes need the counts in memory, so backed AnnDatas are refused rather than silently loaded whole.
 
         An AnnData with zero cells is refused in every memory mode.
 
@@ -660,7 +660,9 @@ class Composer():
         if memory_mode is None:
             memory_mode = self.memory_mode
         self._check_adata_memory_mode(adata, index, memory_mode)
-        if not adata.isbacked:
+        if adata.isbacked:
+            _check_backed_view_keeps_cells(adata, f'adata {index}')
+        else:
             self._check_count_values(adata.X, index)
 
     @staticmethod
@@ -974,7 +976,7 @@ class Composer():
 
         Both the category and the value column must exist, and the value column must hold real numbers (float or int,
         nullable included) that are finite in every cell, whatever its category. The category column may hold any labels:
-        its values (NaN or unseen categories) are not checked here; they are SCRUM-34's.
+        its values (NaN or unseen categories) are not checked here; they are handled separately.
         """
         for category_column, value_column in self.sparse_continuous_covariate_keys:
             self._check_obs_has_column(adata, index, category_column, 'sparse_continuous_covariate_keys')
@@ -2864,7 +2866,7 @@ class Composer():
         self._check_categorical_covariates(adata, 'query')
         self._check_continuous_covariates(adata, 'query')
         # Every cell, also those whose category was not seen in training, so one rule covers training and query data
-        # (how unseen categories are treated is SCRUM-34's)
+        # (how unseen categories are treated is a separate question)
         self._check_sparse_continuous_covariates(adata, 'query')
 
     @staticmethod
@@ -2875,13 +2877,7 @@ class Composer():
         """
         if memory_mode != 'backed':
             return adata.obs
-        # Only the obs group: read_h5ad(backed='r') would also load layers, obsm and the rest into memory
-        try:
-            from anndata.io import read_elem  # anndata >= 0.11
-        except ImportError:
-            from anndata.experimental import read_elem
-        with h5py.File(backed_h5ad_path(adata), 'r') as stored:
-            return read_elem(stored['obs'])
+        return _read_stored_obs(backed_h5ad_path(adata))
 
     def _get_training_adataset(
         self,
