@@ -77,6 +77,17 @@ def test_hvg_selection_leaves_callers_adata_unchanged(memory_mode, tmp_path):
     assert pianist.get_latent_representation().shape == (N_CELLS, SMALL_MODEL['latent_size'])
 
 
+def test_hvg_selection_warns_once_on_non_integer_counts(tmp_path):
+    # piano.highly_variable_genes checks the counts it reads (check_values=True), also for the Composer's HVG selection
+    adata = make_adata()
+    adata.X = adata.X * 1.5
+    pianist = make_composer(adata, tmp_path, n_top_genes=N_TOP_GENES, hvg_batch_key='batch')
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        pianist.initialize_features()
+    assert len([warning for warning in record if 'non-integer values were found' in str(warning.message)]) == 1
+
+
 def test_hvg_selection_leaves_every_callers_adata_unchanged(tmp_path):
     # With several AnnDatas, HVG selection previously subset every one of them in place
     adatas = [make_adata(0), make_adata(1)]

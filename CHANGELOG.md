@@ -3,6 +3,24 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
+## [Unreleased]
+
+### Added
+
+- `piano.highly_variable_genes` takes scanpy's `layer`, `flavor` ('seurat_v3' or 'seurat_v3_paper', in any case) and
+  `check_values`, and returns and writes the same columns and `uns['hvg']` as `scanpy.pp.highly_variable_genes`, so it
+  can replace it on raw counts, for one AnnData or several. 'seurat_v3_paper' orders genes by the number of batches in
+  which they are highly variable first, as Seurat's SelectIntegrationFeatures.
+
+### Changed
+
+- `piano.highly_variable_genes`: the first argument is named `adata` (was `adata_list`) and the others are
+  keyword-only, as in scanpy. A tuple of AnnDatas is taken as several AnnDatas (was one). Before reading any counts it
+  raises a `ValueError` for an `n_top_genes` that is not a positive integer, a missing `layer`, and a `batch_key`
+  missing from an AnnData's obs (was a bare `KeyError`); flavors for log-normalized data raise `NotImplementedError`.
+- `piano.highly_variable_genes` warns once if the counts hold non-integer values (`check_values=True`, scanpy's
+  default); this includes the highly variable gene selection of the Composer and the command-line scripts.
+
 ## [0.2.3] - 2026-12-05
 
 ### Added
