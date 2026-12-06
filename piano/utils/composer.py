@@ -27,8 +27,9 @@ import random
 import warnings
 from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from functools import partial
-from typing import Iterable, Literal, Union, List
+from typing import Callable, Iterable, Literal, NamedTuple, Union, List
 
 import anndata as ad
 import numpy as np
@@ -242,6 +243,86 @@ def _check_no_removed_gene_arguments(arguments):
         "(for a gene set file, genes = piano.read_gene_set_genes(adata.var_names, path); for a backed AnnData, the view "
         f"adata[:, genes]), then create the Composer without {pronoun}"
     )
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    """
+    What a model factory needs to build a Composer's model: the sizes known only from the data, and the model settings.
+    A mode gives a factory rather than a model instance, as the genes, batches and covariates are known only from the
+    data, and exact scVI mode draws the initial weights at a fixed point after seeding. The Composer fills the spec in
+    prepare_model, after initialize_features, without drawing random numbers, so the factory draws the initial weights
+    at the same point of the seeded generator as before.
+    """
+    # Number of genes
+    input_size: int
+    # Number of encoded categories of each categorical covariate, in categorical_covariate_keys order (in scVI mode the
+    # batch first, as _init_data_config puts it there)
+    n_categories: tuple[int, ...]
+    n_continuous_covariate_dims: int
+    n_sparse_continuous_covariate_dims: int
+    # The Composer's model kwargs, updated by prepare_model's keyword arguments
+    model_kwargs: dict
+    # PIANO mode's NB parameterization ('ksi-psi' or 'mu-theta'), used only by build_etude
+    parameterization: str
+    # Exact scVI mode: build the model as scvi-tools does, used only by build_etude_scvi
+    exact: bool
+
+    # The two sizes below must match the Composer's attributes of the same names, set by initialize_features
+
+    @property
+    def n_categorical_covariate_dims(self):
+        """Number of one-hot columns of all categorical covariates together."""
+        return sum(self.n_categories)
+
+    @property
+    def n_total_covariate_dims(self):
+        """Number of covariate columns of a cell: one-hot categorical, continuous and sparse continuous."""
+        return self.n_categorical_covariate_dims + self.n_continuous_covariate_dims + self.n_sparse_continuous_covariate_dims
+
+
+def build_etude(spec):
+    """PIANO's model for the spec: Etude, or EtudeMuTheta for the mu-theta parameterization."""
+    model_kwargs = {
+        **spec.model_kwargs,
+        'n_categorical_covariate_dims': spec.n_categorical_covariate_dims,
+        'n_total_covariate_dims': spec.n_total_covariate_dims,
+        'input_size': spec.input_size,
+    }
+    match spec.parameterization:
+        case 'ksi-psi':
+            return Etude(**model_kwargs)
+        case 'mu-theta':
+            return EtudeMuTheta(**model_kwargs)
+        case _:  # Checked at Composer creation; reachable for a Composer pickled before that check
+            Composer._canonical_parameterization(spec.parameterization)
+
+
+def build_etude_scvi(spec):
+    """
+    EtudeSCVI for the encoded categorical covariates (the batch first, then the others), the continuous covariates
+    (raw values, as scvi-tools) and the distribution.
+    """
+    model_kwargs = spec.model_kwargs
+    return EtudeSCVI(
+        spec.input_size, spec.n_categories[0], spec.n_categories[1:], n_hidden=model_kwargs['n_hidden'],
+        latent_size=model_kwargs['latent_size'], n_layers=model_kwargs['n_layers'], dropout_rate=model_kwargs['dropout_rate'],
+        distribution=model_kwargs['distribution'], n_continuous_cov=spec.n_continuous_covariate_dims, exact=spec.exact,
+    )
+
+
+class ModePreset(NamedTuple):
+    """What a mode trains: build_model(spec) returns a new model, its initial weights drawn from torch's current RNG."""
+    build_model: Callable[[ModelSpec], torch.nn.Module]
+
+
+# Each mode's preset, by the canonical mode name. A Composer stores only that name (Composer.mode) and looks its preset up
+# when it builds the model, so a Composer pickle holds no factory (see _COMPOSER_PICKLE_GLOBALS) and pickles of earlier
+# versions load as before
+MODE_PRESETS = {
+    'piano': ModePreset(build_model=build_etude),
+    'scvi': ModePreset(build_model=build_etude_scvi),
+}
 
 
 class Composer():
@@ -2210,28 +2291,27 @@ class Composer():
             print("Warning: Data not prepared. Calling self.prepare_data()")
             self.prepare_data()
 
-        # Start from the Composer's model kwargs, then update them with covariate dimensions
+        # Start from the Composer's model kwargs, updated by the keyword arguments
         model_kwargs = {**self.model_kwargs, **model_kwargs}
-        model_kwargs['n_categorical_covariate_dims'] = self.n_categorical_covariate_dims
-        model_kwargs['n_total_covariate_dims'] = self.n_total_covariate_dims
-        model_kwargs['input_size'] = self.input_size
 
-        # Initialize model
+        # Only NB and ZINB have a model
         match self.distribution:
             case 'nb' | 'zinb':
                 pass
             case _:
                 raise NotImplementedError('ERROR: Only NB and ZINB distributions are currently supported.')
-        # Initialize model
+        # The mode's model factory draws the initial weights from torch's current RNG; its spec draws nothing
+        spec = self._get_model_spec(model_kwargs)
+        build_model = MODE_PRESETS[self.mode].build_model
         if self.random_seed is None:
-            self.model = self._build_model(model_kwargs)
+            self.model = build_model(spec)
         else:
             # Parameters are created on the CPU and moved to the device below, so only the CPU generator is seeded;
             # devices=[] leaves the CUDA generators out of the fork (and avoids fork_rng's warning on several GPUs).
             # The generator's own manual_seed is used, as torch.manual_seed would also reseed every CUDA generator
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(self.random_seed)
-                self.model = self._build_model(model_kwargs)
+                self.model = build_model(spec)
                 if self.exact:
                     # A numpy copy, which a Composer pickle may hold (see _COMPOSER_PICKLE_GLOBALS)
                     self.exact_training_rng_state = torch.random.default_generator.get_state().numpy()
@@ -2247,28 +2327,16 @@ class Composer():
 
         return self.model
 
-    def _build_model(self, model_kwargs):
-        # Build the model of the Composer's mode and parameterization, drawing its initial weights from torch's current RNG
-        if self.mode == 'scvi':
-            return self._build_scvi_model(model_kwargs)
-        match self.parameterization:
-            case 'ksi-psi':
-                return Etude(**model_kwargs)
-            case 'mu-theta':
-                return EtudeMuTheta(**model_kwargs)
-            case _:  # Checked at Composer creation; reachable for a Composer pickled before that check
-                self._canonical_parameterization(self.parameterization)
-
-    def _build_scvi_model(self, model_kwargs):
-        """
-        EtudeSCVI for the encoded categorical covariates (the batch first, then the others), the continuous covariates
-        (raw values, as scvi-tools) and the distribution.
-        """
-        n_categories = [max(self.obs_encoding_dict[key].values()) + 1 for key in self.categorical_covariate_keys]
-        return EtudeSCVI(
-            self.input_size, n_categories[0], n_categories[1:], n_hidden=model_kwargs['n_hidden'],
-            latent_size=model_kwargs['latent_size'], n_layers=model_kwargs['n_layers'], dropout_rate=model_kwargs['dropout_rate'],
-            distribution=model_kwargs['distribution'], n_continuous_cov=len(self.continuous_covariate_keys), exact=self.exact,
+    def _get_model_spec(self, model_kwargs):
+        """The ModelSpec of the encoded training data (initialize_features) and the given model kwargs."""
+        return ModelSpec(
+            input_size=self.input_size,
+            n_categories=tuple(int(max(self.obs_encoding_dict[key].values())) + 1 for key in self.categorical_covariate_keys),
+            n_continuous_covariate_dims=self.n_continuous_covariate_dims,
+            n_sparse_continuous_covariate_dims=self.n_sparse_continuous_covariate_dims,
+            model_kwargs=model_kwargs,
+            parameterization=self.parameterization,
+            exact=self.exact,
         )
 
     def deepcopy_model(self):
