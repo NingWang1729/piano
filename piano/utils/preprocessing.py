@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import numbers
 import warnings
 from functools import singledispatch
-from typing import List, Sequence
+from typing import List, Literal, Sequence
 
 import anndata as ad
 import numba
@@ -23,6 +24,10 @@ MIN_LOESS_GENES = 4
 
 # Gene-set warnings and errors name this many example genes, enough to spot a naming mismatch without a long message
 N_EXAMPLE_GENES = 5
+
+# The flavors of scanpy.pp.highly_variable_genes piano computes (on raw counts), and those for log-normalized data it does not
+COUNT_FLAVORS = ('seurat_v3', 'seurat_v3_paper')
+LOG_NORMALIZED_FLAVORS = ('seurat', 'cell_ranger')
 
 # piano's default number of highly variable genes, used when n_top_genes is None and no gene set is given
 DEFAULT_N_TOP_GENES = 4096
@@ -145,62 +150,204 @@ def _check_enough_variable_genes(non_zero: np.ndarray, cells: str) -> None:
         )
 
 
+def _canonicalize_adata_list(adata: ad.AnnData | list[ad.AnnData] | tuple[ad.AnnData, ...]) -> List[ad.AnnData]:
+    """Return adata as a list of AnnDatas: one AnnData becomes a list of one, a list or tuple becomes a list."""
+    if isinstance(adata, ad.AnnData):
+        return [adata]
+    is_adata_sequence = isinstance(adata, (list, tuple)) and len(adata) > 0
+    if is_adata_sequence and all(isinstance(one_adata, ad.AnnData) for one_adata in adata):
+        return list(adata)
+    raise ValueError(
+        f"adata must be an AnnData or a non-empty list or tuple of AnnDatas, not {type(adata).__name__}: "
+        f"pass e.g. adata or [adata_1, adata_2]"
+    )
+
+
+def _canonicalize_flavor(flavor: str) -> str:
+    """Return flavor in lower case, raising for flavors piano does not compute."""
+    canonical = flavor.lower() if isinstance(flavor, str) else flavor
+    if canonical in LOG_NORMALIZED_FLAVORS:
+        raise NotImplementedError(
+            f"flavor={flavor!r} selects genes from log-normalized data, which piano does not compute: use "
+            f"scanpy.pp.highly_variable_genes for it, or flavor 'seurat_v3' or 'seurat_v3_paper' on raw counts"
+        )
+    if canonical not in COUNT_FLAVORS:
+        raise ValueError(f"flavor must be 'seurat_v3' or 'seurat_v3_paper' (in any case), not {flavor!r}")
+    return canonical
+
+
+def _check_n_top_genes(n_top_genes: int) -> None:
+    """Raise unless n_top_genes is a positive integer (numpy integers included; booleans and floats, even integer-valued
+    ones, excluded, as a count of genes is an integer)."""
+    is_bool = isinstance(n_top_genes, (bool, np.bool_))
+    if is_bool or not isinstance(n_top_genes, numbers.Integral) or n_top_genes <= 0:
+        raise ValueError(
+            f"n_top_genes must be a positive integer, not {n_top_genes!r}: give the number of highly variable genes to "
+            f"select, e.g. 2000"
+        )
+
+
+def _check_layer_present(adata_list: List[ad.AnnData], layer: str | None) -> None:
+    """Raise if an AnnData has no layer named layer (None means X, which every AnnData has)."""
+    if layer is None:
+        return
+    for index, adata in enumerate(adata_list):
+        if layer not in adata.layers:
+            raise ValueError(
+                f"adata {index} has no layer {layer!r} (its layers: {list(adata.layers.keys())}): give the layer that "
+                f"holds the raw counts, or layer=None to use X"
+            )
+
+
+def _check_batch_key_present(adata_list: List[ad.AnnData], batch_key: str) -> None:
+    """Raise if an AnnData's obs has no batch_key column."""
+    for index, adata in enumerate(adata_list):
+        if batch_key not in adata.obs:
+            raise ValueError(
+                f"adata {index}.obs has no column {batch_key!r}: give a column of obs that every AnnData has, or "
+                f"batch_key=None to select genes across all cells"
+            )
+
+
+def _has_non_integer_counts(counts) -> bool:
+    """Whether a count matrix (dense or sparse) holds a value that is not a whole number."""
+    values = counts.data if isinstance(counts, CSBase) else np.asarray(counts)
+    if np.issubdtype(values.dtype, np.integer):
+        return False  # Integer storage (e.g. uint16 counts) needs no check, and the check below copies the values twice
+    # As in scanpy, an in-memory float matrix is checked whole, so the temporaries are its size (backed X: chunk size)
+    return bool(np.any(values % 1 != 0))
+
+
+class _NonIntegerCountCheck:
+    """Notes whether any of the count chunks passing through watch() holds non-integer values.
+
+    The chunks are checked as they are read for the means and variances, so backed counts are not read again.
+    """
+    def __init__(self):
+        self.found = False
+
+    def watch(self, chunks):
+        for chunk in chunks:
+            # Once a non-integer is found, the remaining chunks need no check
+            self.found = self.found or _has_non_integer_counts(chunk)
+            yield chunk
+
+
+def _add_genes_outside_gene_set(df: pd.DataFrame, cols: np.ndarray, var_names: pd.Index) -> pd.DataFrame:
+    """The results df of a gene set (genes=, at positions cols), extended to every gene of var_names for the AnnDatas'
+    var: the genes outside the gene set are not highly variable, are highly variable in 0 batches, and get NaN
+    statistics."""
+    # By position rather than by label, so duplicate gene names work as without genes; each column keeps its dtype
+    fills = {"highly_variable": False, "highly_variable_nbatches": 0}
+    expanded = pd.DataFrame(index=var_names)
+    for column in df.columns.drop("gene_name"):
+        values = np.full(len(var_names), fills.get(column, np.nan), dtype=df[column].dtype)
+        values[cols] = df[column].to_numpy()
+        expanded[column] = values
+    return expanded
+
+
+def _hvg_sort_order(flavor: str) -> tuple[list[str], list[bool]]:
+    """The columns, and whether each is sorted ascending, that order genes from most to least highly variable for flavor
+    (the order in which the n_top_genes highly variable genes are picked)."""
+    if flavor == 'seurat_v3':
+        # Median rank across batches first; ties go to genes highly variable in more batches
+        return ["highly_variable_rank", "highly_variable_nbatches"], [True, False]
+    # seurat_v3_paper (Seurat's SelectIntegrationFeatures): genes highly variable in more batches first, then median rank
+    return ["highly_variable_nbatches", "highly_variable_rank"], [False, True]
+
+
 def highly_variable_genes(
-    adata_list: List[ad.AnnData] | ad.AnnData,
+    adata: ad.AnnData | list[ad.AnnData] | tuple[ad.AnnData, ...],
+    *,
+    layer: str | None = None,
     n_top_genes: int = 2000,
-    batch_key: str | None = None,
     span: float = 0.3,
+    flavor: Literal['seurat_v3', 'seurat_v3_paper'] = 'seurat_v3',
     subset: bool = False,
     inplace: bool = True,
-    chunk_size: int = 10_000,
+    batch_key: str | None = None,
+    check_values: bool = True,
     genes: Sequence[str] | None = None,
+    chunk_size: int = 10_000,
 ) -> pd.DataFrame | None:
-    """See `highly_variable_genes`.
-    Modified from scanpy.pp.highly_variable_genes (Seurat V3)
-    For further implementation details see https://www.overleaf.com/read/ckptrbgzzzpg
+    """Annotate highly variable genes of raw counts, jointly across one or several AnnDatas.
 
-    adata_list may also hold AnnDatas read with read_h5ad(path, backed='r'): their counts stay on disk and
-    are read in contiguous chunks of chunk_size cells. Backed AnnDatas cannot be changed in place, so inplace
-    and subset must be False. Summing in chunks changes results only by floating-point rounding.
+    A drop-in for scanpy.pp.highly_variable_genes with flavor 'seurat_v3' or 'seurat_v3_paper': same argument names,
+    results, ``var`` columns and ``uns['hvg']``. Several AnnDatas (with the same genes in the same order) give the same
+    result as one concatenated AnnData, without concatenating them: the gene means and variances are pooled across
+    them. AnnDatas read with ``anndata.read_h5ad(path, backed='r')`` keep their counts on disk and are read in chunks
+    of chunk_size cells; summing in chunks changes results only by floating-point rounding.
 
-    genes (optional) ranks only those genes, e.g. the genes of a gene set: the statistics, the LOESS
-    mean-variance trend and the ranks use only their counts, as if each AnnData held only those genes
-    (adata[:, genes]), and n_top_genes of them are highly variable. Ranking within a subset can select different
-    genes than ranking all genes and then keeping those in the subset. Every gene must be in var_names (a
-    ValueError otherwise; read_gene_set_genes gives the genes of a gene set file that are in the data). The
-    returned DataFrame holds only these genes, in var_names order (not the order given). The other genes get no
-    statistics, so genes needs inplace=False and subset=False. Backed AnnDatas are read in chunks as above, with
-    only these genes kept from each chunk.
+    Parameters
+    ----------
+    adata
+        An AnnData, or a list or tuple of AnnDatas, holding raw counts (cells x genes).
+    layer
+        The layer holding the raw counts, in every AnnData; None uses X. A backed AnnData's layer is read into memory
+        (only X is read from disk in chunks).
+    n_top_genes
+        The number of highly variable genes to select.
+    span
+        The fraction of genes used to fit each LOESS mean-variance trend.
+    flavor
+        'seurat_v3' orders genes by their median rank across batches, then by the number of batches in which they
+        are highly variable; 'seurat_v3_paper' orders them by that number first, then by median rank (as Seurat's
+        SelectIntegrationFeatures). Any case is accepted. The flavors for log-normalized data ('seurat',
+        'cell_ranger') are not computed: use scanpy.pp.highly_variable_genes for them.
+    subset
+        Keep only the highly variable genes: in each AnnData if inplace, else in the returned DataFrame.
+    inplace
+        Write the results to each AnnData's var and uns['hvg'], instead of returning them.
+    batch_key
+        A column of obs in every AnnData: genes are ranked within each batch and the ranks combined, which avoids
+        selecting batch-specific genes. None ranks across all cells.
+    check_values
+        Warn (once) if the counts hold non-integer values, which suggests normalized data was given. With genes, only
+        those genes' counts are checked.
+    genes
+        piano extension: rank only these genes, e.g. those of a gene set. The statistics, the mean-variance trends
+        and the ranks use only their counts, as if each AnnData held only those genes (adata[:, genes]), and
+        n_top_genes of them are selected. This can select different genes than ranking all genes and keeping those
+        in the set. Every gene must be in var_names (piano.read_gene_set_genes gives the genes of a gene set file
+        that are). The returned DataFrame holds only these genes, in var_names order. With inplace, the other genes
+        are not highly variable and get NaN statistics (and highly_variable_nbatches 0 with batch_key); with subset
+        they are removed.
+    chunk_size
+        piano extension: the number of cells of a backed AnnData read from disk at a time.
 
     Returns
     -------
-    Depending on `inplace` returns calculated metrics (:class:`~pd.DataFrame`) or
-    updates `.var` with the following fields:
+    With inplace=False, a DataFrame indexed by gene with the columns below, and gene_name; otherwise None, and each
+    AnnData's var gets these columns and uns['hvg'] = {'flavor': flavor}:
 
-    highly_variable : :class:`bool`
-        boolean indicator of highly-variable genes.
-    **means**
-        means per gene.
-    **variances**
-        variance per gene.
-    **variances_norm**
-        normalized variance per gene, averaged in the case of multiple batches.
-    highly_variable_rank : :class:`float`
-        Rank of the gene according to normalized variance, median rank in the case of multiple batches.
-    highly_variable_nbatches : :class:`int`
-        If batch_key is given, this denotes in how many batches genes are detected as HVG.
+    highly_variable
+        Whether the gene is one of the n_top_genes highly variable genes.
+    means, variances
+        The gene's mean and sample variance across all cells of all AnnDatas.
+    variances_norm
+        The gene's variance after standardizing by the mean-variance trend, averaged across batches.
+    highly_variable_rank
+        The gene's median rank across the batches in which it is among the n_top_genes (NaN in none).
+    highly_variable_nbatches
+        With batch_key, the number of batches in which the gene is among the n_top_genes.
 
+    A backed AnnData's var and uns are annotated in memory (not written to its file); it cannot be subset in place,
+    so inplace=True needs subset=False for it.
     """
-    # Support passing in an individual AnnData
-    if not isinstance(adata_list, list):
-        adata_list = [adata_list]
-    if any(adata.isbacked for adata in adata_list) and (inplace or subset):
-        raise ValueError("Backed AnnDatas cannot be changed in place: use inplace=False and subset=False, and select genes from the returned DataFrame")
-    if genes is not None and (inplace or subset):
-        raise ValueError("With genes, only those genes get statistics, so the AnnDatas cannot be changed in place: use inplace=False and subset=False, and select genes from the returned DataFrame")
-
+    # Check every argument before reading any counts
+    adata_list = _canonicalize_adata_list(adata)
+    flavor = _canonicalize_flavor(flavor)
+    _check_n_top_genes(n_top_genes)
+    if inplace and subset and any(one_adata.isbacked for one_adata in adata_list):
+        raise ValueError(
+            "Backed AnnDatas cannot be subset in place: use subset=False, which annotates their var, and then subset, "
+            "e.g. adata = adata[:, adata.var['highly_variable']].to_memory()"
+        )
     _check_same_var_names(adata_list)
+    _check_layer_present(adata_list, layer)
     if batch_key is not None:
+        _check_batch_key_present(adata_list, batch_key)
         _check_batch_labels_present(adata_list, batch_key)
         _check_batches_have_two_cells(adata_list, batch_key)
 
@@ -211,8 +358,17 @@ def highly_variable_genes(
         _check_genes_in_var_names(pd.Index(genes), var_names)
         cols = np.flatnonzero(var_names.isin(genes))
 
+    # Means and variances across all cells; the counts are checked for non-integers as they are read
     df = pd.DataFrame(index=var_names if cols is None else var_names[cols])
-    df["means"], df["variances"], obs = mean_var_across_datas(_iter_counts([_counts(adata, None, cols, chunk_size) for adata in adata_list]))
+    non_integer_check = _NonIntegerCountCheck()
+    chunks = _iter_counts([_counts(one_adata, None, cols, chunk_size, layer) for one_adata in adata_list])
+    df["means"], df["variances"], obs = mean_var_across_datas(non_integer_check.watch(chunks) if check_values else chunks)
+    if non_integer_check.found:
+        warnings.warn(
+            f"flavor={flavor!r} expects raw counts, but non-integer values were found: give the raw counts in X or "
+            f"in a layer (layer=...), or check_values=False to skip this check",
+            UserWarning, stacklevel=2,
+        )
 
     # Determine all batch labels across all adatas
     if batch_key is None:
@@ -220,33 +376,33 @@ def highly_variable_genes(
     else:
         all_batches = np.unique(
             np.concatenate(
-                [adata.obs[batch_key].to_numpy() for adata in adata_list]
+                [one_adata.obs[batch_key].to_numpy() for one_adata in adata_list]
             )
         )
 
     norm_gene_vars = []
-    for b in all_batches:
+    for batch in all_batches:
         # Retrieve data for corresponding batch
         datas = []
         for adata_i in adata_list:
             if batch_key is None:
                 mask = slice(None)
             else:
-                mask = adata_i.obs[batch_key].to_numpy() == b
+                mask = adata_i.obs[batch_key].to_numpy() == batch
             if np.any(mask):
-                datas.append(_counts(adata_i, mask, cols, chunk_size))
+                datas.append(_counts(adata_i, mask, cols, chunk_size, layer))
         if len(datas) == 0:
             continue
 
         # === distributed mean / var ===
         mean, var, n_obs = mean_var_across_datas(_iter_counts(datas))
         non_zero = var > 0
-        _check_enough_variable_genes(non_zero, "all cells" if batch_key is None else f"batch {b!r} of batch_key '{batch_key}'")
+        _check_enough_variable_genes(non_zero, "all cells" if batch_key is None else f"batch {batch!r} of batch_key '{batch_key}'")
         estimat_var = np.zeros_like(var, dtype=np.float64)
 
         # Run LOESS smoothing
-        x, y = np.log10(mean[non_zero]), np.log10(var[non_zero])
-        model = loess(x, y, span=span, degree=2)
+        log_mean, log_var = np.log10(mean[non_zero]), np.log10(var[non_zero])
+        model = loess(log_mean, log_var, span=span, degree=2)
         model.fit()
         estimat_var[non_zero] = model.outputs.fitted_values
         reg_std = np.sqrt(10 ** estimat_var)
@@ -283,22 +439,24 @@ def highly_variable_genes(
         highly_variable_rank=median_ranked,
         variances_norm=np.mean(norm_gene_vars, axis=0),
     )
-    sort_cols = ["highly_variable_rank", "highly_variable_nbatches"]
-    sort_ascending = [True, False]
+    sort_cols, sort_ascending = _hvg_sort_order(flavor)
     sorted_index = df[sort_cols].sort_values(sort_cols, ascending=sort_ascending, na_position="last").index
     df["highly_variable"] = False
     df.loc[sorted_index[: int(n_top_genes)], "highly_variable"] = True
 
     if inplace:
-        for adata in adata_list:
-            adata.uns["hvg"] = {"flavor": "seurat_v3"}
+        # With a gene set (genes=), the genes outside it are annotated too, so every var column covers all genes
+        if cols is not None:
+            df = _add_genes_outside_gene_set(df, cols, var_names)
+        for one_adata in adata_list:
+            one_adata.uns["hvg"] = {"flavor": flavor}
             for _ in ["highly_variable", "highly_variable_rank", "means", "variances"]:
-                adata.var[_] = df[_].to_numpy()
-            adata.var["variances_norm"] = (df["variances_norm"].to_numpy().astype("float64", copy=False))
+                one_adata.var[_] = df[_].to_numpy()
+            one_adata.var["variances_norm"] = (df["variances_norm"].to_numpy().astype("float64", copy=False))
             if batch_key is not None:
-                adata.var["highly_variable_nbatches"] = df["highly_variable_nbatches"].to_numpy()
+                one_adata.var["highly_variable_nbatches"] = df["highly_variable_nbatches"].to_numpy()
             if subset:
-                adata._inplace_subset_var(df["highly_variable"].to_numpy())
+                one_adata._inplace_subset_var(df["highly_variable"].to_numpy())
     else:
         if batch_key is None:
             df = df.drop(["highly_variable_nbatches"], axis=1)
@@ -438,14 +596,16 @@ def _select_columns(counts, cols):
     return counts if cols is None else counts[:, cols]
 
 
-def _counts(adata, mask, cols, chunk_size):
-    """Counts of the cells in mask (None for all, a slice or a boolean array) and the genes in cols (None for all):
-    the in-memory matrix, or for a backed AnnData, chunks read from disk."""
-    if adata.isbacked:
+def _counts(adata, mask, cols, chunk_size, layer):
+    """Counts of the cells in mask (None for all, a slice or a boolean array) and the genes in cols (None for all),
+    from X or from layer: the in-memory matrix, or for X of a backed AnnData, chunks read from disk. anndata reads a
+    backed AnnData's layers into memory, so those are used as in-memory matrices."""
+    if adata.isbacked and layer is None:
         keep = np.zeros(adata.n_obs, dtype=bool)
         keep[slice(None) if mask is None else mask] = True
         return _BackedCounts(adata, keep, cols, chunk_size)
-    return _select_columns(adata.X if mask is None else adata.X[mask], cols)
+    counts = adata.X if layer is None else adata.layers[layer]
+    return _select_columns(counts if mask is None else counts[mask], cols)
 
 
 def _iter_counts(datas):
@@ -508,115 +668,3 @@ def mean_var_across_datas(
     global_var = 1 / (global_n_cells - 1) * (within + between)  # Shape (G,)
 
     return global_mean, global_var, global_n_cells
-
-def highly_variable_genes_1_adata(
-    adata: ad.AnnData,
-    n_top_genes: int = 2000,
-    batch_key: str | None = None,
-    span: float = 0.3,
-    subset: bool = False,
-    inplace: bool = True,
-) -> pd.DataFrame | None:
-    """See `highly_variable_genes`.
-    Modified from scanpy.pp.highly_variable_genes (Seurat V3)
-    For further implementation details see https://www.overleaf.com/read/ckptrbgzzzpg
-
-    Returns
-    -------
-    Depending on `inplace` returns calculated metrics (:class:`~pd.DataFrame`) or
-    updates `.var` with the following fields:
-
-    highly_variable : :class:`bool`
-        boolean indicator of highly-variable genes.
-    **means**
-        means per gene.
-    **variances**
-        variance per gene.
-    **variances_norm**
-        normalized variance per gene, averaged in the case of multiple batches.
-    highly_variable_rank : :class:`float`
-        Rank of the gene according to normalized variance, median rank in the case of multiple batches.
-    highly_variable_nbatches : :class:`int`
-        If batch_key is given, this denotes in how many batches genes are detected as HVG.
-
-    """
-    df = pd.DataFrame(index=adata.var_names)
-    data = adata.X
-
-    df["means"], df["variances"] = stats.mean_var(data, axis=0, correction=1)
-
-    batch_info = (
-        pd.Categorical(np.zeros(adata.shape[0], dtype=int))
-        if batch_key is None
-        else adata.obs[batch_key].to_numpy()
-    )
-
-    norm_gene_vars = []
-    for b in np.unique(batch_info):
-        data_batch = data[batch_info == b]
-
-        mean, var = stats.mean_var(data_batch, axis=0, correction=1)
-        non_zero = var > 0
-        estimat_var = np.zeros(data.shape[1], dtype=np.float64)
-
-        # Run LOESS smoothing
-        y = np.log10(var[non_zero])
-        x = np.log10(mean[non_zero])
-        model = loess(x, y, span=span, degree=2)
-        model.fit()
-        estimat_var[non_zero] = model.outputs.fitted_values
-        reg_std = np.sqrt(10 ** estimat_var)
-
-        # Clip larger gene counts to mu + std * sqrt(num_cells) (as in Seurat V3)
-        n_obs = data_batch.shape[0]
-        clip_val = mean + reg_std * np.sqrt(n_obs)
-        squared_batch_counts_sum, batch_counts_sum = clip_square_sum(data_batch, clip_val)
-        norm_gene_var = (1 / ((n_obs - 1) * np.square(reg_std))) * (
-            (n_obs * np.square(mean))
-            + squared_batch_counts_sum
-            - 2 * batch_counts_sum * mean
-        )
-        norm_gene_vars.append(norm_gene_var.reshape(1, -1))
-
-    norm_gene_vars = np.concatenate(norm_gene_vars, axis=0)
-    # argsort twice gives ranks, small rank means most variable
-    ranked_norm_gene_vars = np.argsort(np.argsort(-norm_gene_vars, axis=1), axis=1)
-
-    # this is done in SelectIntegrationFeatures() in Seurat v3
-    ranked_norm_gene_vars = ranked_norm_gene_vars.astype(np.float32)
-    num_batches_high_var = np.sum(
-        (ranked_norm_gene_vars < n_top_genes).astype(int), axis=0
-    )
-    ranked_norm_gene_vars[ranked_norm_gene_vars >= n_top_genes] = np.nan
-    ma_ranked = np.ma.masked_invalid(ranked_norm_gene_vars)
-    median_ranked = np.ma.median(ma_ranked, axis=0).filled(np.nan)
-
-    df = df.assign(
-        gene_name=df.index,
-        highly_variable_nbatches=num_batches_high_var,
-        highly_variable_rank=median_ranked,
-        variances_norm=np.mean(norm_gene_vars, axis=0),
-    )
-    sort_cols = ["highly_variable_rank", "highly_variable_nbatches"]
-    sort_ascending = [True, False]
-    sorted_index = df[sort_cols].sort_values(sort_cols, ascending=sort_ascending, na_position="last").index
-    df["highly_variable"] = False
-    df.loc[sorted_index[: int(n_top_genes)], "highly_variable"] = True
-
-    if inplace:
-        adata.uns["hvg"] = {"flavor": "seurat_v3"}
-        for _ in ["highly_variable", "highly_variable_rank", "means", "variances"]:
-            adata.var[_] = df[_].to_numpy()
-        adata.var["variances_norm"] = (df["variances_norm"].to_numpy().astype("float64", copy=False))
-        if batch_key is not None:
-            adata.var["highly_variable_nbatches"] = df["highly_variable_nbatches"].to_numpy()
-        if subset:
-            adata._inplace_subset_var(df["highly_variable"].to_numpy())
-    else:
-        if batch_key is None:
-            df = df.drop(["highly_variable_nbatches"], axis=1)
-        if subset:
-            df = df.iloc[df["highly_variable"].to_numpy(), :]
-
-        return df
-    return None

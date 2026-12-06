@@ -20,6 +20,7 @@ import os
 import resource
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import anndata as ad
@@ -230,10 +231,249 @@ def test_genes_not_in_var_names_raise():
         highly_variable_genes(make_adata(), genes=['gene_1', 'not_a_gene', 'gene_2'], n_top_genes=N_TOP_GENES, inplace=False)
 
 
-@pytest.mark.parametrize('inplace, subset', [(True, False), (True, True), (False, True)])
-def test_genes_only_without_inplace_or_subset(inplace, subset):
-    # The other genes would get no statistics, so genes= only returns a DataFrame; the AnnData is left unchanged
+# ---------------------------------------------------------------------------
+# scanpy's API: keyword-only arguments, flavors, layer, check_values, outputs and the checks of the arguments
+# ---------------------------------------------------------------------------
+FLAVORS = ['seurat_v3', 'seurat_v3_paper']
+
+
+def scanpy_result(adata, flavor, batch_key, layer=None, subset=False):
+    return sc.pp.highly_variable_genes(adata.copy(), flavor=flavor, n_top_genes=N_TOP_GENES, batch_key=batch_key,
+                                       layer=layer, subset=subset, inplace=False)
+
+
+def assert_frames_match(piano_df, scanpy_df):
+    # Same columns in the same order, same genes, same dtypes, and values equal up to floating-point rounding
+    pd.testing.assert_frame_equal(piano_df, scanpy_df, check_exact=False, rtol=1e-6, atol=1e-10)
+
+
+@pytest.mark.parametrize('subset', [False, True], ids=['all_genes', 'subset'])
+@pytest.mark.parametrize('batch_key', ['batch', None], ids=['batch_key', 'no_batch_key'])
+@pytest.mark.parametrize('flavor', FLAVORS)
+def test_returned_dataframe_matches_scanpy(flavor, batch_key, subset):
     adata = make_adata()
-    with pytest.raises(ValueError, match='genes'):
-        highly_variable_genes(adata, genes=make_gene_subset(), n_top_genes=N_TOP_GENES, inplace=inplace, subset=subset)
-    assert adata.n_vars == N_GENES and 'highly_variable' not in adata.var
+    piano_df = highly_variable_genes(adata, flavor=flavor, n_top_genes=N_TOP_GENES, batch_key=batch_key, subset=subset,
+                                     inplace=False)
+    assert_frames_match(piano_df, scanpy_result(adata, flavor, batch_key, subset=subset))
+    assert adata.n_vars == N_GENES and 'highly_variable' not in adata.var  # inplace=False leaves the AnnData unchanged
+
+
+@pytest.mark.parametrize('subset', [False, True], ids=['all_genes', 'subset'])
+@pytest.mark.parametrize('batch_key', ['batch', None], ids=['batch_key', 'no_batch_key'])
+@pytest.mark.parametrize('flavor', FLAVORS)
+def test_inplace_annotates_like_scanpy(flavor, batch_key, subset):
+    piano_adata, scanpy_adata = make_adata(), make_adata()
+    assert highly_variable_genes(piano_adata, flavor=flavor, n_top_genes=N_TOP_GENES, batch_key=batch_key,
+                                 subset=subset) is None
+    sc.pp.highly_variable_genes(scanpy_adata, flavor=flavor, n_top_genes=N_TOP_GENES, batch_key=batch_key, subset=subset)
+    assert piano_adata.shape == scanpy_adata.shape
+    assert piano_adata.uns['hvg'] == scanpy_adata.uns['hvg'] == {'flavor': flavor}
+    assert_frames_match(piano_adata.var, scanpy_adata.var)
+
+
+def add_counts_layer(adata):
+    # The counts move to a layer; X holds log-normalized values, which must not be used
+    adata.layers['counts'] = adata.X.copy()
+    adata.X = adata.X.log1p() * 0.7
+    return adata
+
+
+@pytest.mark.parametrize('container', [list, tuple])
+def test_several_adatas_with_layer_match_scanpy_on_concatenation(container):
+    # A list or a tuple of AnnDatas: previously a tuple was taken as a single AnnData
+    adata = add_counts_layer(make_adata())
+    parts = container([adata[start:stop].copy() for start, stop in [(0, 100), (100, 550), (550, N_CELLS)]])
+    piano_df = highly_variable_genes(parts, layer='counts', flavor='seurat_v3_paper', n_top_genes=N_TOP_GENES,
+                                     batch_key='batch', inplace=False)
+    assert_frames_match(piano_df, scanpy_result(ad.concat(list(parts)), 'seurat_v3_paper', 'batch', layer='counts'))
+
+
+@pytest.mark.parametrize('batch_key', ['batch', None], ids=['batch_key', 'no_batch_key'])
+def test_backed_layer_matches_in_memory(batch_key, tmp_path):
+    # A backed AnnData's layer is read into memory (anndata does not read layers in chunks)
+    adata = add_counts_layer(make_adata())
+    expected = highly_variable_genes(adata, layer='counts', n_top_genes=N_TOP_GENES, batch_key=batch_key, inplace=False)
+    adata.write_h5ad(tmp_path / 'adata.h5ad')
+    backed = ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')  # The layer holds counts, so no non-integer warning from X
+        result = highly_variable_genes(backed, layer='counts', n_top_genes=N_TOP_GENES, batch_key=batch_key,
+                                       inplace=False, chunk_size=100)
+    assert_frames_match(result, expected)
+
+
+def test_flavor_in_any_case():
+    adata = make_adata()
+    expected = highly_variable_genes(adata, flavor='seurat_v3_paper', n_top_genes=N_TOP_GENES, batch_key='batch',
+                                     inplace=False)
+    result = highly_variable_genes(adata, flavor='Seurat_V3_Paper', n_top_genes=N_TOP_GENES, batch_key='batch',
+                                   inplace=False)
+    pd.testing.assert_frame_equal(result, expected)
+    highly_variable_genes(adata, flavor='SEURAT_V3', n_top_genes=N_TOP_GENES)
+    assert adata.uns['hvg'] == {'flavor': 'seurat_v3'}  # The canonical name is stored, as scanpy stores it
+
+
+def make_two_parts():
+    adata = make_adata()
+    return [adata[:400].copy(), adata[400:].copy()]
+
+
+def without_layer(parts):
+    parts[0].layers['counts'] = parts[0].X.copy()  # Only the second AnnData lacks the layer
+    return dict(layer='counts')
+
+
+def without_batch_key(parts):
+    parts[0].obs['donor'] = 'd0'  # Only the second AnnData lacks the batch column
+    return dict(batch_key='donor')
+
+
+@pytest.mark.parametrize('make_kwargs, error, message', [
+    (without_layer, ValueError, r"adata 1 has no layer 'counts'"),
+    (without_batch_key, ValueError, r"adata 1\.obs has no column 'donor'"),
+    (lambda parts: dict(flavor='seurat'), NotImplementedError, r'scanpy\.pp\.highly_variable_genes'),
+    (lambda parts: dict(flavor='cell_ranger'), NotImplementedError, r'scanpy\.pp\.highly_variable_genes'),
+    (lambda parts: dict(flavor='not_a_flavor'), ValueError, r"'seurat_v3' or 'seurat_v3_paper'"),
+    (lambda parts: dict(n_top_genes=0), ValueError, 'n_top_genes must be a positive integer'),
+    (lambda parts: dict(n_top_genes=-5), ValueError, 'n_top_genes must be a positive integer'),
+    (lambda parts: dict(n_top_genes=2.5), ValueError, 'n_top_genes must be a positive integer'),
+    (lambda parts: dict(n_top_genes=True), ValueError, 'n_top_genes must be a positive integer'),
+    (lambda parts: dict(n_top_genes=None), ValueError, 'n_top_genes must be a positive integer'),
+], ids=['missing_layer', 'missing_batch_key', 'seurat', 'cell_ranger', 'unknown_flavor', 'zero_genes', 'negative_genes',
+        'float_genes', 'bool_genes', 'none_genes'])
+def test_invalid_arguments_raise_and_leave_adatas_unchanged(make_kwargs, error, message):
+    # Previously a missing batch_key raised a bare KeyError, and layer, flavor and n_top_genes were not checked
+    parts = make_two_parts()
+    kwargs = {'n_top_genes': N_TOP_GENES, **make_kwargs(parts)}
+    with pytest.raises(error, match=message):
+        highly_variable_genes(parts, **kwargs)
+    assert all('highly_variable' not in part.var and 'hvg' not in part.uns for part in parts)
+
+
+@pytest.mark.parametrize('adata', [[], 'adata.h5ad', [None]], ids=['empty_list', 'path', 'list_of_none'])
+def test_adata_that_is_not_anndatas_raises(adata):
+    # Previously failed later with an AttributeError or IndexError
+    with pytest.raises(ValueError, match='adata must be an AnnData or a non-empty list or tuple of AnnDatas'):
+        highly_variable_genes(adata, n_top_genes=N_TOP_GENES)
+
+
+def test_arguments_after_adata_are_keyword_only():
+    with pytest.raises(TypeError):
+        highly_variable_genes(make_adata(), N_TOP_GENES)
+
+
+def non_integer_warnings(record):
+    return [warning for warning in record if issubclass(warning.category, UserWarning) and 'non-integer' in str(warning.message)]
+
+
+@pytest.mark.parametrize('storage', ['in_memory', 'backed'])
+@pytest.mark.parametrize('check_values, scale, dtype, n_expected', [
+    (True, 1.5, np.float32, 1), (False, 1.5, np.float32, 0), (True, 1.0, np.float32, 0), (True, 1.0, np.uint16, 0),
+], ids=['non_integers', 'non_integers_unchecked', 'integers', 'uint16'])
+def test_check_values_warns_once_on_non_integer_counts(check_values, scale, dtype, n_expected, storage, tmp_path):
+    # Non-integers only in the second AnnData, read in several chunks when backed: still a single warning
+    parts = make_two_parts()
+    for part in parts:
+        part.X = part.X.astype(dtype)
+    if scale != 1:
+        parts[1].X = parts[1].X * scale
+    if storage == 'backed':
+        for index, part in enumerate(parts):
+            part.write_h5ad(tmp_path / f'part_{index}.h5ad')
+        parts = [ad.read_h5ad(tmp_path / f'part_{index}.h5ad', backed='r') for index in range(len(parts))]
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        highly_variable_genes(parts, n_top_genes=N_TOP_GENES, check_values=check_values, inplace=False, chunk_size=100)
+    found = non_integer_warnings(record)
+    assert len(found) == n_expected
+    assert all(warning.filename == __file__ for warning in found)  # The warning points at the caller's line
+
+
+@pytest.mark.parametrize('batch_key', ['batch', None], ids=['batch_key', 'no_batch_key'])
+def test_genes_inplace_annotates_every_adata(batch_key):
+    # The given genes get their statistics; the other genes are not highly variable and get NaN statistics (0 batches)
+    parts = make_two_parts()
+    genes = make_gene_subset()
+    expected = highly_variable_genes(parts, genes=genes, n_top_genes=N_TOP_GENES, batch_key=batch_key, inplace=False)
+    assert highly_variable_genes(parts, genes=genes, n_top_genes=N_TOP_GENES, batch_key=batch_key) is None
+    outside = ~parts[0].var_names.isin(genes)
+    for part in parts:
+        assert part.uns['hvg'] == {'flavor': 'seurat_v3'}
+        assert part.n_vars == N_GENES
+        pd.testing.assert_frame_equal(part.var.loc[expected.index], expected.drop(columns='gene_name'),
+                                      check_names=False, check_like=True)
+        assert not part.var['highly_variable'][outside].any()
+        assert part.var.loc[outside, ['means', 'variances', 'variances_norm', 'highly_variable_rank']].isna().all().all()
+        if batch_key is not None:
+            assert (part.var.loc[outside, 'highly_variable_nbatches'] == 0).all()
+
+
+def test_genes_inplace_with_duplicate_gene_names():
+    # Genes are matched by position, so a duplicated gene name works with inplace as with inplace=False
+    adata = make_adata()
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', UserWarning)  # anndata warns about the non-unique var_names
+        adata.var_names = list(adata.var_names[:-1]) + ['gene_7']
+    genes = [gene for gene in make_gene_subset() if gene != 'gene_299'] + ['gene_7']  # gene_299 was renamed
+    expected = highly_variable_genes(adata, genes=genes, n_top_genes=N_TOP_GENES, inplace=False)
+    highly_variable_genes(adata, genes=genes, n_top_genes=N_TOP_GENES)
+    inside = adata.var_names.isin(genes)
+    np.testing.assert_array_equal(adata.var['highly_variable'].to_numpy()[inside], expected['highly_variable'].to_numpy())
+    np.testing.assert_array_equal(adata.var['means'].to_numpy()[inside], expected['means'].to_numpy())
+
+
+@pytest.mark.parametrize('inplace', [True, False], ids=['inplace', 'returned'])
+def test_genes_subset_keeps_the_highly_variable_genes(inplace):
+    adata = make_adata()
+    genes = make_gene_subset()
+    expected = highly_variable_genes(adata, genes=genes, n_top_genes=N_TOP_GENES, batch_key='batch', inplace=False)
+    hvgs = expected.index[expected['highly_variable'].to_numpy()]
+    result = highly_variable_genes(adata, genes=genes, n_top_genes=N_TOP_GENES, batch_key='batch', subset=True,
+                                   inplace=inplace)
+    kept = adata.var_names if inplace else result.index
+    assert list(kept) == list(hvgs)  # The highly variable genes, in var_names order
+
+
+def write_backed(adata, tmp_path):
+    # Backed AnnDatas read their counts from a file, written to tmp_path
+    adata.write_h5ad(tmp_path / 'adata.h5ad')
+    return ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r')
+
+
+@pytest.mark.parametrize('genes', [None, make_gene_subset()], ids=['all_genes', 'genes'])
+def test_backed_inplace_annotates_var(genes, tmp_path):
+    # Previously backed AnnDatas needed inplace=False; the annotations live in memory and are not written to the file
+    in_memory = make_adata()
+    backed = write_backed(in_memory, tmp_path)
+    highly_variable_genes(in_memory, genes=genes, n_top_genes=N_TOP_GENES, batch_key='batch')
+    assert highly_variable_genes(backed, genes=genes, n_top_genes=N_TOP_GENES, batch_key='batch', chunk_size=100) is None
+    assert backed.uns['hvg'] == {'flavor': 'seurat_v3'}
+    np.testing.assert_array_equal(backed.var['highly_variable'].to_numpy(), in_memory.var['highly_variable'].to_numpy())
+    for column in ['means', 'variances', 'variances_norm']:
+        np.testing.assert_allclose(backed.var[column].to_numpy(), in_memory.var[column].to_numpy(), rtol=1e-10,
+                                   equal_nan=True, err_msg=column)
+    assert 'highly_variable' not in ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r').var
+
+
+def test_backed_subset_in_place_raises(tmp_path):
+    backed = write_backed(make_adata(), tmp_path)
+    with pytest.raises(ValueError, match=r"adata\[:, adata\.var\['highly_variable'\]\]"):
+        highly_variable_genes(backed, n_top_genes=N_TOP_GENES, subset=True)
+    assert backed.n_vars == N_GENES and 'highly_variable' not in backed.var
+
+
+def test_backed_subset_returns_the_highly_variable_genes(tmp_path):
+    # Without inplace, subset only filters the returned DataFrame, so backed AnnDatas allow it
+    adata = make_adata()
+    expected = highly_variable_genes(adata, n_top_genes=N_TOP_GENES, inplace=False)
+    result = highly_variable_genes(write_backed(adata, tmp_path), n_top_genes=N_TOP_GENES, subset=True, inplace=False)
+    assert list(result.index) == list(expected.index[expected['highly_variable'].to_numpy()])
+
+
+def test_streaming_hvg_indices_is_removed():
+    # piano.highly_variable_genes reads backed AnnDatas in chunks with Seurat v3, so the log-normalized
+    # streaming_hvg_indices (which selected different genes) was removed
+    assert not hasattr(piano, 'streaming_hvg_indices')
+    assert not hasattr(piano.utils, 'streaming_hvg_indices')
+    assert not hasattr(piano.utils.data, 'streaming_hvg_indices')
+    assert 'streaming_hvg_indices' not in piano.__all__ and 'streaming_hvg_indices' not in piano.utils.__all__
