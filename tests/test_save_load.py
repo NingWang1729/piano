@@ -61,7 +61,7 @@ def train_composer(outdir, memory_mode='CPU', adata=None):
     """A Composer trained for one epoch on make_adata() (or adata), on the GPU when one is available."""
     pianist = Composer(
         make_adata() if adata is None else adata, memory_mode=memory_mode, compile_model=False,
-        categorical_covariate_keys=['batch'], n_top_genes=-1, max_epochs=1, batch_size=64, early_stopping=False,
+        categorical_covariate_keys=['batch'], max_epochs=1, batch_size=64, early_stopping=False,
         deterministic=False, outdir=str(outdir),
     )
     pianist.run_pipeline()  # Writes the model checkpoint to outdir / 'checkpoints'

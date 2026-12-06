@@ -53,7 +53,7 @@ def prepare_composer(tmp_path, memory_mode='CPU'):
         adata.write_h5ad(tmp_path / 'adata.h5ad')
         adata = ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r')
     pianist = Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
         batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
     )
     pianist.initialize_features()

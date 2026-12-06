@@ -57,7 +57,7 @@ def make_composer(tmp_path, mode='piano', **kwargs):
     # set (and short), so the KL weight changes from epoch to epoch and does not depend on max_epochs
     mode_kwargs = {'mode': 'scvi', 'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
     kwargs = {
-        'memory_mode': 'CPU', 'compile_model': False, 'n_top_genes': -1, 'n_hidden': 16, 'n_layers': 1, 'latent_size': 4,
+        'memory_mode': 'CPU', 'compile_model': False, 'n_hidden': 16, 'n_layers': 1, 'latent_size': 4,
         'batch_size': 64, 'max_epochs': 3, 'n_annealing_epochs': 3, 'early_stopping': False, 'deterministic': False,
         'random_seed': 0, 'outdir': str(tmp_path), **mode_kwargs, **kwargs,
     }

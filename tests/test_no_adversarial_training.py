@@ -44,7 +44,7 @@ def make_adata(seed=0):
 def test_training_without_adversarial_loss(parameterization, tmp_path):
     # Without adversarial training the adversarial loss is a zero tensor, so the training step can detach it like the others
     pianist = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
         adversarial=False, parameterization=parameterization, max_epochs=1, batch_size=64, early_stopping=False,
         deterministic=False, outdir=str(tmp_path),
     )

@@ -62,7 +62,7 @@ def make_adata():
 def make_composer(tmp_path, mode='piano', **kwargs):
     # deterministic is left at its default (True), the setting CPU users get
     mode_kwargs = {'mode': 'scvi', 'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
-    return Composer(make_adata(), n_top_genes=-1, n_hidden=16, n_layers=1, latent_size=4, max_epochs=2,
+    return Composer(make_adata(), n_hidden=16, n_layers=1, latent_size=4, max_epochs=2,
                     batch_size=BATCH_SIZE, outdir=str(tmp_path / 'outdir'), **mode_kwargs, **kwargs)
 
 
@@ -96,7 +96,7 @@ def restore_determinism():
 def no_cpp_compiler():
     """Make torch find no C++ compiler: inductor searches only torch._inductor.config.cpp.cxx."""
     # torch's own config patch, not monkeypatch: torch's config proxy resolves cxx dynamically, so since pytest 9.2.0
-    # monkeypatch's undo deletes the setting instead of restoring it, and every later Composer fails (SCRUM-209)
+    # monkeypatch's undo deletes the setting instead of restoring it, and every later Composer fails
     with torch._inductor.config.patch({'cpp.cxx': ('no_such_cpp_compiler',)}):
         yield
 
@@ -214,7 +214,7 @@ def test_compiler_is_back_after_the_fixture():
 
 def test_no_cpp_compiler_fixture_restores_the_compiler_setting(tmp_path):
     # Under pytest 9.2.0, monkeypatch's undo deleted torch._inductor.config.cpp.cxx, so every later Composer in the run
-    # failed with "torch._inductor.config.cpp.cxx does not exist" (SCRUM-209)
+    # failed with "torch._inductor.config.cpp.cxx does not exist"
     test_file = tmp_path / 'test_fixture_teardown.py'
     test_file.write_text(FIXTURE_RESTORES_CPP_COMPILER.format(tests_dir=TESTS_DIR, repo_root=REPO_ROOT))
     result = subprocess.run(

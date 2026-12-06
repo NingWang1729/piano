@@ -457,7 +457,8 @@ def test_backed_inplace_annotates_var(genes, tmp_path):
 
 def test_backed_subset_in_place_raises(tmp_path):
     backed = write_backed(make_adata(), tmp_path)
-    with pytest.raises(ValueError, match=r"adata\[:, adata\.var\['highly_variable'\]\]"):
+    # The message suggests the gene-subset view, which the Composer reads in backed mode
+    with pytest.raises(ValueError, match=r"adata\[:, adata\.var\['highly_variable'\]\], a view the Composer reads in backed mode"):
         highly_variable_genes(backed, n_top_genes=N_TOP_GENES, subset=True)
     assert backed.n_vars == N_GENES and 'highly_variable' not in backed.var
 
@@ -468,6 +469,72 @@ def test_backed_subset_returns_the_highly_variable_genes(tmp_path):
     expected = highly_variable_genes(adata, n_top_genes=N_TOP_GENES, inplace=False)
     result = highly_variable_genes(write_backed(adata, tmp_path), n_top_genes=N_TOP_GENES, subset=True, inplace=False)
     assert list(result.index) == list(expected.index[expected['highly_variable'].to_numpy()])
+
+
+def forbid_reading_backed_view_x(monkeypatch):
+    # anndata loads a backed view's whole X into memory when it is read: reading it now fails the test
+    x_property = ad.AnnData.X
+
+    def x_unless_backed_view(adata):
+        if adata.isbacked and adata.is_view:
+            raise AssertionError("The X of a backed view was read")
+        return x_property.fget(adata)
+
+    monkeypatch.setattr(ad.AnnData, 'X', property(x_unless_backed_view, x_property.fset, x_property.fdel))
+
+
+@pytest.mark.parametrize('ranked_genes', [None, make_gene_subset()[:100]], ids=['all_view_genes', 'genes'])
+def test_backed_gene_subset_view_matches_in_memory(ranked_genes, tmp_path, monkeypatch):
+    # A backed view of some genes (scrambled) is read from its file in chunks; before, anndata loaded the view's whole X
+    # into memory for every chunk
+    adata = make_adata()
+    view_genes = make_gene_subset()
+    expected = highly_variable_genes(adata[:, view_genes].copy(), genes=ranked_genes, n_top_genes=N_TOP_GENES,
+                                     batch_key='batch', inplace=False)
+    view = write_backed(adata, tmp_path)[:, view_genes]
+    forbid_reading_backed_view_x(monkeypatch)
+    result = highly_variable_genes(view, genes=ranked_genes, n_top_genes=N_TOP_GENES, batch_key='batch', inplace=False,
+                                   chunk_size=100)
+    assert_frames_match(result, expected)
+
+
+def test_backed_view_that_selects_cells_raises(tmp_path):
+    # Its cells could not be read by their position in the file; raised before any counts are read
+    view = write_backed(make_adata(), tmp_path)[:N_CELLS // 2]
+    with pytest.raises(ValueError, match='drops, reorders or renames the cells'):
+        highly_variable_genes(view, n_top_genes=N_TOP_GENES, inplace=False)
+
+
+def record_opened_files(monkeypatch):
+    # The AnnDatas highly_variable_genes opens with anndata.read_h5ad (the backed view's file), recorded in a list
+    import piano.utils.preprocessing as preprocessing
+    opened = []
+    read_h5ad = preprocessing.ad.read_h5ad
+
+    def recording_read_h5ad(*args, **kwargs):
+        opened.append(read_h5ad(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(preprocessing.ad, 'read_h5ad', recording_read_h5ad)
+    return opened
+
+
+def test_backed_view_file_is_closed_after_success_and_error(tmp_path, monkeypatch):
+    # The file a backed view's counts are read from is opened once and closed when they are read, also when selection
+    # fails; previously it was not opened (the view's whole X was loaded), then not closed
+    adata = make_adata(sparse=False)
+    adata.X[:, :30] = 0  # A view of these genes has none with nonzero variance
+    backed = write_backed(adata, tmp_path)
+    opened = record_opened_files(monkeypatch)
+
+    with pytest.raises(ValueError, match='nonzero variance'):
+        highly_variable_genes(backed[:, :30], n_top_genes=10, inplace=False)
+    assert len(opened) == 1
+    assert not opened[0].file.is_open
+
+    highly_variable_genes(backed[:, 30:], n_top_genes=N_TOP_GENES, inplace=False)
+    assert len(opened) == 2
+    assert not opened[1].file.is_open
 
 
 def test_streaming_hvg_indices_is_removed():

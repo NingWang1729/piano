@@ -52,9 +52,9 @@ def make_adata(seed=0):
 @pytest.fixture(scope='module')
 def pianist(tmp_path_factory):
     # One epoch in SparseCPU mode, the only mode with sparse continuous covariates; not deterministic, which needs
-    # CUBLAS_WORKSPACE_CONFIG on GPU nodes and would stay on for later tests (review item 16)
+    # CUBLAS_WORKSPACE_CONFIG on GPU nodes and would stay on for later tests
     pianist = Composer(
-        make_adata(), memory_mode='SparseCPU', compile_model=False, n_top_genes=-1,
+        make_adata(), memory_mode='SparseCPU', compile_model=False,
         categorical_covariate_keys=['batch'], continuous_covariate_keys=['age'],
         sparse_continuous_covariate_keys=[('drug', 'dose')],
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False,

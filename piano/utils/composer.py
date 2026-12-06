@@ -31,7 +31,6 @@ from functools import partial
 from typing import Iterable, Literal, Union, List
 
 import anndata as ad
-import h5py
 import numpy as np
 import pandas as pd
 import torch
@@ -43,12 +42,15 @@ from tqdm import tqdm
 from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates, get_unseen_values
-from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch
+from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch, _read_stored_obs, _check_backed_view_keeps_cells
 from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, SCVI_INFERENCE_BATCH_SIZE, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_max_epochs, scvi_split, scvi_split_sizes
-from piano.utils.preprocessing import DEFAULT_N_TOP_GENES, highly_variable_genes, read_gene_set_genes, _uses_hvg_selection, _select_hvgs_within_gene_set, _warn_n_top_genes_above_gene_set
 
 # Modes a Composer trains in (mode=..., any case): PIANO's model, or scVI's (see Composer.__init__)
 MODES = ('piano', 'scvi')
+
+# Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
+# raises a ValueError (_check_no_removed_gene_arguments)
+REMOVED_GENE_ARGUMENTS = ('n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor')
 
 # Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
 PIANO_DEFAULTS = {
@@ -208,6 +210,40 @@ def _check_scvi_batch_key(batch_key):
         raise ValueError("mode='scvi' needs batch_key, the obs column of the batches (e.g. batch_key='batch')")
 
 
+def _join_as_prose_list(names):
+    """Return names as English prose for a message: 'a', 'a and b', 'a, b and c'."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+class _RemovedArgument:
+    """Type of _REMOVED, the default of the removed gene arguments, so a value passed (even None) differs from none."""
+
+    def __repr__(self):
+        # Shown by help(Composer) and inspect.signature
+        return '<removed>'
+
+
+_REMOVED = _RemovedArgument()
+
+
+def _check_no_removed_gene_arguments(arguments):
+    """
+    Raise one ValueError naming every removed gene argument passed (any value but _REMOVED, even None), with the steps
+    that replace them. arguments maps each name of REMOVED_GENE_ARGUMENTS to the value the Composer received.
+    """
+    passed = [name for name in REMOVED_GENE_ARGUMENTS if arguments[name] is not _REMOVED]
+    if not passed:
+        return
+    verb, pronoun = ('was', 'it') if len(passed) == 1 else ('were', 'them')
+    raise ValueError(
+        f"{_join_as_prose_list(passed)} {verb} removed from the Composer in piano 0.3.0: it trains on all genes of the "
+        "AnnDatas it is given. Select genes first with piano.highly_variable_genes(adatas, n_top_genes=4096, "
+        "batch_key='batch', subset=True), or subset every AnnData to a gene list with adata = adata[:, genes].copy() "
+        "(for a gene set file, genes = piano.read_gene_set_genes(adata.var_names, path); for a backed AnnData, the view "
+        f"adata[:, genes]), then create the Composer without {pronoun}"
+    )
+
+
 class Composer():
     # Composers pickled before exact scVI mode existed were not exact
     exact = False
@@ -261,21 +297,14 @@ class Composer():
         # trains with scvi-tools' cuDNN settings, so deterministic has no effect on training
         exact: bool = False,
 
-        # Gene selection
-        flavor: str = 'seurat_v3',  # Only Seurat V3 is supported (for multiple AnnDatas)
-        # Number of highly variable genes (Seurat v3): None or an integer, else a ValueError at creation.
-        # Without a gene set: None means 4096 HVGs and <= 0 means all genes. With a gene set: None or <= 0 means the
-        # whole set, and a smaller number that many HVGs ranked within the set (see _select_genes); a number above the
-        # genes of the set found warns and uses them all. In scVI mode, None means all genes, as scVI selects none itself
-        n_top_genes: int | None = None,
-        hvg_batch_key: str = None,
-        geneset_path: str = None,  # File with one gene per line (no header); its genes are used in the AnnData's gene order; read at creation (warns about genes not in the data, raises if none are)
+        # The Composer trains on all genes of the training AnnDatas, in both modes, and several training AnnDatas must have
+        # the same genes in the same order (else a ValueError at creation): select genes first, e.g. with
+        # piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key='batch', subset=True). Its gene selection
+        # arguments were removed in piano 0.3.0 (see REMOVED_GENE_ARGUMENTS at the end of this signature).
         # The Composer keeps its own AnnData per training AnnData, with only X, obs and var (layers, obsm, obsp, varm and
-        # uns are dropped). An in-memory AnnData (not a view) that already has exactly the selected genes in the same order
-        # (the whole gene set, or all genes with n_top_genes <= 0 and no gene set) shares its counts (adata.X) with the
-        # Composer, to save memory, and a warning says so at creation: do not change adata.X in place while using the
-        # Composer. copy_adata=True copies the counts too, so nothing is shared. Other AnnDatas (other genes, HVGs, also
-        # HVGs within a gene set, views) are always copied.
+        # uns are dropped). An in-memory AnnData (not a view) shares its counts (adata.X) with the Composer, to save
+        # memory: do not change adata.X in place while using the Composer. copy_adata=True copies the counts too, so
+        # nothing is shared. Views are always copied.
         copy_adata: bool = False,
 
         # Model kwargs
@@ -338,7 +367,18 @@ class Composer():
         # Output
         run_name: str = 'piano_integration',
         outdir: str = './results/',
+
+        # Removed in piano 0.3.0 (REMOVED_GENE_ARGUMENTS): passing any of them, even None, raises a ValueError saying how
+        # to select genes before creating the Composer. Keyword-only, after every other parameter
+        *,
+        n_top_genes=_REMOVED,
+        geneset_path=_REMOVED,
+        hvg_batch_key=_REMOVED,
+        flavor=_REMOVED,
     ):
+        _check_no_removed_gene_arguments(
+            {'n_top_genes': n_top_genes, 'geneset_path': geneset_path, 'hvg_batch_key': hvg_batch_key, 'flavor': flavor}
+        )
         self._init_params = self._inspect_init_params(locals())
         self._init_mode(self._init_params)
         self._init_exact(self._init_params)
@@ -346,8 +386,8 @@ class Composer():
         self._init_hardware(self._init_params)
         self._init_data_config(self._init_params)
         self._fill_mode_defaults(self._init_params)
-        self._init_gene_selection(self._init_params)
-        self._warn_shared_counts()
+        self._init_training_genes(self._init_params)
+        self._warn_unapplied_hvg_mask()
         self._init_model_config(self._init_params)
         self._disable_adversarial_without_categorical_covariates()
         self._init_training_config(self._init_params)
@@ -360,10 +400,11 @@ class Composer():
         # Uses reflection to capture the input parameters to the constructor
         sig = inspect.signature(self.__init__)
 
+        # The removed gene arguments are left out: they only hold _REMOVED here, and pickles need not carry it
         return {
             name: locals_.get(name, p.default)
             for name, p in sig.parameters.items()
-            if name != "self"
+            if name != "self" and name not in REMOVED_GENE_ARGUMENTS
         }
 
     def _init_mode(self, params):
@@ -643,8 +684,9 @@ class Composer():
 
         Composer takes AnnData objects only; reading files is left to the caller (e.g. the command line interface).
         Backed mode keeps counts on disk, so it takes AnnDatas read with read_h5ad(path, backed='r'), whose obs and var
-        are in memory. The other memory modes need the counts in memory, so backed AnnDatas are refused rather than
-        silently loaded whole.
+        are in memory, and views of them that keep every cell in order (e.g. adata[:, genes]); a view that drops,
+        reorders or renames cells is refused, since cells are read by their position in the file. The other memory
+        modes need the counts in memory, so backed AnnDatas are refused rather than silently loaded whole.
 
         An AnnData with zero cells is refused in every memory mode.
 
@@ -660,7 +702,9 @@ class Composer():
         if memory_mode is None:
             memory_mode = self.memory_mode
         self._check_adata_memory_mode(adata, index, memory_mode)
-        if not adata.isbacked:
+        if adata.isbacked:
+            _check_backed_view_keeps_cells(adata, f'adata {index}')
+        else:
             self._check_count_values(adata.X, index)
 
     @staticmethod
@@ -974,7 +1018,7 @@ class Composer():
 
         Both the category and the value column must exist, and the value column must hold real numbers (float or int,
         nullable included) that are finite in every cell, whatever its category. The category column may hold any labels:
-        its values (NaN or unseen categories) are not checked here; they are SCRUM-34's.
+        its values (NaN or unseen categories) are not checked here; they are handled separately.
         """
         for category_column, value_column in self.sparse_continuous_covariate_keys:
             self._check_obs_has_column(adata, index, category_column, 'sparse_continuous_covariate_keys')
@@ -986,47 +1030,51 @@ class Composer():
             self._check_continuous_covariate_dtype(values, index, value_column, categorical_alternative=False)
             self._check_continuous_covariate_values(values, index, value_column)
 
-    def _init_gene_selection(self, params):
-        self.flavor = params['flavor']
-        self.n_top_genes = self._canonicalize_n_top_genes(params['n_top_genes'])
-        self.hvg_batch_key = params['hvg_batch_key']
-        self.geneset_path = params['geneset_path']
-        # Read the gene set now, so a wrong path or gene names fail (or warn) at creation rather than at initialize_features
-        self.gene_set_genes = None if self.geneset_path is None else read_gene_set_genes(self.adata[0].var_names, self.geneset_path)
-        if self.gene_set_genes is None and self.n_top_genes is None:
-            self.n_top_genes = DEFAULT_N_TOP_GENES  # Without a gene set, None means piano's default number of HVGs
-        if self.gene_set_genes is not None:
-            _warn_n_top_genes_above_gene_set(self.n_top_genes, len(self.gene_set_genes))
+    def _init_training_genes(self, params):
+        """Set copy_adata once the training AnnDatas are checked to have the same genes, which the Composer trains on."""
+        self._check_same_training_genes()
         self.copy_adata = params['copy_adata']
-        self.var_names = None
+        self.var_names = None  # Set by initialize_features
 
-    @staticmethod
-    def _canonicalize_n_top_genes(n_top_genes):
+    def _check_same_training_genes(self):
         """
-        Return n_top_genes as None or an int, raising for anything else; numpy integers and floats with an integer
-        value (e.g. 4096.0) are accepted. bool is rejected, although Python treats it as an integer.
+        Raise a ValueError if the training AnnDatas do not all have the same genes in the same order, which training on
+        all their genes needs: no gene would be left out silently, and every AnnData is read in the same gene order.
         """
-        if n_top_genes is None:
-            return None
-        is_bool = isinstance(n_top_genes, (bool, np.bool_))
-        # numbers.Real covers Python and numpy integers and floats; NaN and infinity are not integer-valued
-        if not is_bool and isinstance(n_top_genes, numbers.Real) and float(n_top_genes).is_integer():
-            return int(n_top_genes)
-        raise ValueError(
-            f"n_top_genes must be None or an integer, not {n_top_genes!r}: give a number of highly variable genes, "
-            "or None for the default (the whole gene set with geneset_path, else 4096 HVGs)"
+        for index, adata in enumerate(self.adata[1:], start=1):
+            if not adata.var_names.equals(self.adata[0].var_names):
+                raise ValueError(
+                    f"adata {index} has other genes than adata 0, or the same genes in another order, but the Composer "
+                    "trains on all genes of the training AnnDatas: subset every AnnData to the same genes in the same "
+                    "order, e.g. adata = adata[:, genes].copy() (for a backed AnnData, the view adata[:, genes])"
+                )
+
+    def _warn_unapplied_hvg_mask(self):
+        """
+        Warn once if a training AnnData marks some genes as not highly variable (a boolean var['highly_variable'] column
+        with at least one False): the Composer trains on all its genes, not only those marked. A column of another dtype
+        (e.g. strings) is not read as a mask and gives no warning.
+        """
+        masked = [index for index, adata in enumerate(self.adata) if self._has_unapplied_hvg_mask(adata)]
+        if not masked:
+            return
+        which = f'AnnData {masked[0]} has' if len(masked) == 1 else f'AnnDatas {masked} have'
+        # Levels: this method, __init__, the user's call
+        warnings.warn(
+            f"Training {which} a boolean var['highly_variable'] column with False values, but the Composer trains on all "
+            f"{self.adata[0].n_vars} genes of the AnnDatas it is given: to train on the highly variable genes only, subset "
+            "first, e.g. adata = adata[:, adata.var['highly_variable']].copy() (for a backed AnnData, the view "
+            "adata[:, adata.var['highly_variable']])",
+            UserWarning, stacklevel=3,
         )
 
-    def _warn_shared_counts(self):
-        """Warn once if the counts of any training AnnData will be shared with the Composer (see _is_sharing_counts)."""
-        shared = [index for index, adata in enumerate(self.adata) if self._is_sharing_counts(adata)]
-        if shared:
-            warnings.warn(
-                f"The Composer shares the counts (adata.X) of training adata {shared} with your AnnData instead of copying "
-                "them, to save memory: do not change adata.X in place while using the Composer, or pass copy_adata=True "
-                "for a full copy",
-                UserWarning, stacklevel=3,
-            )
+    @staticmethod
+    def _has_unapplied_hvg_mask(adata):
+        """Return True if adata.var has a boolean 'highly_variable' column with some False values."""
+        if 'highly_variable' not in adata.var:
+            return False
+        mask = adata.var['highly_variable']
+        return pd.api.types.is_bool_dtype(mask) and not mask.all()
 
     def _init_model_config(self, params):
         self._check_decoder_dropout_rate(params['decoder_dropout_rate'])
@@ -2069,124 +2117,45 @@ class Composer():
     # ======================
     # Plumbing: Internal API
     # ======================
-    def _select_genes(self):
-        """
-        Return the genes to train on, with the same rules in every memory mode, as a pandas Index in the first AnnData's
-        gene order (not sorted), which saving the model needs (var_names.to_series()).
-        With a gene set (geneset_path, read when the Composer was created): the whole set when n_top_genes is None, <= 0
-        or at least the number of gene-set genes found; else the n_top_genes HVGs ranked within the set, whose
-        mean-variance trend is fitted on the gene-set genes only (this can differ from ranking all genes first).
-        Without a gene set: all genes of the first AnnData when n_top_genes <= 0; else the n_top_genes HVGs.
-        """
-        if not self._is_selecting_hvgs():
-            # No HVGs are ranked, so hvg_batch_key is not used. With a gene set, n_top_genes <= 0 means the whole set
-            # rather than all genes found in the first adata
-            return self.adata[0].var_names.copy() if self.gene_set_genes is None else self.gene_set_genes
-        if self.gene_set_genes is not None:
-            return _select_hvgs_within_gene_set(self.adata, self.gene_set_genes, self.n_top_genes, batch_key=self._get_hvg_batch_key())
-        return self._select_hvgs()
-
-    def _select_hvgs(self):
-        """
-        Return the n_top_genes highly variable genes across all AnnDatas, in the AnnData's gene order.
-        Batches are given by hvg_batch_key if the first AnnData has that column; in backed mode the counts are read from
-        disk in chunks.
-        """
-        # inplace=False leaves the caller's AnnDatas unchanged (no subsetting, no added var columns or uns['hvg'])
-        hvg = highly_variable_genes(self.adata, n_top_genes=self.n_top_genes, inplace=False, batch_key=self._get_hvg_batch_key())
-        return hvg.index[hvg['highly_variable'].to_numpy()]
-
-    def _get_hvg_batch_key(self):
-        """Return hvg_batch_key if the first AnnData has that column, else None (with a message), for HVG selection."""
-        if self.hvg_batch_key is not None and self.hvg_batch_key not in self.adata[0].obs:
-            print(f'Unable to find hvg_batch_key {self.hvg_batch_key} in adata.obs for HVG', flush=True)
-        return self.hvg_batch_key if self.hvg_batch_key in self.adata[0].obs else None
-
-    def _check_adatas_have_genes(self, var_names):
-        """
-        Raise a ValueError if any training AnnData is missing some of the genes var_names. Called in initialize_features,
-        right after the genes are selected, in every memory mode.
-        """
-        for index, adata in enumerate(self.adata):
-            self._check_adata_has_genes(adata, index, var_names)
-
-    def _check_adata_has_genes(self, adata, label, var_names):
-        """
-        Raise a ValueError naming adata by label (a training index or 'query') if it is missing some of the genes
-        var_names. The fix hint depends on the label: a query cannot change the model's genes.
-        """
-        missing = pd.Index(var_names).difference(adata.var_names)
+    def _check_query_has_model_genes(self, adata):
+        """Raise a ValueError if query AnnData adata is missing some of the model's genes (var_names)."""
+        missing = self.var_names.difference(adata.var_names)
         if len(missing) > 0:
-            if label == 'query':
-                fix = "a query must have all of the model's genes (Composer.var_names)"
-            else:
-                fix = (
-                    "every training AnnData must have all selected genes (subset them to the genes they share, or give "
-                    "a geneset_path whose genes they all have)"
-                )
             raise ValueError(
-                f"adata {label} is missing {len(missing)} of the {len(var_names)} selected genes, e.g. {list(missing[:5])}: "
-                f"{fix}"
+                f"adata query is missing {len(missing)} of the {len(self.var_names)} selected genes, e.g. "
+                f"{list(missing[:5])}: a query must have all of the model's genes (Composer.var_names)"
             )
-
-    def _is_selecting_hvgs(self):
-        """
-        Return True if the training genes are chosen by HVG selection, which needs the counts: without a gene set,
-        n_top_genes > 0; with one, 0 < n_top_genes < the gene-set genes found (HVGs ranked within the set). Otherwise
-        they are the whole gene set or all genes of the first AnnData, known from the AnnDatas' var_names alone.
-        """
-        n_gene_set_genes = None if self.gene_set_genes is None else len(self.gene_set_genes)
-        return _uses_hvg_selection(self.n_top_genes, n_gene_set_genes)
 
     def _is_sharing_counts(self, adata):
         """
-        Return True if the Composer can use the counts of training AnnData adata as they are instead of copying them.
-
-        That is the case for an in-memory AnnData (not backed, not a view) whose genes are already exactly the training
-        genes, in the same order, unless copy_adata is True.
+        Return True if the Composer can use the counts of training AnnData adata as they are instead of copying them:
+        an in-memory AnnData (not backed, not a view), unless copy_adata is True. Its genes are always the training genes,
+        in the same order (the Composer trains on all of them).
         """
         # A view re-slices its parent on every read and follows edits to it, so it is copied (materialized)
-        if self.copy_adata or self.memory_mode == 'backed' or adata.is_view:
-            return False
-        # This runs when the Composer is created, where the sharing warning is given; HVGs are only selected later, in
-        # initialize_features, so with HVG selection (also HVGs within a gene set) the training genes are not known yet
-        # and the counts are copied
-        if self._is_selecting_hvgs():
-            return False
-        return adata.var_names.equals(self._select_genes())
+        return not (self.copy_adata or self.memory_mode == 'backed' or adata.is_view)
 
-    def _build_training_adata(self, adata, var_names):
+    def _build_training_adata(self, adata):
         """
-        Return the Composer's own AnnData for in-memory training AnnData adata, with only the genes var_names (in that
-        order) and only X, obs and var: the counts are shared with adata if _is_sharing_counts, else copied.
+        Return the Composer's own AnnData for in-memory training AnnData adata, with only X, obs and var: the counts are
+        shared with adata if _is_sharing_counts, else copied.
         """
-        if self._is_sharing_counts(adata):
-            # Each dataset stores its own copy of the counts (to_stored_dense, to_stored_csr), so training never changes them
-            X = adata.X
-        else:
-            adata = adata[:, var_names]  # A view with the selected genes, in their order
-            X = adata.X.copy()
+        # Each dataset stores its own copy of the counts (to_stored_dense, to_stored_csr), so training never changes them
+        X = adata.X if self._is_sharing_counts(adata) else adata.X.copy()
         # obs and var are always the Composer's own: SparseCPU datasets read obs on every batch, so caller edits must not reach them
         return ad.AnnData(X=X, obs=adata.obs.copy(), var=adata.var.copy())
 
     def initialize_features(self):
-        if self.geneset_path is None:
-            print(f'Preparing data with highly_variable_genes flavor = {self.flavor}, {self.n_top_genes} HVGs (-1 = all HVGs if selected before passing into Composer), batch key = {self.hvg_batch_key}')
-        else:
-            # Same rule as _select_genes; the batch key matters only when HVGs are ranked within the set
-            if not self._is_selecting_hvgs():
-                print(f'Preparing data with gene set: {self.geneset_path} (all {len(self.gene_set_genes)} genes of the set)')
-            else:
-                print(f'Preparing data with gene set: {self.geneset_path} ({self.n_top_genes} HVGs within the set), batch key = {self.hvg_batch_key}')
-
-        var_names = self._select_genes()
-        # Every training AnnData must have the selected genes. Checked in every memory mode, so the message (with its
-        # fix) is the same everywhere instead of anndata's bare KeyError from the gene subset in the in-memory modes;
-        # backed datasets rely on it, since each reads these genes in this order (BackedAnnDataset.set_var_subset)
-        self._check_adatas_have_genes(var_names)
+        """
+        Fix the training genes, all genes of the training AnnDatas (the same in each, checked at creation), keep the
+        Composer's own in-memory AnnDatas, and encode the covariates.
+        """
+        print(f'Preparing data with all {self.adata[0].n_vars} genes of the training data')
+        # A copy in the first AnnData's gene order, which saving the model needs (var_names.to_series()); backed datasets
+        # read these genes in this order (BackedAnnDataset.set_var_subset)
+        self.var_names = self.adata[0].var_names.copy()
         if self.memory_mode != 'backed':
-            self.adata = [self._build_training_adata(adata, var_names) for adata in self.adata]
-        self.var_names = var_names  # Safely handles both backed and non-backed modes
+            self.adata = [self._build_training_adata(adata) for adata in self.adata]
         self.input_size = len(self.var_names)
 
         # Encode covariates
@@ -2859,12 +2828,12 @@ class Composer():
         self._check_adata(adata, 'query', memory_mode)
         # The query must have every training gene, checked here so the message is the same in every memory mode
         # (backed's BackedAnnDataset.set_var_subset stays as a fallback for the dataset used on its own)
-        self._check_adata_has_genes(adata, 'query', self.var_names)
+        self._check_query_has_model_genes(adata)
         # Also for get_latent_representation, which does not use covariates: the user is responsible for valid data
         self._check_categorical_covariates(adata, 'query')
         self._check_continuous_covariates(adata, 'query')
         # Every cell, also those whose category was not seen in training, so one rule covers training and query data
-        # (how unseen categories are treated is SCRUM-34's)
+        # (how unseen categories are treated is a separate question)
         self._check_sparse_continuous_covariates(adata, 'query')
 
     @staticmethod
@@ -2875,13 +2844,7 @@ class Composer():
         """
         if memory_mode != 'backed':
             return adata.obs
-        # Only the obs group: read_h5ad(backed='r') would also load layers, obsm and the rest into memory
-        try:
-            from anndata.io import read_elem  # anndata >= 0.11
-        except ImportError:
-            from anndata.experimental import read_elem
-        with h5py.File(backed_h5ad_path(adata), 'r') as stored:
-            return read_elem(stored['obs'])
+        return _read_stored_obs(backed_h5ad_path(adata))
 
     def _get_training_adataset(
         self,

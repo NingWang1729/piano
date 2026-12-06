@@ -13,7 +13,7 @@ dependencies = [
     "fast-array-utils",
     "matplotlib",
     "numpy>=2",
-    "pandas<3",  # pandas 3 is not supported yet (SCRUM-194: .h5ad writes of its string arrays, Composer.load)
+    "pandas<3",  # pandas 3 is not supported yet (.h5ad writes of its string arrays, Composer.load)
     "scipy",
     "scikit-misc",
     "anndata",
@@ -26,7 +26,7 @@ dependencies = [
     "umap-learn",  # piano.utils.umap, which plot_umaps and the command line use
     "scikit-learn",  # piano.utils.scanpy_umap (as umap-learn's spectral layout, which it copies)
     # pynndescent 0.7 returns a csr_array, which scanpy 1.11 (the newest for Python 3.11) cannot read: every CPU
-    # sc.pp.neighbors on 8,192 cells or more fails (getnnz), as in the command line's UMAPs (SCRUM-198)
+    # sc.pp.neighbors on 8,192 cells or more fails (getnnz), as in the command line's UMAPs
     "pynndescent<0.7",
 ]
 authors = [
@@ -80,7 +80,7 @@ all = ["piano-integration[rapids,scvi-tools,torch,misc,loom]"]
 include = ["piano*"]
 
 [tool.pytest.ini_options]
-# large_gpu tests need about 5 GiB of free GPU memory and are left out of default runs; run them in their own MIG job
+# large_gpu tests need about 5 GiB of free GPU memory and are left out of default runs; run them in their own GPU job
 # with `pytest -m large_gpu` (the last -m given wins) when piano/utils/triton_sparse.py or the SparseGPU code changes
 markers = ["large_gpu: needs about 5 GiB of free GPU memory; opt-in with -m large_gpu"]
 addopts = "-m 'not large_gpu'"

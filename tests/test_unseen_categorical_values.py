@@ -16,7 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Query cells whose categorical covariate (or scVI mode's batch) has a value not seen in training (SCRUM-19): latents
+# Query cells whose categorical covariate (or scVI mode's batch) has a value not seen in training: latents
 # warn and encode them as unlabeled, since the encoder does not use covariates; counterfactuals that keep that
 # covariate raise, and those that replace it warn.
 
@@ -65,7 +65,7 @@ def train(outdir, mode='piano'):
     # One epoch on the CPU, not deterministic (which needs CUBLAS_WORKSPACE_CONFIG on GPU nodes)
     covariates = (dict(categorical_covariate_keys=['batch', 'donor']) if mode == 'piano'
                   else dict(batch_key='batch', categorical_covariate_keys=['donor']))
-    pianist = Composer(make_adata(), mode=mode, memory_mode='CPU', compile_model=False, n_top_genes=-1,
+    pianist = Composer(make_adata(), mode=mode, memory_mode='CPU', compile_model=False,
                        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=outdir,
                        **covariates)
     pianist.run_pipeline()
@@ -121,7 +121,7 @@ def relabelled(query, column, value):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU', pytest.param('GPU', marks=GPU)])
 def test_latent_representation_of_an_unseen_batch_warns_and_is_returned(pianist, memory_mode):
-    # E.g. a new dataset mapped onto a trained reference; before SCRUM-19 this raised a bare KeyError
+    # E.g. a new dataset mapped onto a trained reference; this used to raise a bare KeyError
     query = make_query()
     latent, messages = unseen_warnings(pianist.get_latent_representation, query, memory_mode=memory_mode)
     assert latent.shape[0] == N_CELLS and np.isfinite(latent).all()

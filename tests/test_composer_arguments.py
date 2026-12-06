@@ -49,7 +49,7 @@ def make_composer(outdir, memory_mode='CPU', **kwargs):
     kwargs.setdefault('categorical_covariate_keys', ['batch'])
     kwargs.setdefault('max_epochs', 1)
     return Composer(
-        make_adata(), memory_mode=memory_mode, compile_model=False, n_top_genes=-1,
+        make_adata(), memory_mode=memory_mode, compile_model=False,
         batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir), **kwargs,
     )
 

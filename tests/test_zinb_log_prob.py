@@ -27,8 +27,8 @@ N_GENES = 64
 N_COVARIATE_DIMS = 3  # One categorical covariate with 3 one-hot columns
 MODEL_CLASSES = {'ksi-psi': Etude, 'mu-theta': EtudeMuTheta}
 
-# pyro stays the reference for the ZINB log-likelihood (SCRUM-46). The plain-torch helper copies pyro's ops in the same
-# order, so it was bit-identical in eager mode (plan check job 16102321), but only a close result is required: these
+# pyro stays the reference for the ZINB log-likelihood. The plain-torch helper copies pyro's ops in the same
+# order, so it was bit-identical in eager mode in a one-off check, but only a close result is required: these
 # tolerances would also accept a mathematically equal formula such as logaddexp (gradient differences up to 3.4e-5)
 RTOL = 1e-5
 ATOL = 1e-4
@@ -57,7 +57,7 @@ def make_batch(seed=1):
 
 
 def pyro_log_prob(total_count, logits, gate_logits, x):
-    # The reference: pyro's ZINB, as the model's loss built it before SCRUM-46
+    # The reference: pyro's ZINB, as the model's loss built it before the plain-torch helper replaced it
     return ZeroInflatedNegativeBinomial(
         total_count=total_count, logits=logits, gate_logits=gate_logits, validate_args=False,
     ).log_prob(x)
@@ -125,7 +125,7 @@ def typical_inputs(seed=2):
 
 
 # ---------------------------------------------------------------------------
-# The compiled ZINB forward has no graph breaks from the loss (SCRUM-46, review item 39)
+# The compiled ZINB forward has no graph breaks from the loss
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('adversarial', [True, False], ids=['adversarial', 'no_adversarial'])
 @pytest.mark.parametrize('parameterization', ['ksi-psi', 'mu-theta'])

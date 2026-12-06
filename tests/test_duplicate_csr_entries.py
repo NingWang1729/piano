@@ -115,7 +115,7 @@ def test_memory_modes_sum_duplicate_entries(memory_mode, tmp_path, capsys):
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
 
     pianist = Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
     )
     pianist.initialize_features()

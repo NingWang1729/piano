@@ -48,10 +48,10 @@ def make_adata(seed=0):
 
 def make_composer(adata, outdir):
     # SparseCPU is the only memory mode with sparse continuous covariates: the other modes raise at creation (#62)
-    # before these checks run. Not deterministic, which needs CUBLAS_WORKSPACE_CONFIG on GPU nodes (review item 16)
+    # before these checks run. Not deterministic, which needs CUBLAS_WORKSPACE_CONFIG on GPU nodes
     return Composer(
         adata, memory_mode='SparseCPU', compile_model=False, categorical_covariate_keys=['batch'],
-        sparse_continuous_covariate_keys=[('drug', 'dose')], n_top_genes=-1, max_epochs=1, batch_size=64,
+        sparse_continuous_covariate_keys=[('drug', 'dose')], max_epochs=1, batch_size=64,
         early_stopping=False, deterministic=False, outdir=str(outdir),
     )
 
@@ -194,7 +194,8 @@ def test_invalid_query_sparse_continuous_covariate_raises(trained_pianist, metho
 
 def test_nan_value_of_unseen_category_in_query_raises(trained_pianist):
     # Every query cell is checked, also one whose category was not seen in training: its encoding is all zeros, so the
-    # value is not used, but one rule for all cells needs no category lookup (unseen categories are SCRUM-34's)
+    # value is not used, but one rule for all cells needs no category lookup
+    # (unseen categories: test_unseen_sparse_categories.py)
     query = make_adata(seed=2)
     query.obs.loc['0', 'drug'] = 'C'
     query.obs.loc['0', 'dose'] = np.nan
@@ -231,7 +232,7 @@ def test_valid_query_gives_finite_results(trained_pianist):
 
 def test_valid_query_with_unseen_category_passes_the_checks(trained_pianist):
     # Coverage: these checks read only the value column, so an unseen category with a finite value passes them; the
-    # unseen category itself only warns where its covariate is not used (SCRUM-149, test_unseen_sparse_categories.py)
+    # unseen category itself only warns where its covariate is not used (test_unseen_sparse_categories.py)
     query = make_adata(seed=2)
     query.obs.loc['0', 'drug'] = 'C'
     with pytest.warns(UserWarning, match='not seen in training'):

@@ -43,7 +43,7 @@ def make_adata(seed=0):
 
 
 def make_composer(adata, outdir, **kwargs):
-    return Composer(adata, memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch', 'donor'], n_top_genes=-1,
+    return Composer(adata, memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch', 'donor'],
                     batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir), **kwargs)
 
 

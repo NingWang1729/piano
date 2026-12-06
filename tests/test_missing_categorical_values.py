@@ -68,7 +68,7 @@ def read_backed(adata, path):
 
 def make_composer(adata, outdir, memory_mode='CPU', keys=('batch',), unlabeled='Unknown'):
     return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=list(keys), n_top_genes=-1,
+        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=list(keys),
         unlabeled=unlabeled, max_epochs=1, batch_size=16, early_stopping=False, deterministic=False,
         outdir=str(outdir), **SMALL_MODEL,
     )

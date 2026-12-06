@@ -19,19 +19,52 @@ All notable changes to PIANO are listed here, newest first, in the style of
   raises a `ValueError` for an `n_top_genes` that is not a positive integer, a missing `layer`, and a `batch_key`
   missing from an AnnData's obs (was a bare `KeyError`); flavors for log-normalized data raise `NotImplementedError`.
 - `piano.highly_variable_genes` warns once if the counts hold non-integer values (`check_values=True`, scanpy's
-  default); this includes the highly variable gene selection of the Composer and the command-line scripts.
+  default); this includes the highly variable gene selection of the command-line scripts.
 - `piano.highly_variable_genes` annotates backed AnnDatas in place (their var and uns in memory, not their file) and
   returns their highly variable genes with `subset=True, inplace=False`; only `subset=True` with `inplace=True` still
-  raises for them, suggesting `adata = adata[:, adata.var['highly_variable']].to_memory()`. Before, backed AnnDatas
-  needed both False.
+  raises for them, suggesting the gene-subset view `adata[:, adata.var['highly_variable']]`, which backed mode reads
+  (or its `.to_memory()`). Before, backed AnnDatas needed both False.
 - `piano.highly_variable_genes(genes=...)` works with `inplace` and `subset` (it used to raise): the genes outside
   `genes` are not highly variable and get NaN statistics.
+- The command-line scripts select genes with `piano.highly_variable_genes(..., inplace=False)`, by the same rules and
+  with the same results: the training AnnDatas (and so the saved integrated AnnData) get only the `highly_variable`
+  column in var, no longer the highly variable gene statistics or `uns['hvg']`.
+- Backed mode takes views of backed AnnDatas that keep every cell in order, such as the gene subset
+  `adata[:, adata.var['highly_variable']]`, for training and queries, and reads only their genes (it used to raise for
+  any backed view when preparing the data). `piano.highly_variable_genes` reads such a view's counts from its file in
+  chunks (before, it loaded the view's whole X into memory for every chunk). A view that drops, reorders or renames
+  cells raises a `ValueError` when the Composer is created (for a query, when it is passed) and in
+  `piano.highly_variable_genes`: write the subset to a new file, e.g. `adata[cells].copy(filename='subset.h5ad')`.
+- The Composer trains on all genes of the AnnDatas it is given, in both modes. Before, a PIANO-mode Composer selected
+  4096 highly variable genes by default; it now trains on every gene, which takes more memory and time on AnnDatas
+  that were not subset to selected genes: select genes first, e.g.
+  `piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key='batch', subset=True)`, then create the Composer.
+- Several training AnnDatas must have the same genes in the same order, else a `ValueError` when the Composer is
+  created; before, the first AnnData's genes were used and the other AnnDatas' extra genes left out silently, and a
+  missing gene raised only when the genes were selected. Query AnnDatas still need only contain the model's genes.
+- The Composer warns when it is created if a training AnnData has a boolean `var['highly_variable']` column with at
+  least one False value, since it trains on all genes, not only those marked; a column of another dtype is not read
+  as a mask and gives no warning.
+- The Composer no longer warns when it shares the counts of an in-memory training AnnData (not a view); it still
+  shares them (documented: do not change `adata.X` in place while using the Composer, or pass
+  `copy_adata=True`).
+- The command-line scripts subset every training file to the selected genes in the same order, and no longer pass
+  `n_top_genes` or `hvg_batch_key` to the Composer; the genes they select are unchanged. A training file without all
+  the selected genes raises a `ValueError` right after gene selection (before, it was subset to the selected genes it
+  had, and the Composer raised a `ValueError` later, when training started).
 
 ### Removed
 
 - `piano.streaming_hvg_indices` (also `piano.utils.streaming_hvg_indices`), which selected genes from log-normalized
   backed counts and so differed from Seurat v3: use `piano.highly_variable_genes`, which reads backed AnnDatas in
   chunks. statsmodels, used only by it, is no longer a dependency.
+- The Composer's gene selection arguments `n_top_genes`, `geneset_path`, `hvg_batch_key` and `flavor`: passing any of
+  them, even None, raises a `ValueError` when the Composer is created, naming them and the fix: select genes first with
+  `piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key='batch', subset=True)`, or subset every AnnData to a
+  gene list with `adata[:, genes].copy()` (for a gene set file, `genes = piano.read_gene_set_genes(adata.var_names,
+  path)`). The Composer's parameters after `exact`, from `copy_adata` on, moved position: pass them by keyword.
+  Composers saved by piano 0.2 still load.
+- `n_top_genes` from `piano.utils.scvi_mode.SCVI_DEFAULTS`, which no Composer reads any more.
 
 ## [0.2.3] - 2026-12-05
 

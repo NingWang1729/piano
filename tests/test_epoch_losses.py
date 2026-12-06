@@ -48,7 +48,7 @@ def make_adata(seed=0):
 def test_epoch_losses_are_per_cell_when_last_batch_drops_a_key(memory_mode, tmp_path):
     # drop_last=False, so every cell is seen once per epoch and the epoch losses are divided by N_CELLS
     pianist = Composer(
-        make_adata(), memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        make_adata(), memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
         max_epochs=MAX_EPOCHS, batch_size=BATCH_SIZE, drop_last=False, early_stopping=False, deterministic=False,
         outdir=str(tmp_path),  # train() writes model checkpoints, so keep them in tmp_path
     )

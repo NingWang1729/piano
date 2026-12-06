@@ -51,7 +51,7 @@ def make_adata(seed=0):
 def make_composer(outdir, memory_mode='CPU', adata=None, num_workers=NUM_WORKERS):
     return Composer(
         make_adata() if adata is None else adata, memory_mode=memory_mode, num_workers=num_workers,
-        categorical_covariate_keys=['batch'], max_epochs=1, compile_model=False, n_top_genes=-1,
+        categorical_covariate_keys=['batch'], max_epochs=1, compile_model=False,
         batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
     )
 

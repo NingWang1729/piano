@@ -47,7 +47,7 @@ def make_adata(invalid_values=(), sparse=True, seed=0):
 def pianist(tmp_path_factory):
     """A model trained for one CPU epoch on valid counts."""
     composer = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'], n_top_genes=-1,
+        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False,
         outdir=str(tmp_path_factory.mktemp('query_checks')), **SMALL_MODEL,
     )

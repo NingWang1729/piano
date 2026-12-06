@@ -22,6 +22,7 @@ import warnings
 from typing import Iterable, Literal
 
 import anndata as ad
+import h5py
 import numpy as np
 import pandas as pd
 import scanpy as sc
@@ -146,7 +147,7 @@ class AnnDataset(Dataset):
     def _get_categorical_augmented_matrix(self, covariate: str):
         num_categories = max(self.obs_encoding_dict[covariate].values()) + 1
         # A label not seen in training (query data only) is encoded as the unlabeled value (-1: zeros in every column),
-        # as missing values are; the Composer warns about or refuses it first, depending on the call (SCRUM-19)
+        # as missing values are; the Composer warns about or refuses it first, depending on the call
         encoding = self.obs_encoding_dict[covariate]
         obs_encodings = np.array([encoding.get(label, -1) for label in categorical_labels(self.obs[covariate], self.unlabeled)])
         invalid_mask = (obs_encodings < 0) | (obs_encodings >= num_categories)
@@ -423,9 +424,11 @@ class BackedAnnDataset(AnnDataset):
     """
     AnnDataset whose counts stay on disk, in a .h5ad file opened in anndata's backed mode.
 
-    Accepts a .h5ad path or an AnnData read with read_h5ad(path, backed='r'). Only obs, var and the
-    encoded covariates are held in memory; each mini-batch reads only its own cells' counts from disk.
-    All genes are read until set_var_subset() selects the genes to use.
+    Accepts a .h5ad path or an AnnData read with read_h5ad(path, backed='r'), or a view of one that keeps
+    every cell in order (its file is read; a view that drops, reorders or renames cells raises a ValueError).
+    Only obs, var and the encoded covariates are held in memory; each mini-batch reads only its own cells' counts
+    from disk. All genes of the file are read until set_var_subset() selects the genes to use (also for a view of
+    some genes, whose obs is read from the file).
 
     Values above 65535 (the largest uint16) are clipped to 65535 as they are read, with a warning the first time, so
     integer counts reach the model as in the in-memory modes, which store them as uint16 (to_stored_csr). Only the
@@ -522,20 +525,48 @@ def _warn_backed_counts_clipped(filename):
 def backed_h5ad_path(adata) -> str:
     """
     Path of the .h5ad file that backed mode reads counts from: a .h5ad path, or the file of an AnnData
-    read with read_h5ad(path, backed='r'). AnnDatas in memory are refused, since backed mode keeps counts on disk.
+    read with read_h5ad(path, backed='r') or of a view of it that keeps every cell in order (see
+    _check_backed_view_keeps_cells). AnnDatas in memory are refused, since backed mode keeps counts on disk.
     """
     if isinstance(adata, (str, os.PathLike)):
         if not str(adata).endswith('.h5ad'):
             raise ValueError(f"Backed mode reads .h5ad files; got {adata}")
         return str(adata)
     if isinstance(adata, ad.AnnData) and adata.isbacked:
-        if adata.is_view:
-            raise ValueError("Backed AnnData views are not supported; pass the full backed AnnData or its .h5ad path")
+        _check_backed_view_keeps_cells(adata, 'The backed AnnData')
         return str(adata.filename)
     raise ValueError(
         "Backed mode keeps counts on disk: pass a .h5ad path or an AnnData read with read_h5ad(path, backed='r'). "
         "For an AnnData in memory, use memory_mode 'GPU', 'SparseGPU', 'CPU' or 'SparseCPU'"
     )
+
+def _check_backed_view_keeps_cells(adata, name):
+    """
+    Raise a ValueError if backed AnnData adata is a view that drops, reorders or renames the cells of its file. Backed
+    mode reads each cell's counts from the file by its position there, so it can read a view that keeps every cell in
+    order (e.g. a gene subset, adata[:, genes], whose genes are then read), but not one that selects cells. The view's
+    cell names are compared with the file's, so a view whose obs_names were renamed is refused too. name labels adata
+    in the message.
+    """
+    if adata.is_view and not adata.obs_names.equals(_read_stored_obs(adata.filename).index):
+        raise ValueError(
+            f"{name} is a view of a backed AnnData that drops, reorders or renames the cells of its file, which backed "
+            "mode cannot read: write the subset to a new file, e.g. adata = adata[cells].copy(filename='subset.h5ad'), "
+            "which returns it backed (a view that selects only genes, adata[:, genes], is read as it is)"
+        )
+
+def _read_stored_obs(path) -> pd.DataFrame:
+    """
+    The obs stored in the .h5ad file at path, read alone (read_h5ad(backed='r') would also load layers, obsm and the
+    rest). Possible optimization for the view check, which needs only the cell names and reads the stored obs on every
+    check (at Composer creation, when a BackedAnnDataset is built, for each query): read only obs' index, or cache it.
+    """
+    try:
+        from anndata.io import read_elem  # anndata >= 0.11
+    except ImportError:
+        from anndata.experimental import read_elem
+    with h5py.File(path, 'r') as stored:
+        return read_elem(stored['obs'])
 
 def is_bool_scalar(idx):
     """True if idx is a single boolean: a Python or numpy bool, or a 0-d bool tensor."""

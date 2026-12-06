@@ -74,7 +74,8 @@ def test_scvi_mode_uses_scvi_defaults(tmp_path):
     assert (pianist.n_annealing_epochs, pianist.batch_size, pianist.drop_last) == (400, 512, False)  # scvi-tools: 128
     assert (pianist.early_stopping, pianist.min_delta, pianist.patience) == (False, 0.0, 45)
     assert pianist.max_epochs == 400  # scVI's heuristic for 200 cells
-    assert pianist.n_top_genes == -1  # scVI uses every gene it is given
+    pianist.initialize_features()
+    assert list(pianist.var_names) == list(make_adata().var_names)  # scVI uses every gene it is given
     assert pianist.matmul_precision == 'high'  # TF32; scvi-tools trains in FP32
 
 
