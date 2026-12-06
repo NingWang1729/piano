@@ -149,7 +149,6 @@ def test_kl_weight_matches_scvi(n_annealing_epochs, min_kl_weight, max_kl_weight
 # Options that cannot apply in scVI mode raise when the Composer is created
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('kwargs, error, match', [
-    ({'batch_key': None}, ValueError, 'batch_key'),
     ({'categorical_covariate_keys': ['batch', 'donor']}, ValueError, 'batch_key'),
     ({'adversarial': True}, ValueError, 'adversarial'),
     ({'parameterization': 'mu-theta'}, ValueError, 'parameterization'),
@@ -244,6 +243,104 @@ def test_end_to_end_with_gene_dispersion(tmp_path, distribution):
     assert np.isfinite(pianist.history['elbo_validation']).all()
     latent = pianist.get_latent_representation()
     assert latent.shape == (N_CELLS, 4) and np.isfinite(latent).all()
+
+
+# ---------------------------------------------------------------------------
+# Without batch_key: all cells are one batch, as in scvi-tools when setup_anndata gets no batch_key
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('dispersion', ['gene-batch', 'gene'])
+def test_model_without_batch_key_has_one_batch(tmp_path, dispersion):
+    # The donor is the only decoder covariate; 'gene-batch' keeps one column of inverse dispersions, scvi-tools' shape
+    pianist = make_composer(tmp_path, batch_key=None, dispersion=dispersion)
+    model = pianist.prepare_model()
+    assert (model.n_batch, model.n_cats_per_cov) == (1, (3,))
+    assert model.log_dispersion.shape == ((N_GENES, 1) if dispersion == 'gene-batch' else (N_GENES,))
+
+
+@pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU', 'backed', pytest.param('GPU', marks=GPU),
+                                         pytest.param('SparseGPU', marks=GPU)])
+@pytest.mark.parametrize('distribution', ['nb', 'zinb'])
+def test_end_to_end_without_batch_key(tmp_path, memory_mode, distribution):
+    # With a continuous covariate, whose column follows the categorical ones, and early stopping (validation passes);
+    # backed mode reads an h5ad written to tmp_path
+    adata = adata_with_genes_expressed()
+    if memory_mode == 'backed':
+        adata.write_h5ad(tmp_path / 'counts.h5ad')
+        adata = ad.read_h5ad(tmp_path / 'counts.h5ad', backed='r')
+    pianist = make_composer(tmp_path, adata=adata, batch_key=None, memory_mode=memory_mode, distribution=distribution,
+                            continuous_covariate_keys=['gene.counts'], early_stopping=True)
+    pianist.run_pipeline()
+    assert np.isfinite(pianist.history['elbo_validation']).all()
+    latent = pianist.get_latent_representation()
+    assert latent.shape == (N_CELLS, 4) and np.isfinite(latent).all()
+
+
+def test_end_to_end_without_batch_key_or_covariates(tmp_path):
+    # No covariate at all: the decoder reads the latent alone
+    pianist = make_composer(tmp_path, batch_key=None, categorical_covariate_keys=None)
+    pianist.run_pipeline()
+    assert pianist.model.n_covariate_dims == 0
+    assert np.isfinite(pianist.get_latent_representation()).all()
+
+
+def test_without_batch_key_leaves_the_anndata_unchanged(tmp_path):
+    # No batch column is added to obs (nor anything else to the AnnData), before or after training and inference
+    adata = make_adata()
+    pianist = make_composer(tmp_path, adata=adata, batch_key=None)
+    pianist.run_pipeline()
+    pianist.get_latent_representation(adata)
+    expected = make_adata()
+    assert list(adata.obs.columns) == list(expected.obs.columns) and adata.obs.equals(expected.obs)
+    assert (list(adata.layers), list(adata.obsm), list(adata.uns)) == ([], [], [])
+
+
+def test_query_without_batch_key_embeds_its_cells(tmp_path):
+    # A query AnnData of other cells, even one without the training batch column, as nothing reads it
+    pianist = make_composer(tmp_path, batch_key=None)
+    pianist.run_pipeline()
+    query = make_adata(n_cells=30, seed=1)
+    del query.obs['batch']
+    latent = pianist.get_latent_representation(query)
+    assert latent.shape == (30, 4) and np.isfinite(latent).all()
+
+
+def test_save_load_round_trip_without_batch_key(tmp_path):
+    pianist = make_composer(tmp_path, batch_key=None)
+    pianist.run_pipeline()
+    latent = pianist.get_latent_representation()
+    pianist.save(tmp_path / 'pianist.pkl')
+    loaded = Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=f'{pianist.checkpoint_path}/model_checkpoint.pt')
+    assert loaded.batch_key is None and loaded.model.n_batch == 1
+    assert np.allclose(loaded.get_latent_representation(make_adata()), latent, atol=1e-5)
+
+
+def test_pickled_model_round_trip_without_batch_key(tmp_path):
+    # Loaded without a checkpoint, the Composer keeps the model pickled with it rather than rebuilding it
+    pianist = make_composer(tmp_path, batch_key=None)
+    pianist.run_pipeline()
+    latent = pianist.get_latent_representation()
+    pianist.save(tmp_path / 'pianist.pkl')
+    unpickled = Composer.load(tmp_path / 'pianist.pkl')
+    assert unpickled.batch_key is None and unpickled.model.n_batch == 1
+    assert np.allclose(unpickled.get_latent_representation(make_adata()), latent, atol=1e-5)
+
+
+@GPU
+def test_compiled_gpu_training_without_batch_key(tmp_path):
+    pianist = make_composer(tmp_path, memory_mode='GPU', compile_model=True, batch_key=None)
+    pianist.run_pipeline()
+    assert np.isfinite(pianist.get_latent_representation()).all()
+
+
+@GPU
+def test_compiled_gpu_training_with_single_category_batch_key(tmp_path):
+    # A batch_key with one category is also a model with one batch
+    adata = make_adata()
+    adata.obs['batch'] = pd.Categorical(['a'] * N_CELLS)
+    pianist = make_composer(tmp_path, adata=adata, memory_mode='GPU', compile_model=True)
+    pianist.run_pipeline()
+    assert pianist.model.n_batch == 1
+    assert np.isfinite(pianist.get_latent_representation()).all()
 
 
 @GPU

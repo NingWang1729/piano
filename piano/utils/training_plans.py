@@ -273,10 +273,10 @@ class ScviTrainingPlan:
         in scVI's model or training, NotImplementedError for those scVI mode could support later.
         """
         # Imported here, as piano.utils.composer imports this module
-        from piano.utils.composer import Composer, _check_scvi_batch_key
+        from piano.utils.composer import Composer
         batch_key = params['batch_key']
-        _check_scvi_batch_key(batch_key)
-        if batch_key in (params['categorical_covariate_keys'] or []):
+        # batch_key=None (one batch for all cells) is never a column name, so it is never listed twice
+        if batch_key is not None and batch_key in (params['categorical_covariate_keys'] or []):
             raise ValueError(
                 f"batch_key '{batch_key}' is also in categorical_covariate_keys: in scVI mode it is the batch, so list only "
                 "the other categorical covariates there"

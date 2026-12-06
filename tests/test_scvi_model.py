@@ -479,6 +479,49 @@ def test_training_step_reads_continuous_covariates_from_augmented_matrix(n_batch
     assert torch.equal(losses['reconstruction'], expected['reconstruction'].sum())
 
 
+@pytest.mark.parametrize('dispersion', ['gene-batch', 'gene'])
+@pytest.mark.parametrize('exact', [False, True])
+def test_training_step_without_batch_column_is_one_batch(dispersion, exact):
+    # Without the batch block (batch_key=None) the model reads every cell as in its one batch: the same losses as the
+    # same weights given an all-ones batch column, with a categorical and a continuous covariate after it
+    torch.manual_seed(0)
+    kwargs = {'n_layers': 2, 'n_continuous_cov': 1, 'dispersion': dispersion, 'exact': exact, **ARCH}
+    with_column = EtudeSCVI(N_GENES, 1, (5,), **kwargs)
+    without_column = EtudeSCVI(N_GENES, 1, (5,), has_batch_column=False, **kwargs)
+    without_column.load_state_dict(with_column.state_dict())
+    x_aug = augmented_matrix(1, (5,))
+    x_aug = torch.cat([x_aug, continuous_covariates(x_aug[:, :N_GENES], 1)], dim=1)
+    batch_column = x_aug[:, N_GENES:N_GENES + 1]
+    assert torch.equal(batch_column, torch.ones_like(batch_column))
+    kl_weight = torch.tensor(0.5)
+    with_column.eval()
+    without_column.eval()
+    with torch.no_grad():
+        torch.manual_seed(3)
+        expected = with_column.training_step(x_aug, kl_weight)
+        torch.manual_seed(3)
+        losses = without_column.training_step(torch.cat([x_aug[:, :N_GENES], x_aug[:, N_GENES + 1:]], dim=1), kl_weight)
+    assert all(torch.equal(losses[key], expected[key]) for key in ('loss', 'reconstruction', 'kl'))
+
+
+def test_one_batch_inverse_dispersion_matches_the_one_hot_matmul():
+    # With one batch, labeled cells take the only column of inverse dispersions and unlabeled cells (an all-zero row)
+    # exp(0) = 1, as the one-hot matmul gives, in fast and exact mode
+    torch.manual_seed(0)
+    batch_one_hot = torch.ones(N_CELLS, 1)
+    batch_one_hot[::3] = 0  # Unlabeled cells
+    for exact in (False, True):
+        model = EtudeSCVI(N_GENES, 1, exact=exact, **ARCH)
+        nb_mu = torch.rand(N_CELLS, N_GENES)
+        theta = model._inverse_dispersion(batch_one_hot, nb_mu)
+        assert torch.equal(theta, torch.exp(batch_one_hot @ model.log_dispersion.T))
+
+
+def test_no_batch_column_needs_one_batch():
+    with pytest.raises(ValueError, match='n_batch=1'):
+        EtudeSCVI(N_GENES, 3, has_batch_column=False, **ARCH)
+
+
 @pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers', CONFIGS)
 def test_latent_representation_is_posterior_mean(n_batch, n_cats_per_cov, n_layers):
     torch.manual_seed(0)

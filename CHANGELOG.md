@@ -22,9 +22,15 @@ All notable changes to PIANO are listed here, newest first, in the style of
   `NotImplementedError`, other values a `ValueError`, and in PIANO mode any value but 'gene-batch' raises a `ValueError`
   when the Composer is created. `EtudeSCVI` takes `dispersion`, and `EtudeSCVI.state_dict_from_scvi` maps a scvi-tools
   VAE of either dispersion. Composers saved by earlier versions load with `dispersion='gene-batch'`.
+- scVI mode without `batch_key` (in the Composer, and without `--batch_key` in the command-line scripts) puts all cells
+  in one batch, as scvi-tools does when `setup_anndata` gets no `batch_key`, also bit-identically in exact scVI mode;
+  nothing is added to the AnnData. It used to raise a `ValueError`. `EtudeSCVI` takes `has_batch_column=False` (with
+  `n_batch=1`) for an augmented matrix without a batch block.
 
 ### Changed
 
+- The command-line scripts stop with a usage error for `--scib_benchmarking` without `--batch_key`, before reading any
+  data (it used to fail after training).
 - `piano.highly_variable_genes`: the first argument is named `adata` (was `adata_list`) and the others are
   keyword-only, as in scanpy. A tuple of AnnDatas is taken as several AnnDatas (was one). Before reading any counts it
   raises a `ValueError` for an `n_top_genes` that is not a positive integer, a missing `layer`, and a `batch_key`
@@ -76,6 +82,12 @@ All notable changes to PIANO are listed here, newest first, in the style of
   path)`). The Composer's parameters after `exact`, from `copy_adata` on, moved position: pass them by keyword.
   Composers saved by piano 0.2 still load.
 - `n_top_genes` from `piano.utils.scvi_mode.SCVI_DEFAULTS`, which no Composer reads any more.
+
+### Fixed
+
+- Compiled GPU training in scVI mode with a `batch_key` of a single category (and the default per-gene-and-batch
+  dispersion) failed with "CUDA error: misaligned address" in torch.compile's max-autotune matmul benchmarking. Outside
+  exact mode, `EtudeSCVI` now takes the only batch's inverse dispersions without a matmul; the values are unchanged.
 
 ## [0.2.3] - 2026-12-05
 

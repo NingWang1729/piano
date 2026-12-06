@@ -12,7 +12,7 @@ import scanpy as sc
 import torch
 from piano import Composer, time_code, read_gene_set_genes, plot_umaps
 from piano.utils.io import read_adata  # Reads .h5ad, .zarr or .loom files by extension
-from piano.utils.composer import MODES, PIANO_DEFAULTS, _check_exact_needs_scvi_mode, _check_scvi_batch_key
+from piano.utils.composer import MODES, PIANO_DEFAULTS, _check_exact_needs_scvi_mode
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
 from piano.utils.scvi_mode import SCVI_DEFAULTS
 
@@ -37,18 +37,26 @@ def optional_bool(value):
 
 def check_mode_arguments(parser, args):
     """
-    Stop with a usage error for arguments the mode cannot take, before any data is read: exact without scVI mode, scVI
-    mode without --batch_key (the Composer's own checks, which it makes only when created, after loading the data and
-    selecting genes), and --plot_counterfactual in scVI mode, which has no counterfactuals yet (it would fail after training).
+    Stop with a usage error for arguments the mode cannot take, before any data is read: exact without scVI mode (the
+    Composer's own check, which it makes only when created, after loading the data and selecting genes), and
+    --plot_counterfactual in scVI mode, which has no counterfactuals yet (it would fail after training).
     """
     try:
         _check_exact_needs_scvi_mode(args.mode, args.exact == 'True')
-        if args.mode == 'scvi':
-            _check_scvi_batch_key(args.batch_key)
     except ValueError as err:
         parser.error(str(err))
     if args.mode == 'scvi' and args.plot_counterfactual:
         parser.error("--plot_counterfactual is not available in scVI mode, which has no counterfactuals yet: leave it out, or use --mode piano")
+
+
+def check_benchmarking_arguments(parser, args):
+    """
+    Stop with a usage error for --scib_benchmarking without --batch_key, before any data is read: benchmarking scores
+    batch correction, so it needs the batches (otherwise it would fail after training).
+    """
+    if args.scib_benchmarking and args.batch_key is None:
+        parser.error("--scib_benchmarking needs --batch_key, the obs column of the batches it scores: pass --batch_key, "
+                     "or leave out --scib_benchmarking")
 
 
 def main(args):
@@ -238,7 +246,7 @@ if __name__ == '__main__':
     parser.add_argument("--outdir", type=str, help="Path to output directory")
     parser.add_argument("--random_seed", type=int, default=0, help="Random seed")
     parser.add_argument("--memory_mode", type=str, default='GPU', help="Memory mode. Default = 'GPU'")
-    parser.add_argument("--mode", type=str.lower, choices=MODES, default='piano', help="Train PIANO's model ('piano') or scVI's ('scvi'), in any case. scVI mode needs --batch_key, the scVI batch, which is then not listed in --categorical_covariate_keys. Settings not given take the mode's defaults. Default = 'piano'")
+    parser.add_argument("--mode", type=str.lower, choices=MODES, default='piano', help="Train PIANO's model ('piano') or scVI's ('scvi'), in any case. In scVI mode --batch_key is the scVI batch, which is then not listed in --categorical_covariate_keys; without it all cells are one batch, as in scvi-tools. Settings not given take the mode's defaults. Default = 'piano'")
     parser.add_argument("--exact", type=str, choices=['True', 'False'], default='False', help="With --mode scvi: train bit-identically to scvi-tools (True/False); slower (uncompiled, FP32). Default = False")
 
     # Model parameters
@@ -273,7 +281,7 @@ if __name__ == '__main__':
     parser.add_argument("--compile_model", type=str, default=None, help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True (False with --exact True)")
 
     # Validation parameters
-    parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking; with --mode scvi also the scVI batch")
+    parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking (which needs it); with --mode scvi also the scVI batch (without it, all cells are one batch)")
     parser.add_argument("--geneset_path", type=str, default=None, help="Path to a gene set (one gene per line, no header) to select genes from instead of the whole transcriptome: the whole set by default, or --n_top_genes HVGs within it")
     parser.add_argument("--umap_labels", nargs='*', type=str, help="Colors for UMAPs")
 
@@ -281,13 +289,14 @@ if __name__ == '__main__':
     parser.add_argument('--plot_unintegrated', action='store_true', help="Plot UMAPs of PCA of unintegrated gene expression")
     parser.add_argument('--plot_counterfactual', action='store_true', help="Plot UMAPs of PCA of counterfactual (batch-corrected) gene expression")
     parser.add_argument('--n_pcs_pca', type=int, default=50, help="Number of PCs to use for PCA")
-    parser.add_argument('--scib_benchmarking', action='store_true', help="Run integration benchmarking")
+    parser.add_argument('--scib_benchmarking', action='store_true', help="Run integration benchmarking (needs --batch_key)")
     parser.add_argument('--celltype', type=str, default='Group', help="Run integration benchmarking on cell type")
 
     # Script parameters
     parser.add_argument('--save_adata', action='store_true', help="Save integrated adata")
     args = parser.parse_args()
     check_mode_arguments(parser, args)
+    check_benchmarking_arguments(parser, args)
 
     if args.rach2:
         args.rach2 = 'Piano Concerto No. 2 in C minor, Op. 18'

@@ -182,14 +182,8 @@ class _ComposerUnpickler(pickle.Unpickler):
 def _check_exact_needs_scvi_mode(mode, exact):
     """Raise for exact=True outside scVI mode (mode in canonical spelling); also used by the command-line scripts."""
     if exact and mode != 'scvi':
-        raise ValueError("exact=True reproduces scvi-tools' training, so it needs mode='scvi' (with batch_key): set "
-                         "mode='scvi', or leave exact=False")
-
-
-def _check_scvi_batch_key(batch_key):
-    """Raise unless scVI mode has its batch column (batch_key); also used by the command-line scripts."""
-    if batch_key is None:
-        raise ValueError("mode='scvi' needs batch_key, the obs column of the batches (e.g. batch_key='batch')")
+        raise ValueError("exact=True reproduces scvi-tools' training, so it needs mode='scvi': set mode='scvi', or "
+                         "leave exact=False")
 
 
 def _join_as_prose_list(names):
@@ -249,6 +243,9 @@ class ModelSpec:
     # scVI mode's inverse dispersion: per gene and batch ('gene-batch') or per gene ('gene'), used only by
     # build_etude_scvi
     dispersion: str
+    # scVI mode: whether the first categorical covariate is the batch (False with batch_key=None: one batch for all
+    # cells), used only by build_etude_scvi
+    has_batch_column: bool
     # Exact scVI mode: build the model as scvi-tools does, used only by build_etude_scvi
     exact: bool
 
@@ -284,15 +281,20 @@ def build_etude(spec):
 
 def build_etude_scvi(spec):
     """
-    EtudeSCVI for the encoded categorical covariates (the batch first, then the others), the continuous covariates
-    (raw values, as scvi-tools), the distribution and the dispersion.
+    EtudeSCVI for the encoded categorical covariates (the batch first, then the others; without a batch column one batch
+    for all cells and the others alone), the continuous covariates (raw values, as scvi-tools), the distribution and the
+    dispersion.
     """
     model_kwargs = spec.model_kwargs
+    if spec.has_batch_column:
+        n_batch, n_cats_per_cov = spec.n_categories[0], spec.n_categories[1:]
+    else:
+        n_batch, n_cats_per_cov = 1, spec.n_categories
     return EtudeSCVI(
-        spec.input_size, spec.n_categories[0], spec.n_categories[1:], n_hidden=model_kwargs['n_hidden'],
+        spec.input_size, n_batch, n_cats_per_cov, n_hidden=model_kwargs['n_hidden'],
         latent_size=model_kwargs['latent_size'], n_layers=model_kwargs['n_layers'], dropout_rate=model_kwargs['dropout_rate'],
         distribution=model_kwargs['distribution'], n_continuous_cov=spec.n_continuous_covariate_dims, exact=spec.exact,
-        dispersion=spec.dispersion,
+        dispersion=spec.dispersion, has_batch_column=spec.has_batch_column,
     )
 
 
@@ -365,7 +367,8 @@ class Composer():
         # users may override. They differ from scvi-tools' in the architecture (4 hidden layers of 512 units instead of
         # 1 x 128), the batch size (512 instead of 128) and the matmul precision (TF32 instead of FP32). Settings without a
         # counterpart in scVI raise at creation unless left at their default. batch_key (scVI mode only) is the batch
-        # column: one-hot in the decoder and, with dispersion='gene-batch', choosing each cell's dispersion;
+        # column: one-hot in the decoder and, with dispersion='gene-batch', choosing each cell's dispersion; None (the
+        # default) puts all cells in one batch, as scvi-tools without a batch_key, and adds no column to obs.
         # categorical_covariate_keys are the other categorical covariates
         mode: Literal['piano', 'scvi'] = 'piano',
         batch_key: str = None,
@@ -692,9 +695,10 @@ class Composer():
         self._holds_own_training_adatas = False
         for index, adata in enumerate(self.adata):
             self._check_adata(adata, index)
-        # In scVI mode the batch comes first among the categorical covariates: first block of the augmented matrix
+        # In scVI mode the batch comes first among the categorical covariates: first block of the augmented matrix.
+        # Without batch_key there is no batch block; the model puts every cell in its one batch
         self.categorical_covariate_keys = params['categorical_covariate_keys'] or []
-        if self.mode == 'scvi':
+        if self.mode == 'scvi' and self.batch_key is not None:
             self.categorical_covariate_keys = [self.batch_key, *self.categorical_covariate_keys]
         self.continuous_covariate_keys = params['continuous_covariate_keys'] or []
         self.sparse_continuous_covariate_keys = params['sparse_continuous_covariate_keys'] or []
@@ -2340,6 +2344,7 @@ class Composer():
             model_kwargs=model_kwargs,
             parameterization=self.parameterization,
             dispersion=self.dispersion,
+            has_batch_column=self.mode == 'scvi' and self.batch_key is not None,  # PIANO mode has no batch block
             exact=self.exact,
         )
 

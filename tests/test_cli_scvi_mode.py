@@ -196,9 +196,12 @@ def test_scvi_mode_selects_the_clis_default_number_of_hvgs(tmp_path):
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 @pytest.mark.parametrize('extra, batch_key, expected_error', [
     (['--exact', 'True'], 'batch', r"needs mode='scvi'"),
-    (['--mode', 'scvi'], None, r"mode='scvi' needs batch_key"),
     (['--mode', 'scvi', '--plot_counterfactual'], 'batch', r'--plot_counterfactual is not available in scVI mode'),
-], ids=['exact_without_scvi_mode', 'scvi_mode_without_batch_key', 'scvi_mode_with_plot_counterfactual'])
+    # Benchmarking scores batch correction, in either mode
+    (['--scib_benchmarking'], None, r'--scib_benchmarking needs --batch_key'),
+    (['--mode', 'scvi', '--scib_benchmarking'], None, r'--scib_benchmarking needs --batch_key'),
+], ids=['exact_without_scvi_mode', 'scvi_mode_with_plot_counterfactual', 'benchmarking_without_batch_key',
+        'scvi_mode_benchmarking_without_batch_key'])
 def test_incompatible_mode_arguments_fail_before_loading(tmp_path, entry_point, extra, batch_key, expected_error):
     missing = str(tmp_path / 'missing.h5ad')
     result = run_cli(entry_point, cli_args(tmp_path, missing, *extra, batch_key=batch_key))
@@ -243,5 +246,23 @@ def test_scvi_mode_end_to_end(tmp_path, entry_point, exact):
     run_dir = tmp_path / 'outdir/piano/piano_v0.0'
     pianist = Composer.load(str(run_dir / 'pianist.pkl'))
     assert (pianist.mode, pianist.exact) == ('scvi', exact == 'True')
+    assert len(pianist.history['train_loss']) == 2
+    assert (run_dir / 'figures/X__Original__PIANO__UMAP__batch.png').exists()
+
+
+@pytest.mark.parametrize('entry_point, exact', [('piano', 'False'), ('run_piano_integration', 'True')],
+                         ids=['piano-scvi_mode', 'run_piano_integration-exact_scvi_mode'])
+def test_scvi_mode_without_batch_key_end_to_end(tmp_path, entry_point, exact):
+    # Without --batch_key all cells are one batch, in scVI and exact scVI mode; genes are selected across all cells
+    compile_args = [] if exact == 'True' else ['--compile_model', 'False']
+    args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scvi', '--exact', exact, '--memory_mode', 'CPU',
+                    '--n_hidden', '16', '--n_layers', '1', '--latent_size', '4', '--batch_size', '64',
+                    '--max_epochs', '2', '--n_top_genes', '20', *compile_args, batch_key=None)
+    result = run_cli(entry_point, args, env=without_rapids_env(tmp_path))
+    assert result.returncode == 0, result.stderr[-3000:]
+    run_dir = tmp_path / 'outdir/piano/piano_v0.0'
+    pianist = Composer.load(str(run_dir / 'pianist.pkl'))
+    assert (pianist.mode, pianist.exact, pianist.batch_key) == ('scvi', exact == 'True', None)
+    assert pianist.model.n_batch == 1 and pianist.input_size == 20
     assert len(pianist.history['train_loss']) == 2
     assert (run_dir / 'figures/X__Original__PIANO__UMAP__batch.png').exists()

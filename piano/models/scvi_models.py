@@ -35,6 +35,9 @@ class EtudeSCVI(nn.Module):
     to the input of every decoder layer, the continuous covariates (raw values, not rescaled) to the latent only, at the
     decoder's input.
 
+    has_batch_column=False (with n_batch=1) is for data without a batch column: PIANO's augmented matrix then has no
+    batch block, and every cell is in the one batch, as in scvi-tools when setup_anndata gets no batch_key.
+
     exact=True computes bit for bit as scvi-tools 1.4.2's VAE (on the same device type, without torch.compile and TF32):
     from the same torch seed it draws the same initial weights and leaves torch's random generator in the same state,
     and from the same weights and random state a training step gives the same losses and gradients. It reproduces
@@ -46,6 +49,8 @@ class EtudeSCVI(nn.Module):
     exact = False
     # Models pickled before dispersion existed had one inverse dispersion per gene and batch
     dispersion = 'gene-batch'
+    # Models pickled before has_batch_column existed read the batch from the augmented matrix
+    has_batch_column = True
 
     # Inverse dispersions this model has, and scvi-tools' others, which it could have later
     DISPERSIONS = ('gene-batch', 'gene')
@@ -78,6 +83,7 @@ class EtudeSCVI(nn.Module):
         n_continuous_cov: int = 0,
         exact: bool = False,
         dispersion: str = 'gene-batch',
+        has_batch_column: bool = True,
     ):
         super().__init__()
 
@@ -91,6 +97,11 @@ class EtudeSCVI(nn.Module):
         # Inverse dispersion per gene and batch, or per gene
         EtudeSCVI._check_dispersion(dispersion)
         self.dispersion = dispersion
+
+        # Without a batch column every cell is in the one batch
+        if not has_batch_column and int(n_batch) != 1:
+            raise ValueError(f'has_batch_column=False puts every cell in one batch: pass n_batch=1, not {n_batch}')
+        self.has_batch_column = bool(has_batch_column)
 
         # Save architecture (Must be Python ints)
         self.input_size = int(input_size)
@@ -111,7 +122,7 @@ class EtudeSCVI(nn.Module):
 
         # First column of the continuous covariates in PIANO's augmented matrix: after the counts and every categorical
         # block (single-category ones included)
-        self.continuous_start = self.input_size + self.n_batch + sum(self.n_cats_per_cov)
+        self.continuous_start = self.input_size + self._n_batch_columns() + sum(self.n_cats_per_cov)
 
         # Training
         self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -172,13 +183,19 @@ class EtudeSCVI(nn.Module):
         for in_size, out_size in layer_sizes:
             nn.Linear(in_size, out_size)
 
+    def _n_batch_columns(self):
+        """Number of columns of the one-hot batch in PIANO's augmented matrix: none without a batch column."""
+        return self.n_batch if self.has_batch_column else 0
+
     def _decoder_covariate_columns(self):
         """
         Indices, in PIANO's augmented matrix [counts | one-hot batch | one-hot of each other categorical covariate], of
-        the decoder covariates: every categorical block except those of a single category. Shape (C,).
+        the decoder covariates: every categorical block except those of a single category (so never the batch without a
+        batch column, whose one batch is a single category). Shape (C,).
         """
         columns, start = [], self.input_size
-        for n_categories in (self.n_batch, *self.n_cats_per_cov):
+        categorical_blocks = (self.n_batch, *self.n_cats_per_cov) if self.has_batch_column else self.n_cats_per_cov
+        for n_categories in categorical_blocks:
             if n_categories > 1:
                 columns.append(torch.arange(start, start + n_categories))
             start += n_categories
@@ -318,6 +335,11 @@ class EtudeSCVI(nn.Module):
         # exact selects the batch's column with F.linear, as scvi-tools: the same values, but its gradient is another matmul
         if self.exact:
             return torch.exp(F.linear(batch_one_hot, self.log_dispersion))  # Shape (N, B) x (G, B)^T -> (N, G)
+        # One batch: a broadcast multiply by the only column gives the same values as the one-hot matmul, unlabeled
+        # cells (all-zero rows) included: 1 * x = x and exp(0 * x) = 1. That matmul has inner dimension 1, which
+        # crashed torch.compile's max-autotune benchmarking of Triton matmul kernels on the GPU
+        if self.n_batch == 1:
+            return torch.exp(batch_one_hot * self.log_dispersion[:, 0])  # Shape (N, 1) * (G,) -> (N, G)
         return torch.exp(batch_one_hot @ self.log_dispersion.T)  # Shape (N, B) @ (B, G)
 
     def _log_likelihood(self, x, mu, theta, x_decoded):
@@ -383,9 +405,13 @@ class EtudeSCVI(nn.Module):
         """
         Counts (N, G), one-hot batch (N, B), decoder covariates (N, C) and continuous covariates (N, K) from PIANO's
         augmented matrix [counts | one-hot batch | one-hot of each other categorical covariate | continuous covariates].
+        Without a batch column the one-hot batch is all ones (N, 1): every cell is in the one batch.
         """
         x = x_aug[:, :self.input_size]
-        batch_one_hot = x_aug[:, self.input_size:self.input_size + self.n_batch]
+        if self.has_batch_column:
+            batch_one_hot = x_aug[:, self.input_size:self.input_size + self.n_batch]
+        else:
+            batch_one_hot = x_aug.new_ones(x_aug.shape[0], 1)  # Shape (N, 1)
         covariates = x_aug[:, self.decoder_covariate_columns]
         continuous_covariates = x_aug[:, self.continuous_start:self.continuous_start + self.n_continuous_cov]
         return x, batch_one_hot, covariates, continuous_covariates
