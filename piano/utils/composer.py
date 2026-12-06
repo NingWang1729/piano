@@ -2310,16 +2310,17 @@ class Composer():
         """
         Build the model and put it on the Composer's device (self.device), so inference works before training too.
         Keyword arguments override the Composer's own model kwargs (self.model_kwargs), so prepare_model() with no
-        arguments builds the model the Composer was configured with.
+        arguments builds the model the Composer was configured with. The model's sizes come from initialize_features
+        (called here if needed); the training data need not be prepared (train() prepares them if needed).
 
         With a random_seed, the initial weights come from torch's CPU generator seeded with random_seed in a forked RNG,
         so they do not depend on earlier random draws and the caller's torch RNG state is left unchanged. With
         random_seed=None, the model is built from the caller's torch RNG. In exact scVI mode, the generator's state after
         building the model is kept: training goes on from it, as scvi-tools' training goes on from its seeded generator.
         """
-        if not self.prepared_data:
-            print("Warning: Data not prepared. Calling self.prepare_data()")
-            self.prepare_data()
+        if not self.initialized_features:
+            print("Warning: Features not initialized. Calling self.initialize_features()")
+            self.initialize_features()
 
         # Start from the Composer's model kwargs, updated by the keyword arguments
         model_kwargs = {**self.model_kwargs, **model_kwargs}
@@ -2386,6 +2387,18 @@ class Composer():
         """
         with self._matmul_precision_scope():
             return self._get_training_plan().train(self, early_stopping_metric)
+
+    def _prepare_for_training(self):
+        """
+        Call prepare_data() if the data are not prepared yet (prepare_model() does not), then prepare_model() if the model
+        is not built yet, in the order of run_pipeline.
+        """
+        if not self.prepared_data:
+            print("Warning: Data not prepared. Calling self.prepare_data()")
+            self.prepare_data()
+        if not self.prepared_model:
+            print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
+            self.prepare_model(**self.model_kwargs)
 
     def _initialize_training(self):
         """PIANO mode's training loader and optimizer; return the optimizer and the batches and cells per epoch (PianoTrainingPlan._initialize_training)."""

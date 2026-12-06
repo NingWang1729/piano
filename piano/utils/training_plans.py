@@ -199,11 +199,11 @@ class PianoTrainingPlan:
     def _initialize_training(composer):
         """
         Build the training loader and the optimizer (AdamW) and save the initial weights if asked; return the optimizer
-        and the batches and cells per epoch (Composer._initialize_training).
+        and the batches and cells per epoch (Composer._initialize_training). Prepares the data and the model first if
+        needed.
         """
-        if not composer.prepared_model:
-            print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
-            composer.prepare_model(**composer.model_kwargs)
+        # Here, not in train: tests call composer._initialize_training() directly
+        composer._prepare_for_training()
 
         nvtx.range_push("Initialize training")
 
@@ -330,9 +330,8 @@ class ScviTrainingPlan:
                 "early_stopping_metric cannot be chosen in scVI mode, whose early stopping monitors the validation ELBO, "
                 "as scVI's: leave it at its default"
             )
-        if not composer.prepared_model:
-            print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
-            composer.prepare_model(**composer.model_kwargs)
+        # Before _exact_random_state below, which starts from the random state of building the model
+        composer._prepare_for_training()
         # Through the Composer instance, which callers may patch (see the module docstring)
         if composer.exact:
             with ScviTrainingPlan._exact_random_state(composer), composer._scvi_tools_backend_settings():

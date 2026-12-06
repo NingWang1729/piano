@@ -33,6 +33,10 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ### Changed
 
+- `Composer.prepare_model()` no longer prepares the training data (it called `prepare_data()`): it builds the model
+  from the sizes `initialize_features()` found, calling that if needed, so `get_latent_representation()` works without
+  building a training dataset. `train()` prepares the data if needed, as before, with the same results.
+
 - The default network is 3 hidden layers of 256 units with 32 latent dimensions in both modes, also in exact scVI mode,
   the command-line scripts and `Etude`/`EtudeMuTheta` (was 4 x 512, with 32 latent dimensions in PIANO mode and 10 in
   scVI mode). Pass `n_layers=4, n_hidden=512` (and `latent_size=10` in scVI mode) for the old network; it is
