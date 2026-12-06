@@ -445,7 +445,7 @@ class Composer():
         # Save the weights after exactly these numbers of trained epochs (integers from 1 to max_epochs, each once) to
         # checkpoints/model_epochs=<N>.pt, and the best epoch's to model_best.pt (PIANO mode: by the early stopping metric, as
         # the final model; scVI mode: the lowest validation ELBO, scored every epoch). Whether or not it is set, the last
-        # trained epoch's weights are saved to model_last.pt. These hold weights only (see load_model)
+        # trained epoch's weights are saved to model_last.pt (with an outdir). These hold weights only (see load_model)
         checkpoint_epochs: list[int] | None = None,
         ## Precision
         # Float32 matmul precision of train, get_latent_representation and get_counterfactual (any case): 'high' (TF32 on
@@ -459,7 +459,10 @@ class Composer():
 
         # Output
         run_name: str = 'piano_integration',
-        outdir: str = './results/',
+        # Training writes its weights and var_names.csv to outdir/checkpoints. None writes no files at all: the trained
+        # weights and var_names stay in the Composer only (save them with Composer.save), and the options that save
+        # checkpoints (save_initial_weights, checkpoint_every_n_epochs, checkpoint_epochs) raise a ValueError
+        outdir: str | None = './results/',
 
         # Removed in piano 0.3.0 (REMOVED_GENE_ARGUMENTS): passing any of them, even None, raises a ValueError saying how
         # to select genes before creating the Composer. Keyword-only, after every other parameter
@@ -1405,7 +1408,26 @@ class Composer():
 
     def _init_output_config(self, params):
         self.run_name = params['run_name']
+        self._check_checkpoint_options_have_outdir(
+            params['outdir'], params['save_initial_weights'], params['checkpoint_every_n_epochs'], params['checkpoint_epochs'])
         self.outdir = params['outdir']
+
+    @staticmethod
+    def _check_checkpoint_options_have_outdir(outdir, save_initial_weights, checkpoint_every_n_epochs, checkpoint_epochs):
+        """Raise if an option that saves checkpoint files is on while outdir=None, which writes no files."""
+        if outdir is not None:
+            return
+        # Each option: whether it is on, and the setting that turns it off
+        options = {
+            'save_initial_weights': (bool(save_initial_weights), 'save_initial_weights=False'),
+            'checkpoint_every_n_epochs': (checkpoint_every_n_epochs is not None, 'checkpoint_every_n_epochs=None'),
+            'checkpoint_epochs': (checkpoint_epochs is not None, 'checkpoint_epochs=None'),
+        }
+        for option, (is_on, off_setting) in options.items():
+            if is_on:
+                raise ValueError(
+                    f"{option} saves weights to files, but outdir=None writes none: give an outdir, or set {off_setting}"
+                )
 
     def _init_random_seed(self, params):
         # Stored before set_determinism runs, which reads self.random_seed when given None: random_seed=None then means
@@ -1525,10 +1547,10 @@ class Composer():
             Loaded weights count as trained, so get_latent_representation and get_counterfactual do not warn about
             random weights. A checkpoint holds only the weights, so this also applies to model_epoch=-1.pt, the initial
             random weights saved with save_initial_weights or checkpoint_every_n_epochs.
-            Training saves model_last.pt (the last epoch's weights) always, and model_epochs=<N>.pt and model_best.pt with
-            checkpoint_epochs. Calling train() after loading one trains on from its weights, but as a fine-tune: the
-            optimizer state, the epoch count of the KL annealing schedule and the random state are not saved, so the
-            warm-up and the optimizer start again.
+            Training with an outdir saves model_last.pt (the last epoch's weights) always, and model_epochs=<N>.pt and
+            model_best.pt with checkpoint_epochs. Calling train() after loading one trains on from its weights, but as a
+            fine-tune: the optimizer state, the epoch count of the KL annealing schedule and the random state are not
+            saved, so the warm-up and the optimizer start again.
         """
         # stacklevel=3 points the warning at the user's load_model(...): user -> load_model -> helper
         requested_device = device
@@ -2370,9 +2392,16 @@ class Composer():
         return PianoTrainingPlan._initialize_training(self)
 
     def _make_checkpoint_dir(self):
-        """Create the checkpoint folder, outdir/checkpoints."""
+        """Create the checkpoint folder, outdir/checkpoints; with outdir=None, none (checkpoint_path stays None)."""
+        if not self._has_outdir():
+            self.checkpoint_path = None
+            return
         self.checkpoint_path = f'{self.outdir}/checkpoints'
         os.makedirs(f'{self.checkpoint_path}', exist_ok=True)
+
+    def _has_outdir(self):
+        """Return True if the Composer has an outdir for training's files (outdir/checkpoints); outdir=None writes none."""
+        return self.outdir is not None
 
     def _save_initial_weights(self):
         """Save the weights before training (model_epoch=-1.pt) if save_initial_weights or epoch checkpoints are on."""
@@ -2541,7 +2570,10 @@ class Composer():
         """
         Save the weights of the last epoch trained (after early stopping too) to model_last.pt, whatever the options: in
         PIANO mode the final model is the best epoch, which can be an earlier one. Weights only, as load_model reads them.
+        Nothing with outdir=None.
         """
+        if not self._has_outdir():
+            return
         torch.save(self.model.state_dict(), f'{self.checkpoint_path}/model_last.pt')
         # Counted in epochs trained (1-based), as model_epochs=<N>.pt and best_epoch are
         print(f'Model of the last epoch, after {epoch_idx + 1} epochs, saved to {self.checkpoint_path}/model_last.pt', flush=True)
@@ -2616,19 +2648,25 @@ class Composer():
                 "Check that counts and covariates are finite, or lower lr if training diverged"
             )
         nvtx.range_push("Save model and var_names")
+        # With outdir=None the weights and var_names stay in the Composer only
+        if self._has_outdir():
+            self._save_trained_model_files(best_model_weights, best_epoch)
+
+        # Use the best weights from here on too, so results in this session match the saved checkpoint (with an outdir)
+        self.model.load_state_dict(best_model_weights)
+        self.trained_model = True
+        nvtx.range_pop()  # "Save model and var_names"
+
+    def _save_trained_model_files(self, best_model_weights, best_epoch):
+        """Write var_names.csv and the final model's weights (model_checkpoint.pt) to the checkpoint folder."""
         self.var_names.to_series().to_csv(
-            f'{self.checkpoint_path}/var_names.csv', 
+            f'{self.checkpoint_path}/var_names.csv',
             index=False,
             header=False,
         )
         torch.save(best_model_weights, f'{self.checkpoint_path}/model_checkpoint.pt')
         if best_epoch is not None:
             print(f'Best model at epoch {best_epoch} saved to {self.checkpoint_path}/model_checkpoint.pt', flush=True)
-
-        # Use the saved best weights from here on too, so results in this session match a model reloaded from the checkpoint
-        self.model.load_state_dict(best_model_weights)
-        self.trained_model = True
-        nvtx.range_pop()  # "Save model and var_names"
 
     # ======================
     # Internal utilities

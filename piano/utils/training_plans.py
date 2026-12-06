@@ -392,7 +392,8 @@ class ScviTrainingPlan:
         # Composer._train_scvi -> ScviTrainingPlan._train_epochs -> helper
         composer._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1, stacklevel=6)
         composer._save_trained_model(copy.deepcopy(composer.model.state_dict()))
-        print(f'Model of the last epoch ({epoch_idx}) saved to {composer.checkpoint_path}/model_checkpoint.pt', flush=True)
+        if composer._has_outdir():  # With outdir=None nothing was saved
+            print(f'Model of the last epoch ({epoch_idx}) saved to {composer.checkpoint_path}/model_checkpoint.pt', flush=True)
         composer._save_best_model(best_model_weights)
         nvtx.range_pop()  # "Train model (scVI mode)"
 

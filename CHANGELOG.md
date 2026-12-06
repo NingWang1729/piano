@@ -26,6 +26,10 @@ All notable changes to PIANO are listed here, newest first, in the style of
   in one batch, as scvi-tools does when `setup_anndata` gets no `batch_key`, also bit-identically in exact scVI mode;
   nothing is added to the AnnData. It used to raise a `ValueError`. `EtudeSCVI` takes `has_batch_column=False` (with
   `n_batch=1`) for an augmented matrix without a batch block.
+- `Composer(outdir=None)` writes no files at all: no checkpoint folder, `model_last.pt`, `model_checkpoint.pt` or
+  `var_names.csv`; the trained weights and `var_names` stay in the Composer. `save_initial_weights`,
+  `checkpoint_every_n_epochs` and `checkpoint_epochs` raise a `ValueError` with `outdir=None` when the Composer is
+  created. Before, `outdir=None` wrote the files to a folder named `None`.
 
 ### Changed
 
