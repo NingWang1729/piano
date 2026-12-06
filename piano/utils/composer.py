@@ -202,6 +202,26 @@ class _RemovedArgument:
 _REMOVED = _RemovedArgument()
 
 
+class _NotGiven:
+    """Type of _NOT_GIVEN, configure_training's default, so a setting passed (even None) differs from one left out."""
+
+    def __repr__(self):
+        return '<not given>'
+
+
+_NOT_GIVEN = _NotGiven()
+
+# The training settings configure_training sets, each a Composer attribute of the same name
+CONFIGURABLE_TRAINING_SETTINGS = (
+    'max_epochs', 'batch_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight', 'n_annealing_epochs',
+    'early_stopping', 'patience', 'min_delta', 'memory_mode', 'device', 'outdir', 'checkpoint_epochs',
+)
+# Those for which None is a value: outdir=None writes no files, checkpoint_epochs=None saves no epoch checkpoints
+NONE_ACCEPTING_TRAINING_SETTINGS = ('outdir', 'checkpoint_epochs')
+# Those checked against the training AnnDatas: the batches and validation cells of an epoch, and the AnnDatas' memory mode
+DATA_CHECKED_TRAINING_SETTINGS = ('batch_size', 'early_stopping', 'checkpoint_epochs', 'memory_mode')
+
+
 def _check_no_removed_gene_arguments(arguments):
     """
     Raise one ValueError naming every removed gene argument passed (any value but _REMOVED, even None), with the steps
@@ -322,6 +342,7 @@ NEW_ATTRIBUTE_DEFAULTS = {
     'layer': None,  # Counts from X
     '_holds_own_training_adatas': False,  # Pickled Composers hold no training AnnDatas
     'dispersion': 'gene-batch',  # scVI mode's only inverse dispersion before the setting existed
+    'checkpoint_epochs': None,  # No epoch checkpoints: Composers pickled by piano 0.2.0 predate the setting
 }
 
 
@@ -1275,7 +1296,7 @@ class Composer():
         self.weight_decay = params['weight_decay']
         self.shuffle = params['shuffle']
         self.drop_last = params['drop_last']
-        self._check_epoch_has_batches()
+        self._check_epoch_has_batches(self.batch_size)
         self.num_workers = params['num_workers']
         self._check_num_workers(self.num_workers, self.memory_mode)
 
@@ -1293,7 +1314,9 @@ class Composer():
         # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
         # epoch]} (Python floats holding float32 values); the validation metrics only when the validation set was scored
         self.history = None
-        self._get_training_plan().check_validation_cells(self)  # Needs early_stopping and checkpoint_epochs, which score them
+        # Needs early_stopping and checkpoint_epochs, which score them
+        self._get_training_plan().check_validation_cells(
+            sum(adata.n_obs for adata in self.adata), self.batch_size, self.drop_last, self.early_stopping, self.checkpoint_epochs)
 
         # Precision
         self.matmul_precision = self._canonicalize_matmul_precision(params['matmul_precision'])
@@ -1301,24 +1324,25 @@ class Composer():
         # Logging
         self.LOSS_KEYS = ('total', 'elbo', 'nll', 'kld', 'adv', 'ref')
 
-    def _check_epoch_has_batches(self):
+    def _check_epoch_has_batches(self, batch_size):
         """
-        Raise an error if a training epoch would have no batches, e.g. fewer cells than batch_size with drop_last=True.
+        Raise an error if a training epoch would have no batches of batch_size cells, e.g. fewer cells than batch_size
+        with drop_last=True.
 
         Training would otherwise fail with a ZeroDivisionError in the annealing schedule, or train nothing. The count
         needs only obs, so it is checked here with the training sampler's own counting, before data preparation.
         """
         # The cells an epoch draws from: in scVI mode only the training cells of scVI's split
-        n_cells = self._get_training_plan().count_training_cells(sum(adata.n_obs for adata in self.adata), self.batch_size, self.drop_last)
+        n_cells = self._get_training_plan().count_training_cells(sum(adata.n_obs for adata in self.adata), batch_size, self.drop_last)
         class_sizes = None
         if self.samples_per_class is not None:
             # Classes are matched by name across the training AnnDatas, as in the concatenated training dataset
             labels = np.concatenate([adata.obs[self.stratify_column].to_numpy() for adata in self.adata])
             class_sizes = np.unique(labels, return_counts=True)[1]
         n_cells_per_epoch = count_cells_per_epoch(n_cells, class_sizes, self.samples_per_class)
-        if count_batches(n_cells_per_epoch, self.batch_size, self.drop_last) == 0:
+        if count_batches(n_cells_per_epoch, batch_size, self.drop_last) == 0:
             raise ValueError(
-                f"Training would have no batches: an epoch draws {n_cells_per_epoch} cells, fewer than batch_size={self.batch_size} "
+                f"Training would have no batches: an epoch draws {n_cells_per_epoch} cells, fewer than batch_size={batch_size} "
                 f"with drop_last={self.drop_last}: lower batch_size or set drop_last=False (or raise samples_per_class with stratified sampling)"
             )
 
@@ -2372,6 +2396,155 @@ class Composer():
             exact=self.exact,
         )
 
+    def configure_training(
+        self, *, max_epochs=_NOT_GIVEN, batch_size=_NOT_GIVEN, lr=_NOT_GIVEN, weight_decay=_NOT_GIVEN,
+        min_kld_weight=_NOT_GIVEN, max_kld_weight=_NOT_GIVEN, n_annealing_epochs=_NOT_GIVEN, early_stopping=_NOT_GIVEN,
+        patience=_NOT_GIVEN, min_delta=_NOT_GIVEN, memory_mode=_NOT_GIVEN, device=_NOT_GIVEN, outdir=_NOT_GIVEN,
+        checkpoint_epochs=_NOT_GIVEN,
+    ):
+        """
+        Change training settings after the Composer was created. Each has the meaning of the Composer argument of the
+        same name; device is the device to train on, as Composer.load takes it.
+
+        - Only the settings given change: one left out keeps its current value. None is a value only for outdir (no
+          files) and checkpoint_epochs (no epoch checkpoints); for the others it raises a ValueError. No setting returns
+          to its default, and scVI mode's number of epochs is not recomputed for the training cells.
+        - Each setting is checked as at creation, with the creation error messages, together with the current values of
+          the others: e.g. checkpoint_epochs against max_epochs and outdir, batch_size against the number of cells and
+          drop_last, scVI mode's validation cells for early_stopping and checkpoint_epochs, memory_mode against the
+          training AnnDatas, layer, num_workers and sparse continuous covariates. batch_size, early_stopping,
+          checkpoint_epochs and memory_mode are checked against the training AnnDatas, so on a Composer without them
+          (loaded by Composer.load, or a copy) they raise a ValueError.
+        - Everything is checked before anything changes, so a call that raises leaves the Composer as it was.
+        - memory_mode is taken in any case and, without a CUDA GPU, a GPU memory mode falls back to the CPU one with a
+          warning, as at creation. It cannot change after prepare_data() (which built the training data in the old memory
+          mode), nor to or from 'backed' after initialize_features() (which kept other AnnDatas for backed mode).
+        - device: a CUDA device without a GPU falls back to the CPU, with a warning, as in Composer.load; a CUDA index
+          this machine does not have raises a ValueError. A built model moves to the new device, also after
+          prepare_data() (a GPU memory mode keeps its data on the GPU and moves each batch to the device). With
+          compile_model, a move to the CPU needs a C++ compiler, as at creation.
+        - Nothing is reseeded and no random state changes: exact scVI mode still trains from the random state of
+          prepare_model(). The Composer's record of its creation arguments keeps the values given at creation.
+        """
+        # The settings given, by name: locals() holds only the arguments here
+        given = {name: value for name, value in locals().items() if name != 'self' and value is not _NOT_GIVEN}
+        self._check_training_settings_have_values(given)
+        self._check_has_training_adatas_for(given)
+        # stacklevel=3 points a fallback warning at the user's configure_training(...): user -> configure_training -> helper
+        if 'memory_mode' in given:
+            given['memory_mode'] = self._get_usable_memory_mode(self._canonical_memory_mode(given['memory_mode']), stacklevel=3)
+        if 'device' in given:
+            given['device'] = self._get_usable_device(given['device'], stacklevel=3)
+        # The merged settings: the current values, updated by those given
+        settings = {**{name: getattr(self, name) for name in CONFIGURABLE_TRAINING_SETTINGS}, **given}
+
+        # Check everything on the merged settings before anything changes; checkpoint_epochs comes back as a list of ints
+        self._check_training_settings_order(settings)
+        settings['checkpoint_epochs'] = self._check_checkpoint_epochs(settings['checkpoint_epochs'], settings['max_epochs'])
+        self._check_training_settings(settings)
+        if self.adata is not None:
+            self._check_training_settings_against_data(settings)
+
+        self._apply_training_settings(settings)
+
+    @staticmethod
+    def _check_training_settings_have_values(given):
+        """Raise if a setting given to configure_training is None but needs a value (all but outdir and checkpoint_epochs)."""
+        for name, value in given.items():
+            if value is None and name not in NONE_ACCEPTING_TRAINING_SETTINGS:
+                raise ValueError(
+                    f"{name}=None is not a value: configure_training changes only the settings given, so leave {name} out "
+                    "to keep its current value, or give a value"
+                )
+
+    def _check_has_training_adatas_for(self, given):
+        """Raise if settings given to configure_training are checked against the training AnnDatas, which this Composer lacks."""
+        data_checked = [name for name in DATA_CHECKED_TRAINING_SETTINGS if name in given]
+        if self.adata is None and data_checked:
+            raise ValueError(
+                f"This Composer holds no training AnnData (Composer.save/load and copies of a Composer do not keep it), "
+                f"against which configure_training checks {_join_as_prose_list(data_checked)}: set them on a Composer "
+                "created with the training AnnDatas"
+            )
+
+    def _check_training_settings_order(self, settings):
+        """
+        Raise if the merged settings change the memory mode after a pipeline step that fixed it: the training dataset
+        (prepare_data) is built in one memory mode, and initialize_features keeps other AnnDatas for backed mode than for
+        the in-memory ones. The device may change at any time: training moves each batch to the device.
+        """
+        new_memory_mode = settings['memory_mode']
+        if new_memory_mode != self.memory_mode and self._has_training_dataset():
+            raise ValueError(
+                f"memory_mode cannot change after prepare_data(), which built the training data in "
+                f"memory_mode='{self.memory_mode}': call configure_training(memory_mode=...) before prepare_data() and "
+                "train()"
+            )
+        if new_memory_mode != self.memory_mode and 'backed' in (new_memory_mode, self.memory_mode) and self.initialized_features:
+            raise ValueError(
+                f"memory_mode cannot change to or from 'backed' after initialize_features(), which kept the AnnDatas for "
+                f"memory_mode='{self.memory_mode}': call configure_training(memory_mode=...) before initialize_features()"
+            )
+
+    def _check_training_settings(self, settings):
+        """
+        Run the creation checks that read the merged settings of configure_training but not the training AnnDatas.
+        scVI mode's fixed settings (SCVI_MODE_FIXED_SETTINGS) and exact scVI mode's settings are none of them, so their
+        checks are not run again.
+        """
+        self._check_max_epochs(settings['max_epochs'])
+        self._check_n_annealing_epochs(settings['n_annealing_epochs'])
+        self._check_cuda_device_exists(settings['device'])
+        self._check_checkpoint_options_have_outdir(
+            settings['outdir'], self.save_initial_weights, self.checkpoint_every_n_epochs, settings['checkpoint_epochs'])
+        self._check_layer_memory_mode(settings['memory_mode'])
+        self._check_sparse_continuous_covariate_keys(settings['memory_mode'])
+        self._check_num_workers(self.num_workers, settings['memory_mode'])
+        # As at creation without a GPU: compiling the training step on the CPU needs a C++ compiler
+        if self.compile_model and torch.device(settings['device']).type == 'cpu' and torch.device(self.device).type != 'cpu':
+            self._check_cpp_compiler()
+
+    def _check_training_settings_against_data(self, settings):
+        """Run the creation checks that read the merged settings of configure_training and the training AnnDatas."""
+        self._check_epoch_has_batches(settings['batch_size'])
+        self._get_training_plan().check_validation_cells(
+            sum(adata.n_obs for adata in self.adata), settings['batch_size'], self.drop_last, settings['early_stopping'],
+            settings['checkpoint_epochs'],
+        )
+        for index, adata in enumerate(self.adata):
+            self._check_adata_memory_mode(adata, index, settings['memory_mode'])
+
+    def _apply_training_settings(self, settings):
+        """Set the checked settings of configure_training, moving a built model to a new device."""
+        changes_memory_mode = settings['memory_mode'] != self.memory_mode
+        # The model first, so a move that fails sets no setting
+        if self._is_other_device(settings['device']) and self.model is not None:
+            self._move_model_to_device(settings['device'])
+        for name, value in settings.items():
+            setattr(self, name, value)
+        # The dataset builder follows the memory mode, as after Composer.load (every dataset build sets it anyway)
+        if changes_memory_mode:
+            self._set_adataset_builder()
+
+    @staticmethod
+    def _check_cuda_device_exists(device):
+        """Raise if device is a CUDA device with an index this machine does not have (e.g. 'cuda:7' with one GPU)."""
+        device = torch.device(device)
+        n_gpus = torch.cuda.device_count()
+        if device.type == 'cuda' and device.index is not None and device.index >= n_gpus:
+            raise ValueError(
+                f"device='{device}' does not exist: this machine has {n_gpus} CUDA GPU(s), cuda:0 to cuda:{n_gpus - 1}: "
+                "pass one of them, or device='cuda' for the current one"
+            )
+
+    def _has_training_dataset(self):
+        """Return True if prepare_data built the training dataset (a loaded or copied Composer has none)."""
+        return self.train_adataset is not None
+
+    def _is_other_device(self, device):
+        """Return True if device is another device than the Composer's ('cuda' and the current 'cuda:<index>' are the same)."""
+        return self._canonicalize_device(device) != self._canonicalize_device(self.device)
+
     def deepcopy_model(self):
         assert self.prepared_model
 
@@ -2594,7 +2767,7 @@ class Composer():
     def _warn_unsaved_checkpoint_epochs(self, n_epochs_trained, stacklevel):
         """
         Warn about the checkpoint_epochs that training did not reach, so had no weights to save: training stopped early,
-        or max_epochs was lowered after the Composer checked the values.
+        or max_epochs was lowered by setting the attribute directly (configure_training refuses that).
         """
         if self.checkpoint_epochs is None:
             return

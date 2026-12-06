@@ -30,6 +30,14 @@ All notable changes to PIANO are listed here, newest first, in the style of
   `var_names.csv`; the trained weights and `var_names` stay in the Composer. `save_initial_weights`,
   `checkpoint_every_n_epochs` and `checkpoint_epochs` raise a `ValueError` with `outdir=None` when the Composer is
   created. Before, `outdir=None` wrote the files to a folder named `None`.
+- `Composer.configure_training(...)` changes training settings after creation: `max_epochs`, `batch_size`, `lr`,
+  `weight_decay`, `min_kld_weight`, `max_kld_weight`, `n_annealing_epochs`, `early_stopping`, `patience`, `min_delta`,
+  `memory_mode`, `device`, `outdir` and `checkpoint_epochs` (keyword-only). Settings left out keep their values; None
+  raises except for `outdir` and `checkpoint_epochs`. Every creation check runs again on the merged settings, with the
+  creation messages, and a call that raises changes nothing. `memory_mode` cannot change after `prepare_data()` (nor to
+  or from 'backed' after `initialize_features()`); a new `device` moves a built model, a CUDA index the machine lacks
+  raises a `ValueError`, and with `compile_model` a move to the CPU runs the creation check for a C++ compiler. No random
+  state changes.
 
 ### Changed
 
