@@ -29,6 +29,11 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ### Changed
 
+- The default network is 3 hidden layers of 256 units with 32 latent dimensions in both modes, also in exact scVI mode,
+  the command-line scripts and `Etude`/`EtudeMuTheta` (was 4 x 512, with 32 latent dimensions in PIANO mode and 10 in
+  scVI mode). Pass `n_layers=4, n_hidden=512` (and `latent_size=10` in scVI mode) for the old network; it is
+  recommended for larger datasets such as whole-brain integrations. Composers saved by earlier versions keep their
+  network. `EtudeSCVI` keeps scvi-tools' defaults (1 x 128, 10 latent dimensions); the Composer always passes its own.
 - The command-line scripts stop with a usage error for `--scib_benchmarking` without `--batch_key`, before reading any
   data (it used to fail after training).
 - `piano.highly_variable_genes`: the first argument is named `adata` (was `adata_list`) and the others are

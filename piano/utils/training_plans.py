@@ -50,8 +50,9 @@ from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAU
 
 # Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
 PIANO_DEFAULTS = {
-    'n_hidden': 512,
-    'n_layers': 4,
+    # 3 hidden layers of 256 units; for larger datasets such as whole-brain integrations, 4 x 512 is recommended
+    'n_hidden': 256,
+    'n_layers': 3,
     'latent_size': 32,
     'adversarial': True,
     'max_epochs': 50,
