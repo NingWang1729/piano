@@ -178,6 +178,14 @@ def test_batch_key_in_piano_mode_warns(tmp_path):
                  outdir=str(tmp_path))
 
 
+def test_batch_key_in_piano_mode_warning_points_at_the_composer_call(tmp_path):
+    # Coverage: the warning names the user's Composer(...) line (here, in this file)
+    with pytest.warns(UserWarning, match='batch_key has no effect') as record:
+        Composer(make_adata(), batch_key='batch', categorical_covariate_keys=['batch'], memory_mode='CPU', batch_size=64,
+                 outdir=str(tmp_path))
+    assert [warning.filename for warning in record if 'batch_key has no effect' in str(warning.message)] == [__file__]
+
+
 def test_counterfactuals_not_available_in_scvi_mode(tmp_path):
     pianist = make_composer(tmp_path)
     pianist.run_pipeline()
