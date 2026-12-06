@@ -16,6 +16,12 @@ All notable changes to PIANO are listed here, newest first, in the style of
   raises a `ValueError` when the Composer is created (a missing query layer, when the query is passed). Backed mode
   reads counts from X on disk, so it raises a `ValueError` with a layer. Composers saved by earlier versions load with
   `layer=None`.
+- `Composer(dispersion=...)` in scVI mode: 'gene-batch' (the default, as before) keeps one inverse dispersion per gene
+  and batch; 'gene' keeps one per gene shared by all batches, scvi-tools' SCVI default, also bit-identically to
+  scvi-tools in exact scVI mode. Any case is accepted; scvi-tools' 'gene-label' and 'gene-cell' raise
+  `NotImplementedError`, other values a `ValueError`, and in PIANO mode any value but 'gene-batch' raises a `ValueError`
+  when the Composer is created. `EtudeSCVI` takes `dispersion`, and `EtudeSCVI.state_dict_from_scvi` maps a scvi-tools
+  VAE of either dispersion. Composers saved by earlier versions load with `dispersion='gene-batch'`.
 
 ### Changed
 

@@ -87,7 +87,8 @@ def make_adata(n_cells=N_CELLS, seed=0):
     return adata
 
 
-def train_scvi_tools(adata, distribution, covariates, max_epochs, early_stopping, accelerator, **early_stopping_kwargs):
+def train_scvi_tools(adata, distribution, covariates, max_epochs, early_stopping, accelerator, dispersion='gene-batch',
+                     **early_stopping_kwargs):
     """scvi-tools' SCVI seeded with SEED and trained with SETTINGS (scvi-tools is only the reference here)."""
     scvi = pytest.importorskip('scvi')
     scvi.settings.seed = SEED
@@ -95,7 +96,7 @@ def train_scvi_tools(adata, distribution, covariates, max_epochs, early_stopping
     scvi.model.SCVI.setup_anndata(adata, batch_key='batch', **COVARIATES[covariates])
     model = scvi.model.SCVI(
         adata, n_hidden=SETTINGS['n_hidden'], n_latent=SETTINGS['latent_size'], n_layers=SETTINGS['n_layers'],
-        dropout_rate=SETTINGS['dropout_rate'], dispersion='gene-batch', gene_likelihood=distribution,
+        dropout_rate=SETTINGS['dropout_rate'], dispersion=dispersion, gene_likelihood=distribution,
     )
     model.train(
         max_epochs=max_epochs, batch_size=SETTINGS['batch_size'], accelerator=accelerator, devices=1,
@@ -118,7 +119,8 @@ def train_exact(adata, tmp_path, distribution, covariates, max_epochs, early_sto
 def assert_same_as_scvi_tools(pianist, reference):
     """Trained weights, every per-epoch metric and the latent bit-identical to scvi-tools'."""
     # Weights after training, in EtudeSCVI's names
-    expected = EtudeSCVI.state_dict_from_scvi(reference.module.state_dict(), pianist.model.distribution)
+    expected = EtudeSCVI.state_dict_from_scvi(reference.module.state_dict(), pianist.model.distribution,
+                                              pianist.model.dispersion)
     state = {k: v.cpu() for k, v in pianist.model.state_dict().items()}
     assert state.keys() == expected.keys()
     different = [k for k in state if not torch.equal(state[k], expected[k].cpu())]
@@ -134,19 +136,20 @@ def assert_same_as_scvi_tools(pianist, reference):
 
 
 def assert_trains_as_scvi_tools(tmp_path, monkeypatch, distribution='nb', covariates='batch', max_epochs=3,
-                                early_stopping=False, memory_mode='CPU', adata=None, **early_stopping_kwargs):
+                                early_stopping=False, memory_mode='CPU', adata=None, dispersion='gene-batch',
+                                **early_stopping_kwargs):
     # scvi-tools may write logs to the working directory, so it runs in tmp_path; it trains first, and PIANO reseeds
     monkeypatch.chdir(tmp_path)
     adata = make_adata() if adata is None else adata
     # PIANO trains on the GPU whenever there is one, whatever the memory mode (which only says where the data live)
     accelerator = 'gpu' if torch.cuda.is_available() else 'cpu'
-    reference = train_scvi_tools(adata, distribution, covariates, max_epochs, early_stopping, accelerator,
+    reference = train_scvi_tools(adata, distribution, covariates, max_epochs, early_stopping, accelerator, dispersion,
                                  **{f'early_stopping_{k}': v for k, v in early_stopping_kwargs.items()})
     if memory_mode == 'backed':
         adata.write_h5ad(tmp_path / 'counts.h5ad')
         adata = ad.read_h5ad(tmp_path / 'counts.h5ad', backed='r')
     pianist = train_exact(adata, tmp_path, distribution, covariates, max_epochs, early_stopping, memory_mode,
-                          **early_stopping_kwargs)
+                          dispersion=dispersion, **early_stopping_kwargs)
     assert_same_as_scvi_tools(pianist, reference)
     return pianist
 
@@ -198,6 +201,31 @@ def test_trains_as_scvi_tools_on_gpu(tmp_path, monkeypatch, distribution, memory
     # On the GPU, dropout and the latent draws come from the GPU's generator, as in scvi-tools
     assert_trains_as_scvi_tools(tmp_path, monkeypatch, distribution, 'covariates', max_epochs=20, early_stopping=True,
                                 memory_mode=memory_mode, patience=2, min_delta=5.0)
+
+
+@pytest.mark.parametrize('covariates', COVARIATES)
+@pytest.mark.parametrize('distribution', ['nb', 'zinb'])
+def test_trains_as_scvi_tools_with_gene_dispersion(tmp_path, monkeypatch, distribution, covariates):
+    # One inverse dispersion per gene for all batches (scvi-tools' SCVI default), with early stopping, so the
+    # validation passes and the stopping epoch are compared too
+    pianist = assert_trains_as_scvi_tools(tmp_path, monkeypatch, distribution, covariates, max_epochs=20,
+                                          early_stopping=True, dispersion='gene', patience=2, min_delta=5.0)
+    assert pianist.model.log_dispersion.shape == (N_GENES,)
+
+
+@pytest.mark.parametrize('memory_mode', ['SparseCPU', 'backed'])
+def test_trains_as_scvi_tools_with_gene_dispersion_in_cpu_memory_modes(tmp_path, monkeypatch, memory_mode):
+    # One dispersion per gene in the other CPU memory modes; backed mode reads an h5ad written to tmp_path
+    assert_trains_as_scvi_tools(tmp_path, monkeypatch, covariates='covariates', early_stopping=True,
+                                memory_mode=memory_mode, dispersion='gene')
+
+
+@GPU
+@pytest.mark.parametrize('memory_mode', ['GPU', 'SparseGPU'])
+@pytest.mark.parametrize('distribution', ['nb', 'zinb'])
+def test_trains_as_scvi_tools_with_gene_dispersion_on_gpu(tmp_path, monkeypatch, distribution, memory_mode):
+    assert_trains_as_scvi_tools(tmp_path, monkeypatch, distribution, 'covariates', max_epochs=20, early_stopping=True,
+                                memory_mode=memory_mode, dispersion='gene', patience=2, min_delta=5.0)
 
 
 # ---------------------------------------------------------------------------

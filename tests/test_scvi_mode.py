@@ -160,10 +160,32 @@ def test_kl_weight_matches_scvi(n_annealing_epochs, min_kl_weight, max_kl_weight
     ({'decoder_dropout_rate': 0.2}, ValueError, 'decoder_dropout_rate'),
     ({'decoder_dropout_rate': None}, ValueError, 'decoder_dropout_rate'),  # None (same as dropout_rate) is not scVI's
     ({'mode': 'scVI-tools'}, ValueError, 'mode'),
+    # scvi-tools' other dispersions could exist later; anything else is a ValueError
+    ({'dispersion': 'gene-cell'}, NotImplementedError, 'dispersion'),
+    ({'dispersion': 'gene-label'}, NotImplementedError, 'dispersion'),
+    ({'dispersion': 'per-gene'}, ValueError, "'gene-batch'"),
+    ({'dispersion': None}, ValueError, 'dispersion'),
 ])
 def test_options_that_cannot_apply_raise(kwargs, error, match, tmp_path):
     with pytest.raises(error, match=match):
         make_composer(tmp_path, **kwargs)
+
+
+@pytest.mark.parametrize('dispersion', ['gene', 'gene-label', 'per-gene'])
+def test_dispersion_other_than_the_default_in_piano_mode_raises(tmp_path, dispersion):
+    # PIANO's model has its own dispersion: the setting is scVI mode's, and any other value (even one scVI mode may
+    # have later) raises PIANO's error at creation, naming the fix
+    with pytest.raises(ValueError, match="dispersion is for mode='scvi'.*'gene-batch'"):
+        Composer(make_adata(), dispersion=dispersion, categorical_covariate_keys=['batch'], memory_mode='CPU',
+                 batch_size=64, outdir=str(tmp_path))
+
+
+@pytest.mark.parametrize('mode, dispersion, expected', [('scvi', 'GENE', 'gene'), ('scvi', 'Gene-Batch', 'gene-batch'),
+                                                        ('piano', 'GENE-BATCH', 'gene-batch')])
+def test_dispersion_accepts_any_case(tmp_path, mode, dispersion, expected):
+    kwargs = {'batch_key': None, 'categorical_covariate_keys': ['batch']} if mode == 'piano' else {}
+    pianist = make_composer(tmp_path, mode=mode, dispersion=dispersion, **kwargs)
+    assert pianist.dispersion == expected
 
 
 def test_early_stopping_without_validation_cells_raises(tmp_path):
@@ -210,6 +232,26 @@ def test_model_is_etude_scvi_with_batch_first(tmp_path):
     assert (model.n_batch, model.n_cats_per_cov) == (2, (3,))
     assert (model.n_hidden, model.latent_size) == (16, 4)
     assert model.distribution == 'nb'  # scVI mode's default likelihood
+    assert model.dispersion == 'gene-batch' and model.log_dispersion.shape == (N_GENES, 2)  # The Composer's default
+
+
+@pytest.mark.parametrize('distribution', ['nb', 'zinb'])
+def test_end_to_end_with_gene_dispersion(tmp_path, distribution):
+    # One inverse dispersion per gene, shared by both batches, trained with early stopping (the validation passes too)
+    pianist = make_composer(tmp_path, dispersion='gene', distribution=distribution, early_stopping=True)
+    pianist.run_pipeline()
+    assert pianist.model.dispersion == 'gene' and pianist.model.log_dispersion.shape == (N_GENES,)
+    assert np.isfinite(pianist.history['elbo_validation']).all()
+    latent = pianist.get_latent_representation()
+    assert latent.shape == (N_CELLS, 4) and np.isfinite(latent).all()
+
+
+@GPU
+def test_compiled_gpu_training_with_gene_dispersion(tmp_path):
+    # The compiled training step with one dispersion per gene
+    pianist = make_composer(tmp_path, memory_mode='GPU', compile_model=True, dispersion='gene')
+    pianist.run_pipeline()
+    assert np.isfinite(pianist.get_latent_representation()).all()
 
 
 def adata_with_genes_expressed(seed=0):
@@ -458,6 +500,31 @@ def test_save_load_round_trip(tmp_path, distribution):
     pianist.save(tmp_path / 'pianist.pkl')
     loaded = Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=f'{pianist.checkpoint_path}/model_checkpoint.pt')
     assert isinstance(loaded.model, EtudeSCVI) and loaded.model.distribution == distribution
+    assert np.allclose(loaded.get_latent_representation(make_adata()), latent, atol=1e-5)
+
+
+def test_save_load_round_trip_with_gene_dispersion(tmp_path):
+    # The loaded Composer rebuilds its model with one dispersion per gene and loads the trained weights
+    pianist = make_composer(tmp_path, dispersion='gene')
+    pianist.run_pipeline()
+    latent = pianist.get_latent_representation()
+    pianist.save(tmp_path / 'pianist.pkl')
+    loaded = Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=f'{pianist.checkpoint_path}/model_checkpoint.pt')
+    assert loaded.dispersion == 'gene' and loaded.model.log_dispersion.shape == (N_GENES,)
+    assert np.allclose(loaded.get_latent_representation(make_adata()), latent, atol=1e-5)
+
+
+def test_composer_pickled_before_dispersion_existed_builds_one_per_gene_and_batch(tmp_path):
+    # A Composer pickled by an older version of piano has no dispersion attribute: Composer.load (through its
+    # allowlisted unpickler) fills in 'gene-batch', the only dispersion then, and rebuilds its model with it
+    pianist = make_composer(tmp_path)
+    pianist.run_pipeline()
+    latent = pianist.get_latent_representation()
+    del pianist.dispersion
+    pianist.save(tmp_path / 'pianist.pkl')
+    loaded = Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=f'{pianist.checkpoint_path}/model_checkpoint.pt')
+    assert 'dispersion' in loaded.__dict__ and loaded.dispersion == 'gene-batch'
+    assert loaded.model.dispersion == 'gene-batch' and loaded.model.log_dispersion.shape == (N_GENES, 2)
     assert np.allclose(loaded.get_latent_representation(make_adata()), latent, atol=1e-5)
 
 
