@@ -192,14 +192,22 @@ def _check_n_top_genes(n_top_genes: int) -> None:
 
 def _check_layer_present(adata_list: List[ad.AnnData], layer: str | None) -> None:
     """Raise if an AnnData has no layer named layer (None means X, which every AnnData has)."""
-    if layer is None:
-        return
     for index, adata in enumerate(adata_list):
-        if layer not in adata.layers:
-            raise ValueError(
-                f"adata {index} has no layer {layer!r} (its layers: {list(adata.layers.keys())}): give the layer that "
-                f"holds the raw counts, or layer=None to use X"
-            )
+        _check_adata_has_layer(adata, f'adata {index}', layer)
+
+
+def _check_adata_has_layer(adata: ad.AnnData, label: str, layer: str | None) -> None:
+    """Raise if adata, named label in the message (e.g. 'adata 0'), has no layer named layer (None means X)."""
+    if layer is not None and layer not in adata.layers:
+        raise ValueError(
+            f"{label} has no layer {layer!r} (its layers: {list(adata.layers.keys())}): give the layer that holds the "
+            f"raw counts, or layer=None to use X"
+        )
+
+
+def _get_counts_matrix(adata: ad.AnnData, layer: str | None):
+    """Return adata's count matrix, not copied: adata.X, or adata.layers[layer]."""
+    return adata.X if layer is None else adata.layers[layer]
 
 
 def _check_batch_key_present(adata_list: List[ad.AnnData], batch_key: str) -> None:
@@ -695,7 +703,7 @@ def _counts(adata, mask, cols, chunk_size, layer):
         keep = np.zeros(adata.n_obs, dtype=bool)
         keep[slice(None) if mask is None else mask] = True
         return _BackedCounts(adata, keep, cols, chunk_size)
-    counts = adata.X if layer is None else adata.layers[layer]
+    counts = _get_counts_matrix(adata, layer)
     return _select_columns(counts if mask is None else counts[mask], cols)
 
 

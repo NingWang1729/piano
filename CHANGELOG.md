@@ -11,6 +11,11 @@ All notable changes to PIANO are listed here, newest first, in the style of
   `check_values`, and returns and writes the same columns and `uns['hvg']` as `scanpy.pp.highly_variable_genes`, so it
   can replace it on raw counts, for one AnnData or several. 'seurat_v3_paper' orders genes by the number of batches in
   which they are highly variable first, as Seurat's SelectIntegrationFeatures.
+- `Composer(layer=...)` reads the raw counts of the training and query AnnDatas from `adata.layers[layer]` instead of
+  `adata.X` (default None: X), with the same count checks; a layer that is neither None nor a str, or a missing layer,
+  raises a `ValueError` when the Composer is created (a missing query layer, when the query is passed). Backed mode
+  reads counts from X on disk, so it raises a `ValueError` with a layer. Composers saved by earlier versions load with
+  `layer=None`.
 
 ### Changed
 
