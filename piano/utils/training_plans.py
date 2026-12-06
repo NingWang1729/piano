@@ -87,7 +87,16 @@ class PianoTrainingPlan:
 
     @staticmethod
     def check_settings(params):
-        """Warn that batch_key is unused in PIANO mode, where every categorical covariate is treated alike."""
+        """
+        Raise for a dispersion other than the default, which PIANO's model cannot apply, and warn that batch_key is unused
+        in PIANO mode, where every categorical covariate is treated alike.
+        """
+        # Compared as text in any case, so scVI mode's other dispersions get this error too, not scVI mode's
+        if str(params['dispersion']).lower() != 'gene-batch':
+            raise ValueError(
+                "dispersion is for mode='scvi'; PIANO's model has its own inverse dispersion: leave dispersion at its "
+                "default ('gene-batch') or set mode='scvi'"
+            )
         # stacklevel=4 points the warning at the user's Composer(...): user -> Composer.__init__ -> _init_mode -> this
         if params['batch_key'] is not None:
             warnings.warn(
@@ -264,10 +273,10 @@ class ScviTrainingPlan:
         in scVI's model or training, NotImplementedError for those scVI mode could support later.
         """
         # Imported here, as piano.utils.composer imports this module
-        from piano.utils.composer import Composer, _check_scvi_batch_key
+        from piano.utils.composer import Composer
         batch_key = params['batch_key']
-        _check_scvi_batch_key(batch_key)
-        if batch_key in (params['categorical_covariate_keys'] or []):
+        # batch_key=None (one batch for all cells) is never a column name, so it is never listed twice
+        if batch_key is not None and batch_key in (params['categorical_covariate_keys'] or []):
             raise ValueError(
                 f"batch_key '{batch_key}' is also in categorical_covariate_keys: in scVI mode it is the batch, so list only "
                 "the other categorical covariates there"
@@ -278,6 +287,8 @@ class ScviTrainingPlan:
             raise ValueError(
                 "parameterization chooses PIANO's NB parameterization; scVI mode uses scVI's: leave parameterization at its default"
             )
+        # Raises for a dispersion EtudeSCVI does not have, before any data work
+        Composer._canonical_dispersion(params['dispersion'])
         if params['sparse_continuous_covariate_keys']:
             raise NotImplementedError("scVI mode does not support sparse_continuous_covariate_keys yet: leave it as None")
         if params['stratify_column'] is not None or params['samples_per_class'] is not None:

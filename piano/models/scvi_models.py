@@ -27,12 +27,16 @@ from piano.models.base_models import Etude
 class EtudeSCVI(nn.Module):
     """
     Variational autoencoder for raw counts: the same model as scvi-tools 1.4.2's VAE with an NB (default) or ZINB
-    likelihood, one inverse dispersion per gene and batch, categorical and continuous covariates, the observed library
-    size and a normal latent. With the same weights it gives scvi-tools' results to float tolerance.
+    likelihood, one inverse dispersion per gene and batch (dispersion='gene-batch', the default) or per gene shared by
+    all batches ('gene'), categorical and continuous covariates, the observed library size and a normal latent. With the
+    same weights it gives scvi-tools' results to float tolerance.
 
     Covariates enter the decoder only, as scvi-tools' defaults: the one-hot batch and categorical covariates are appended
     to the input of every decoder layer, the continuous covariates (raw values, not rescaled) to the latent only, at the
     decoder's input.
+
+    has_batch_column=False (with n_batch=1) is for data without a batch column: PIANO's augmented matrix then has no
+    batch block, and every cell is in the one batch, as in scvi-tools when setup_anndata gets no batch_key.
 
     exact=True computes bit for bit as scvi-tools 1.4.2's VAE (on the same device type, without torch.compile and TF32):
     from the same torch seed it draws the same initial weights and leaves torch's random generator in the same state,
@@ -43,6 +47,14 @@ class EtudeSCVI(nn.Module):
 
     # Models pickled before exact existed (within a Composer) were not exact
     exact = False
+    # Models pickled before dispersion existed had one inverse dispersion per gene and batch
+    dispersion = 'gene-batch'
+    # Models pickled before has_batch_column existed read the batch from the augmented matrix
+    has_batch_column = True
+
+    # Inverse dispersions this model has, and scvi-tools' others, which it could have later
+    DISPERSIONS = ('gene-batch', 'gene')
+    SCVI_ONLY_DISPERSIONS = ('gene-label', 'gene-cell')
 
     # scvi-tools key prefixes and this model's names for them
     SCVI_RENAMES = {
@@ -70,6 +82,8 @@ class EtudeSCVI(nn.Module):
         distribution: str = 'nb',
         n_continuous_cov: int = 0,
         exact: bool = False,
+        dispersion: str = 'gene-batch',
+        has_batch_column: bool = True,
     ):
         super().__init__()
 
@@ -79,6 +93,15 @@ class EtudeSCVI(nn.Module):
         # Likelihood of the counts: NB, or ZINB with a dropout head
         EtudeSCVI._check_distribution(distribution)
         self.distribution = distribution
+
+        # Inverse dispersion per gene and batch, or per gene
+        EtudeSCVI._check_dispersion(dispersion)
+        self.dispersion = dispersion
+
+        # Without a batch column every cell is in the one batch
+        if not has_batch_column and int(n_batch) != 1:
+            raise ValueError(f'has_batch_column=False puts every cell in one batch: pass n_batch=1, not {n_batch}')
+        self.has_batch_column = bool(has_batch_column)
 
         # Save architecture (Must be Python ints)
         self.input_size = int(input_size)
@@ -99,7 +122,7 @@ class EtudeSCVI(nn.Module):
 
         # First column of the continuous covariates in PIANO's augmented matrix: after the counts and every categorical
         # block (single-category ones included)
-        self.continuous_start = self.input_size + self.n_batch + sum(self.n_cats_per_cov)
+        self.continuous_start = self.input_size + self._n_batch_columns() + sum(self.n_cats_per_cov)
 
         # Training
         self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -112,8 +135,9 @@ class EtudeSCVI(nn.Module):
         self.var_eps = 1e-4
         self.nb_eps = 1e-8
 
-        # Log inverse dispersion per gene and batch
-        self.log_dispersion = nn.Parameter(torch.randn(self.input_size, self.n_batch))  # Shape (G, B)
+        # Log inverse dispersion per gene and batch, or per gene; a standard normal draw, the first, as in scvi-tools
+        dispersion_shape = (self.input_size, self.n_batch) if self.dispersion == 'gene-batch' else (self.input_size,)
+        self.log_dispersion = nn.Parameter(torch.randn(dispersion_shape))  # Shape (G, B) or (G,)
 
         # Encoder layers: one block per hidden layer
         blocks = []
@@ -139,7 +163,7 @@ class EtudeSCVI(nn.Module):
         self.decoder_recon = nn.Linear(self.n_hidden, self.input_size)
         self.decoder_recon_act = nn.Softmax(dim=-1)
 
-        # exact: scvi-tools' decoder then builds a per-cell dispersion head, unused with one dispersion per gene and batch
+        # exact: scvi-tools' decoder then builds a per-cell dispersion head, unused with these dispersions
         if self.exact:
             self._draw_unused_initial_weights([(self.n_hidden, self.input_size)])
 
@@ -159,13 +183,19 @@ class EtudeSCVI(nn.Module):
         for in_size, out_size in layer_sizes:
             nn.Linear(in_size, out_size)
 
+    def _n_batch_columns(self):
+        """Number of columns of the one-hot batch in PIANO's augmented matrix: none without a batch column."""
+        return self.n_batch if self.has_batch_column else 0
+
     def _decoder_covariate_columns(self):
         """
         Indices, in PIANO's augmented matrix [counts | one-hot batch | one-hot of each other categorical covariate], of
-        the decoder covariates: every categorical block except those of a single category. Shape (C,).
+        the decoder covariates: every categorical block except those of a single category (so never the batch without a
+        batch column, whose one batch is a single category). Shape (C,).
         """
         columns, start = [], self.input_size
-        for n_categories in (self.n_batch, *self.n_cats_per_cov):
+        categorical_blocks = (self.n_batch, *self.n_cats_per_cov) if self.has_batch_column else self.n_cats_per_cov
+        for n_categories in categorical_blocks:
             if n_categories > 1:
                 columns.append(torch.arange(start, start + n_categories))
             start += n_categories
@@ -293,6 +323,25 @@ class EtudeSCVI(nn.Module):
         positive_term = torch.mul((x > self.nb_eps).to(torch.float32), case_positive)  # Shape (N, G)
         return zero_term + positive_term  # Shape (N, G)
 
+    def _inverse_dispersion(self, batch_one_hot, nb_mu):
+        """
+        NB inverse dispersion per cell and gene, of nb_mu's shape (N, G): each cell's batch's per gene (from the one-hot
+        batch (N, B)), or with dispersion='gene' each gene's, the same for every cell.
+        """
+        if self.dispersion == 'gene':
+            # Expanded over the cells (a view, no copy), as scvi-tools does: the gradient is summed over the cells once,
+            # rather than once per use of theta in the likelihood, which gives other float bits
+            return torch.exp(self.log_dispersion).expand_as(nb_mu)  # Shape (G,) -> (N, G)
+        # exact selects the batch's column with F.linear, as scvi-tools: the same values, but its gradient is another matmul
+        if self.exact:
+            return torch.exp(F.linear(batch_one_hot, self.log_dispersion))  # Shape (N, B) x (G, B)^T -> (N, G)
+        # One batch: a broadcast multiply by the only column gives the same values as the one-hot matmul, unlabeled
+        # cells (all-zero rows) included: 1 * x = x and exp(0 * x) = 1. That matmul has inner dimension 1, which
+        # crashed torch.compile's max-autotune benchmarking of Triton matmul kernels on the GPU
+        if self.n_batch == 1:
+            return torch.exp(batch_one_hot * self.log_dispersion[:, 0])  # Shape (N, 1) * (G,) -> (N, G)
+        return torch.exp(batch_one_hot @ self.log_dispersion.T)  # Shape (N, B) @ (B, G)
+
     def _log_likelihood(self, x, mu, theta, x_decoded):
         """Log likelihood per cell and gene of the model's distribution; ZINB reads its dropout logits from x_decoded."""
         if self.distribution == 'zinb' and self.exact:
@@ -337,13 +386,9 @@ class EtudeSCVI(nn.Module):
         x_decoded = self._decode_hidden(posterior_latent, covariates, continuous_covariates)  # Shape (N, H)
         x_bar = self._expression_proportions(x_decoded)  # Shape (N, G)
 
-        # Parameterize NB: mean from the library size, inverse dispersion from the batch. exact selects the batch's
-        # column with F.linear, as scvi-tools: the same values, but its gradient is another matmul
+        # Parameterize NB: mean from the library size, inverse dispersion from the batch (or the gene alone)
         nb_mu = library * x_bar  # Shape (N, G)
-        if self.exact:
-            nb_theta = torch.exp(F.linear(batch_one_hot, self.log_dispersion))  # Shape (N, B) x (G, B)^T -> (N, G)
-        else:
-            nb_theta = torch.exp(batch_one_hot @ self.log_dispersion.T)  # Shape (N, B) @ (B, G)
+        nb_theta = self._inverse_dispersion(batch_one_hot, nb_mu)  # Shape (N, G)
 
         # Per-cell losses; exact takes the KL from torch.distributions and adds scvi-tools' zero library KL term
         reconstruction = -self._log_likelihood(x, nb_mu, nb_theta, x_decoded).sum(dim=-1)  # Shape (N,)
@@ -360,9 +405,13 @@ class EtudeSCVI(nn.Module):
         """
         Counts (N, G), one-hot batch (N, B), decoder covariates (N, C) and continuous covariates (N, K) from PIANO's
         augmented matrix [counts | one-hot batch | one-hot of each other categorical covariate | continuous covariates].
+        Without a batch column the one-hot batch is all ones (N, 1): every cell is in the one batch.
         """
         x = x_aug[:, :self.input_size]
-        batch_one_hot = x_aug[:, self.input_size:self.input_size + self.n_batch]
+        if self.has_batch_column:
+            batch_one_hot = x_aug[:, self.input_size:self.input_size + self.n_batch]
+        else:
+            batch_one_hot = x_aug.new_ones(x_aug.shape[0], 1)  # Shape (N, 1)
         covariates = x_aug[:, self.decoder_covariate_columns]
         continuous_covariates = x_aug[:, self.continuous_start:self.continuous_start + self.n_continuous_cov]
         return x, batch_one_hot, covariates, continuous_covariates
@@ -394,14 +443,27 @@ class EtudeSCVI(nn.Module):
             raise NotImplementedError(f"distribution must be 'nb' or 'zinb', not {distribution!r}")
 
     @staticmethod
-    def state_dict_from_scvi(state_dict, distribution='nb'):
+    def _check_dispersion(dispersion):
         """
-        This model's state_dict, for the given distribution, from that of a scvi-tools VAE built with these settings:
-        used tensors are renamed, those of the unused parts are dropped. Raises ValueError on a key of neither kind
-        (another scvi-tools setup).
+        Raise unless dispersion is one this model has: NotImplementedError for scvi-tools' others, ValueError otherwise.
+        """
+        if dispersion in EtudeSCVI.SCVI_ONLY_DISPERSIONS:
+            raise NotImplementedError(
+                f"dispersion={dispersion!r} is not supported yet: use one of {EtudeSCVI.DISPERSIONS}"
+            )
+        if dispersion not in EtudeSCVI.DISPERSIONS:
+            raise ValueError(f"dispersion must be one of {EtudeSCVI.DISPERSIONS}, not {dispersion!r}")
+
+    @staticmethod
+    def state_dict_from_scvi(state_dict, distribution='nb', dispersion='gene-batch'):
+        """
+        This model's state_dict, for the given distribution and dispersion, from that of a scvi-tools VAE built with
+        these settings: used tensors are renamed, those of the unused parts are dropped. Raises ValueError on a key of
+        neither kind (another scvi-tools setup) or a log inverse dispersion of the other dispersion's shape.
         """
         # With ZINB the dropout head is used: renamed before the unused parts are dropped
         EtudeSCVI._check_distribution(distribution)
+        EtudeSCVI._check_dispersion(dispersion)
         renames = {**EtudeSCVI.SCVI_RENAMES, **(EtudeSCVI.SCVI_ZINB_RENAMES if distribution == 'zinb' else {})}
 
         converted = {}
@@ -412,10 +474,18 @@ class EtudeSCVI(nn.Module):
             elif not key.startswith(EtudeSCVI.SCVI_UNUSED):
                 raise ValueError(
                     f'Unexpected scvi-tools key {key!r}: build the VAE with gene_likelihood={distribution!r}, '
-                    f'dispersion="gene-batch" and the observed library size'
+                    f'dispersion={dispersion!r} and the observed library size'
                 )
+
+        # Both dispersions keep it under one key: (G, B) per gene and batch, (G,) per gene
+        n_dims = 2 if dispersion == 'gene-batch' else 1
+        if 'log_dispersion' in converted and converted['log_dispersion'].dim() != n_dims:
+            raise ValueError(
+                f"The scvi-tools VAE's px_r has shape {tuple(converted['log_dispersion'].shape)}, which is not that of "
+                f"dispersion={dispersion!r}: pass the dispersion the VAE was built with"
+            )
         return converted
 
     def load_scvi_state_dict(self, state_dict):
-        """Load the weights of a scvi-tools VAE built with these settings and this model's distribution."""
-        self.load_state_dict(self.state_dict_from_scvi(state_dict, self.distribution), strict=True)
+        """Load the weights of a scvi-tools VAE built with these settings and this model's distribution and dispersion."""
+        self.load_state_dict(self.state_dict_from_scvi(state_dict, self.distribution, self.dispersion), strict=True)

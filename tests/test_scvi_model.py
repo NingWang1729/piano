@@ -54,22 +54,24 @@ COUNT_RATE = {'nb': 3.0, 'zinb': 0.7}
 #
 # scvi-tools is only a reference here (PIANO's optional scvi-tools extra); tests that need it skip without it
 # ---------------------------------------------------------------------------
-def scvi_vae(n_batch, n_cats_per_cov, n_layers, dropout_rate=0.1, distribution='nb', n_continuous_cov=0):
+def scvi_vae(n_batch, n_cats_per_cov, n_layers, dropout_rate=0.1, distribution='nb', n_continuous_cov=0,
+             dispersion='gene-batch'):
     vae_module = pytest.importorskip('scvi.module')
     return vae_module.VAE(
         N_GENES, n_batch=n_batch, n_labels=1, n_cats_per_cov=list(n_cats_per_cov) or None, n_layers=n_layers,
         n_hidden=ARCH['n_hidden'], n_latent=ARCH['latent_size'], dropout_rate=dropout_rate, gene_likelihood=distribution,
-        dispersion='gene-batch', n_continuous_cov=n_continuous_cov,
+        dispersion=dispersion, n_continuous_cov=n_continuous_cov,
     )
 
 
-def matched_pair(n_batch, n_cats_per_cov, n_layers, dropout_rate=0.1, distribution='nb', n_continuous_cov=0):
+def matched_pair(n_batch, n_cats_per_cov, n_layers, dropout_rate=0.1, distribution='nb', n_continuous_cov=0,
+                 dispersion='gene-batch'):
     """scVI's VAE and an EtudeSCVI that loaded its weights."""
     torch.manual_seed(0)
-    reference = scvi_vae(n_batch, n_cats_per_cov, n_layers, dropout_rate, distribution, n_continuous_cov)
+    reference = scvi_vae(n_batch, n_cats_per_cov, n_layers, dropout_rate, distribution, n_continuous_cov, dispersion)
     model = EtudeSCVI(
         N_GENES, n_batch, n_cats_per_cov, n_layers=n_layers, dropout_rate=dropout_rate, distribution=distribution,
-        n_continuous_cov=n_continuous_cov, **ARCH,
+        n_continuous_cov=n_continuous_cov, dispersion=dispersion, **ARCH,
     )
     model.load_scvi_state_dict(reference.state_dict())
     return reference, model
@@ -106,7 +108,7 @@ def train_step(model, loss_fn):
 
 
 def assert_matches_scvi_weights(model, reference):
-    converted = EtudeSCVI.state_dict_from_scvi(reference.state_dict(), model.distribution)
+    converted = EtudeSCVI.state_dict_from_scvi(reference.state_dict(), model.distribution, model.dispersion)
     state = model.state_dict()
     assert state.keys() == converted.keys()
     different = [k for k in state if not torch.allclose(state[k].float(), converted[k].float(), **TOLERANCE)]
@@ -168,9 +170,10 @@ def test_loss_terms_match_scvi(n_batch, n_cats_per_cov, n_layers, distribution):
     assert torch.allclose(terms['loss'], expected.loss, **TOLERANCE)
 
 
-def assert_training_step_matches_scvi(n_batch, n_cats_per_cov, n_layers, device, distribution):
+def assert_training_step_matches_scvi(n_batch, n_cats_per_cov, n_layers, device, distribution, dispersion='gene-batch'):
     # Without dropout, a training step's only random step is the latent draw, so both models see the same numbers
-    reference, model = matched_pair(n_batch, n_cats_per_cov, n_layers, dropout_rate=0.0, distribution=distribution)
+    reference, model = matched_pair(n_batch, n_cats_per_cov, n_layers, dropout_rate=0.0, distribution=distribution,
+                                    dispersion=dispersion)
     reference, model = reference.to(device), model.to(device)
     tensors, x, batch_one_hot, covariates = make_batch(n_batch, n_cats_per_cov, device, rate=COUNT_RATE[distribution])
     kl_weight = torch.tensor(5 / 400, device=device)  # scVI's KL weight in epoch 5 of its 400-epoch warmup
@@ -192,6 +195,85 @@ def test_training_step_matches_scvi(n_batch, n_cats_per_cov, n_layers, distribut
 @pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers', CONFIGS)
 def test_training_step_matches_scvi_on_gpu(n_batch, n_cats_per_cov, n_layers, distribution):
     assert_training_step_matches_scvi(n_batch, n_cats_per_cov, n_layers, 'cuda', distribution)
+
+
+# ---------------------------------------------------------------------------
+# dispersion='gene': one inverse dispersion per gene, shared by all batches (scvi-tools' SCVI default)
+# ---------------------------------------------------------------------------
+# (n_batch, n_cats_per_cov, n_layers): several batches with a categorical covariate, and a single batch
+GENE_DISPERSION_CONFIGS = [(3, (5,), 2), (1, (), 1)]
+
+
+@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
+@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers', GENE_DISPERSION_CONFIGS)
+def test_loss_terms_match_scvi_with_gene_dispersion(n_batch, n_cats_per_cov, n_layers, distribution):
+    # In eval mode, with the same latent draw, the same per-cell losses as scvi-tools' VAE with dispersion='gene'
+    reference, model = matched_pair(n_batch, n_cats_per_cov, n_layers, distribution=distribution, dispersion='gene')
+    tensors, x, batch_one_hot, covariates = make_batch(n_batch, n_cats_per_cov, rate=COUNT_RATE[distribution])
+    kl_weight = torch.tensor(0.5)
+    reference.eval(), model.eval()
+    with torch.no_grad():
+        torch.manual_seed(3)
+        expected = reference(tensors, loss_kwargs={'kl_weight': kl_weight})[2]
+        torch.manual_seed(3)
+        terms = model.loss_terms(x, batch_one_hot, covariates, kl_weight)
+    assert torch.allclose(terms['reconstruction'], expected.reconstruction_loss['reconstruction_loss'], **TOLERANCE)
+    assert torch.allclose(terms['loss'], expected.loss, **TOLERANCE)
+
+
+@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
+@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers', GENE_DISPERSION_CONFIGS)
+def test_training_step_matches_scvi_with_gene_dispersion(n_batch, n_cats_per_cov, n_layers, distribution):
+    assert_training_step_matches_scvi(n_batch, n_cats_per_cov, n_layers, 'cpu', distribution, dispersion='gene')
+
+
+def test_gene_dispersion_has_one_parameter_per_gene():
+    # A standard normal draw per gene, whatever the number of batches; the default keeps one per gene and batch
+    torch.manual_seed(0)
+    model = EtudeSCVI(2000, 50, dispersion='gene', **ARCH)
+    assert model.dispersion == 'gene' and EtudeSCVI(N_GENES, 3, **ARCH).dispersion == 'gene-batch'
+    log_theta = model.state_dict()['log_dispersion']
+    assert log_theta.shape == (2000,)
+    assert abs(log_theta.mean().item()) < 0.05 and abs(log_theta.std().item() - 1) < 0.05
+
+
+@pytest.mark.parametrize('dispersion, shape', [('gene-batch', (N_GENES, 3)), ('gene', (N_GENES,))])
+def test_state_dict_from_scvi_maps_both_dispersions(dispersion, shape):
+    # scvi-tools' log inverse dispersion becomes log_dispersion, of its own shape, and loads strictly
+    reference = scvi_vae(3, (5,), 2, dispersion=dispersion)
+    converted = EtudeSCVI.state_dict_from_scvi(reference.state_dict(), dispersion=dispersion)
+    assert tuple(converted['log_dispersion'].shape) == shape
+    model = EtudeSCVI(N_GENES, 3, (5,), n_layers=2, dispersion=dispersion, **ARCH)
+    model.load_scvi_state_dict(reference.state_dict())
+    assert torch.equal(model.log_dispersion, reference.state_dict()['px_r'])
+
+
+@pytest.mark.parametrize('scvi_dispersion, dispersion', [('gene', 'gene-batch'), ('gene-batch', 'gene')])
+def test_state_dict_from_scvi_refuses_the_other_dispersion(scvi_dispersion, dispersion):
+    # A VAE of the other dispersion raises, naming the dispersion, also through a model of that dispersion
+    reference = scvi_vae(3, (), 1, dispersion=scvi_dispersion)
+    with pytest.raises(ValueError, match='dispersion'):
+        EtudeSCVI.state_dict_from_scvi(reference.state_dict(), dispersion=dispersion)
+    with pytest.raises(ValueError, match='dispersion'):
+        EtudeSCVI(N_GENES, 3, dispersion=dispersion, **ARCH).load_scvi_state_dict(reference.state_dict())
+
+
+@pytest.mark.parametrize('dispersion, error', [('gene-cell', NotImplementedError), ('gene-label', NotImplementedError),
+                                                ('per-gene', ValueError), ('Gene', ValueError)])
+def test_invalid_dispersion_raises(dispersion, error):
+    # scvi-tools' other dispersions could exist later, so NotImplementedError; anything else is a ValueError. The model
+    # takes the canonical lowercase spelling only (the Composer accepts any case)
+    with pytest.raises(error, match='dispersion'):
+        EtudeSCVI(N_GENES, 3, dispersion=dispersion, **ARCH)
+    with pytest.raises(error, match='dispersion'):
+        EtudeSCVI.state_dict_from_scvi({}, dispersion=dispersion)
+
+
+def test_model_pickled_before_dispersion_existed_has_one_per_gene_and_batch():
+    # A model pickled before the setting existed reads the class default, which was its only dispersion
+    model = EtudeSCVI(N_GENES, 3, **ARCH)
+    del model.dispersion
+    assert model.dispersion == 'gene-batch'
 
 
 # ---------------------------------------------------------------------------
@@ -397,6 +479,49 @@ def test_training_step_reads_continuous_covariates_from_augmented_matrix(n_batch
     assert torch.equal(losses['reconstruction'], expected['reconstruction'].sum())
 
 
+@pytest.mark.parametrize('dispersion', ['gene-batch', 'gene'])
+@pytest.mark.parametrize('exact', [False, True])
+def test_training_step_without_batch_column_is_one_batch(dispersion, exact):
+    # Without the batch block (batch_key=None) the model reads every cell as in its one batch: the same losses as the
+    # same weights given an all-ones batch column, with a categorical and a continuous covariate after it
+    torch.manual_seed(0)
+    kwargs = {'n_layers': 2, 'n_continuous_cov': 1, 'dispersion': dispersion, 'exact': exact, **ARCH}
+    with_column = EtudeSCVI(N_GENES, 1, (5,), **kwargs)
+    without_column = EtudeSCVI(N_GENES, 1, (5,), has_batch_column=False, **kwargs)
+    without_column.load_state_dict(with_column.state_dict())
+    x_aug = augmented_matrix(1, (5,))
+    x_aug = torch.cat([x_aug, continuous_covariates(x_aug[:, :N_GENES], 1)], dim=1)
+    batch_column = x_aug[:, N_GENES:N_GENES + 1]
+    assert torch.equal(batch_column, torch.ones_like(batch_column))
+    kl_weight = torch.tensor(0.5)
+    with_column.eval()
+    without_column.eval()
+    with torch.no_grad():
+        torch.manual_seed(3)
+        expected = with_column.training_step(x_aug, kl_weight)
+        torch.manual_seed(3)
+        losses = without_column.training_step(torch.cat([x_aug[:, :N_GENES], x_aug[:, N_GENES + 1:]], dim=1), kl_weight)
+    assert all(torch.equal(losses[key], expected[key]) for key in ('loss', 'reconstruction', 'kl'))
+
+
+def test_one_batch_inverse_dispersion_matches_the_one_hot_matmul():
+    # With one batch, labeled cells take the only column of inverse dispersions and unlabeled cells (an all-zero row)
+    # exp(0) = 1, as the one-hot matmul gives, in fast and exact mode
+    torch.manual_seed(0)
+    batch_one_hot = torch.ones(N_CELLS, 1)
+    batch_one_hot[::3] = 0  # Unlabeled cells
+    for exact in (False, True):
+        model = EtudeSCVI(N_GENES, 1, exact=exact, **ARCH)
+        nb_mu = torch.rand(N_CELLS, N_GENES)
+        theta = model._inverse_dispersion(batch_one_hot, nb_mu)
+        assert torch.equal(theta, torch.exp(batch_one_hot @ model.log_dispersion.T))
+
+
+def test_no_batch_column_needs_one_batch():
+    with pytest.raises(ValueError, match='n_batch=1'):
+        EtudeSCVI(N_GENES, 3, has_batch_column=False, **ARCH)
+
+
 @pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers', CONFIGS)
 def test_latent_representation_is_posterior_mean(n_batch, n_cats_per_cov, n_layers):
     torch.manual_seed(0)
@@ -431,8 +556,9 @@ def test_kl_matches_torch_distributions():
     assert torch.allclose(kl, expected, **TOLERANCE)
 
 
+@pytest.mark.parametrize('dispersion', ['gene-batch', 'gene'])
 @pytest.mark.parametrize('distribution', DISTRIBUTIONS)
-def test_training_step_compiles_into_one_graph(distribution):
+def test_training_step_compiles_into_one_graph(distribution, dispersion):
     # A fresh interpreter, as on the first training step: torch.distributions memoizes its KL lookup after an eager call,
     # which would hide a graph break from that lookup in this process
     code = '\n'.join([
@@ -440,7 +566,7 @@ def test_training_step_compiles_into_one_graph(distribution):
         'import torch.nn.functional as F',
         'from piano.models import EtudeSCVI',
         'torch.manual_seed(0)',
-        f'model = EtudeSCVI(30, 3, n_hidden=16, latent_size=4, distribution={distribution!r})',
+        f'model = EtudeSCVI(30, 3, n_hidden=16, latent_size=4, distribution={distribution!r}, dispersion={dispersion!r})',
         'x = torch.poisson(torch.full((64, 30), 3.0))',
         'x_aug = torch.cat([x, F.one_hot(torch.randint(0, 3, (64,)), 3).float()], dim=1)',
         'explanation = torch._dynamo.explain(model.training_step)(x_aug, torch.tensor(0.5))',
@@ -458,42 +584,59 @@ def test_training_step_compiles_into_one_graph(distribution):
 EXACT_CONFIGS = [(3, (), 1, 0), (3, (5,), 2, 0), (1, (), 2, 0), (3, (1, 5), 2, 2)]
 
 
-def exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov, dropout_rate=0.1):
+def exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov, dropout_rate=0.1,
+                dispersion='gene-batch'):
     return EtudeSCVI(
         N_GENES, n_batch, n_cats_per_cov, n_layers=n_layers, dropout_rate=dropout_rate, distribution=distribution,
-        n_continuous_cov=n_continuous_cov, exact=True, **ARCH,
+        n_continuous_cov=n_continuous_cov, exact=True, dispersion=dispersion, **ARCH,
     )
 
 
 def assert_equals_scvi_weights(model, reference):
     """Every tensor of the model bit-identical to scvi-tools' (converted to the model's names)."""
-    converted = EtudeSCVI.state_dict_from_scvi(reference.state_dict(), model.distribution)
+    converted = EtudeSCVI.state_dict_from_scvi(reference.state_dict(), model.distribution, model.dispersion)
     state = model.state_dict()
     assert state.keys() == converted.keys()
     different = [k for k in state if not torch.equal(state[k], converted[k])]
     assert not different, f'tensors differ: {different}'
 
 
-@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
-@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers, n_continuous_cov', EXACT_CONFIGS)
-def test_exact_initial_weights_equal_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution):
+def assert_exact_initial_weights_equal_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution,
+                                            dispersion='gene-batch'):
     # The same seed gives the same initial weights, and leaves torch's generator in the same state (training goes on
     # drawing from it), although EtudeSCVI keeps none of scvi-tools' unused layers
     torch.manual_seed(0)
-    reference = scvi_vae(n_batch, n_cats_per_cov, n_layers, distribution=distribution, n_continuous_cov=n_continuous_cov)
+    reference = scvi_vae(n_batch, n_cats_per_cov, n_layers, distribution=distribution, n_continuous_cov=n_continuous_cov,
+                         dispersion=dispersion)
     reference_next_draw = torch.rand(8)
     torch.manual_seed(0)
-    model = exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov)
+    model = exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov, dispersion=dispersion)
     assert_equals_scvi_weights(model, reference)
     assert torch.equal(torch.rand(8), reference_next_draw)
 
 
-def assert_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution, device):
+@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
+@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers, n_continuous_cov', EXACT_CONFIGS)
+def test_exact_initial_weights_equal_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution):
+    assert_exact_initial_weights_equal_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution)
+
+
+@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
+@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers, n_continuous_cov', EXACT_CONFIGS)
+def test_exact_initial_weights_equal_scvi_with_gene_dispersion(n_batch, n_cats_per_cov, n_layers, n_continuous_cov,
+                                                               distribution):
+    assert_exact_initial_weights_equal_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution,
+                                            dispersion='gene')
+
+
+def assert_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution, device,
+                                           dispersion='gene-batch'):
     # Training mode with dropout: the same dropout masks and latent draw from the same random state, so the same loss
     # terms, and after an Adam step the same weights, bit for bit
     torch.manual_seed(0)
-    reference = scvi_vae(n_batch, n_cats_per_cov, n_layers, distribution=distribution, n_continuous_cov=n_continuous_cov)
-    model = exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov)
+    reference = scvi_vae(n_batch, n_cats_per_cov, n_layers, distribution=distribution, n_continuous_cov=n_continuous_cov,
+                         dispersion=dispersion)
+    model = exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov, dispersion=dispersion)
     model.load_scvi_state_dict(reference.state_dict())
     reference, model = reference.to(device), model.to(device)
     tensors, x, batch_one_hot, covariates = make_batch(n_batch, n_cats_per_cov, device, rate=COUNT_RATE[distribution])
@@ -517,7 +660,8 @@ def assert_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_
     assert torch.equal(outputs['model']['kl'], outputs['reference'].kl_local['kl_divergence_z'])
     # Every gradient (in the model's names), then the weights after the Adam step
     reference_gradients = EtudeSCVI.state_dict_from_scvi(
-        {name: p.grad for name, p in reference.named_parameters() if p.grad is not None}, model.distribution)
+        {name: p.grad for name, p in reference.named_parameters() if p.grad is not None}, model.distribution,
+        model.dispersion)
     gradients = {name: p.grad for name, p in model.named_parameters()}
     assert gradients.keys() == reference_gradients.keys()
     different = [name for name in gradients if not torch.equal(gradients[name], reference_gradients[name])]
@@ -538,6 +682,23 @@ def test_exact_training_step_equals_scvi_on_gpu(n_batch, n_cats_per_cov, n_layer
     assert_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution, 'cuda')
 
 
+@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
+@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers, n_continuous_cov', EXACT_CONFIGS)
+def test_exact_training_step_equals_scvi_with_gene_dispersion(n_batch, n_cats_per_cov, n_layers, n_continuous_cov,
+                                                              distribution):
+    assert_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution, 'cpu',
+                                           dispersion='gene')
+
+
+@GPU
+@pytest.mark.parametrize('distribution', DISTRIBUTIONS)
+@pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers, n_continuous_cov', EXACT_CONFIGS)
+def test_exact_training_step_equals_scvi_with_gene_dispersion_on_gpu(n_batch, n_cats_per_cov, n_layers, n_continuous_cov,
+                                                                     distribution):
+    assert_exact_training_step_equals_scvi(n_batch, n_cats_per_cov, n_layers, n_continuous_cov, distribution, 'cuda',
+                                           dispersion='gene')
+
+
 def test_exact_is_kept_with_the_model():
     # The flag is part of the model, so a pickled or copied model computes the same way
     model = EtudeSCVI(N_GENES, 3, exact=True, **ARCH)
@@ -551,10 +712,11 @@ def test_exact_is_kept_with_the_model():
 # ---------------------------------------------------------------------------
 # Without scvi-tools: EtudeSCVI trains and does not import scvi-tools
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize('dispersion', ['gene-batch', 'gene'])
 @pytest.mark.parametrize('distribution', DISTRIBUTIONS)
-def test_trains_a_few_steps(distribution):
+def test_trains_a_few_steps(distribution, dispersion):
     torch.manual_seed(0)
-    model = EtudeSCVI(N_GENES, 3, (5,), n_layers=3, distribution=distribution, **ARCH)
+    model = EtudeSCVI(N_GENES, 3, (5,), n_layers=3, distribution=distribution, dispersion=dispersion, **ARCH)
     _, x, batch_one_hot, covariates = make_batch(3, (5,), rate=COUNT_RATE[distribution])
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, eps=0.01, weight_decay=1e-6)
     losses = []
