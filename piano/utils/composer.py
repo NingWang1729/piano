@@ -27,8 +27,9 @@ import random
 import warnings
 from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from functools import partial
-from typing import Iterable, Literal, Union, List
+from typing import Callable, Iterable, Literal, NamedTuple, Union, List
 
 import anndata as ad
 import numpy as np
@@ -43,7 +44,10 @@ from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates, get_unseen_values
 from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch, _read_stored_obs, _check_backed_view_keeps_cells
-from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, SCVI_INFERENCE_BATCH_SIZE, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_max_epochs, scvi_split, scvi_split_sizes
+from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics, scvi_max_epochs
+# Re-exported for the command-line scripts and users, who import PIANO_DEFAULTS from here
+from piano.utils.training_plans import PIANO_DEFAULTS  # noqa: F401
+from piano.utils.training_plans import PianoTrainingPlan, ScviTrainingPlan
 
 # Modes a Composer trains in (mode=..., any case): PIANO's model, or scVI's (see Composer.__init__)
 MODES = ('piano', 'scvi')
@@ -52,29 +56,6 @@ MODES = ('piano', 'scvi')
 # raises a ValueError (_check_no_removed_gene_arguments)
 REMOVED_GENE_ARGUMENTS = ('n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor')
 
-# Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
-PIANO_DEFAULTS = {
-    'n_hidden': 512,
-    'n_layers': 4,
-    'latent_size': 32,
-    'adversarial': True,
-    'max_epochs': 50,
-    'batch_size': 512,
-    'lr': 2e-4,
-    'weight_decay': 0.0,
-    'max_kld_weight': 0.5,
-    # Fixed rather than max_epochs, so training longer or shorter keeps the KL (and adversary) annealing schedule
-    'n_annealing_epochs': 200,
-    'drop_last': True,
-    'early_stopping': False,
-    'min_delta': 1.0,
-    'patience': 5,
-    'matmul_precision': 'high',
-}
-# Settings that have no meaning in scVI mode, which uses scVI's own values: they must keep their signature default
-SCVI_MODE_FIXED_SETTINGS = (
-    'batchnorm_eps', 'batchnorm_momentum', 'epsilon', 'min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate',
-)
 
 # Cells per minibatch of get_latent_representation, unless given (exact scVI mode: scvi_mode.SCVI_INFERENCE_BATCH_SIZE)
 DEFAULT_INFERENCE_BATCH_SIZE = 4096
@@ -244,6 +225,90 @@ def _check_no_removed_gene_arguments(arguments):
     )
 
 
+@dataclass(frozen=True)
+class ModelSpec:
+    """
+    What a model factory needs to build a Composer's model: the sizes known only from the data, and the model settings.
+    A mode gives a factory rather than a model instance, as the genes, batches and covariates are known only from the
+    data, and exact scVI mode draws the initial weights at a fixed point after seeding. The Composer fills the spec in
+    prepare_model, after initialize_features, without drawing random numbers, so the factory draws the initial weights
+    at the same point of the seeded generator as before.
+    """
+    # Number of genes
+    input_size: int
+    # Number of encoded categories of each categorical covariate, in categorical_covariate_keys order (in scVI mode the
+    # batch first, as _init_data_config puts it there)
+    n_categories: tuple[int, ...]
+    n_continuous_covariate_dims: int
+    n_sparse_continuous_covariate_dims: int
+    # The Composer's model kwargs, updated by prepare_model's keyword arguments
+    model_kwargs: dict
+    # PIANO mode's NB parameterization ('ksi-psi' or 'mu-theta'), used only by build_etude
+    parameterization: str
+    # Exact scVI mode: build the model as scvi-tools does, used only by build_etude_scvi
+    exact: bool
+
+    # The two sizes below must match the Composer's attributes of the same names, set by initialize_features
+
+    @property
+    def n_categorical_covariate_dims(self):
+        """Number of one-hot columns of all categorical covariates together."""
+        return sum(self.n_categories)
+
+    @property
+    def n_total_covariate_dims(self):
+        """Number of covariate columns of a cell: one-hot categorical, continuous and sparse continuous."""
+        return self.n_categorical_covariate_dims + self.n_continuous_covariate_dims + self.n_sparse_continuous_covariate_dims
+
+
+def build_etude(spec):
+    """PIANO's model for the spec: Etude, or EtudeMuTheta for the mu-theta parameterization."""
+    model_kwargs = {
+        **spec.model_kwargs,
+        'n_categorical_covariate_dims': spec.n_categorical_covariate_dims,
+        'n_total_covariate_dims': spec.n_total_covariate_dims,
+        'input_size': spec.input_size,
+    }
+    match spec.parameterization:
+        case 'ksi-psi':
+            return Etude(**model_kwargs)
+        case 'mu-theta':
+            return EtudeMuTheta(**model_kwargs)
+        case _:  # Checked at Composer creation; reachable for a Composer pickled before that check
+            Composer._canonical_parameterization(spec.parameterization)
+
+
+def build_etude_scvi(spec):
+    """
+    EtudeSCVI for the encoded categorical covariates (the batch first, then the others), the continuous covariates
+    (raw values, as scvi-tools) and the distribution.
+    """
+    model_kwargs = spec.model_kwargs
+    return EtudeSCVI(
+        spec.input_size, spec.n_categories[0], spec.n_categories[1:], n_hidden=model_kwargs['n_hidden'],
+        latent_size=model_kwargs['latent_size'], n_layers=model_kwargs['n_layers'], dropout_rate=model_kwargs['dropout_rate'],
+        distribution=model_kwargs['distribution'], n_continuous_cov=spec.n_continuous_covariate_dims, exact=spec.exact,
+    )
+
+
+class ModePreset(NamedTuple):
+    """
+    What a mode trains: build_model(spec) returns a new model, its initial weights drawn from torch's current RNG, and
+    training_plan trains it (a class of piano.utils.training_plans, which holds no state).
+    """
+    build_model: Callable[[ModelSpec], torch.nn.Module]
+    training_plan: type
+
+
+# Each mode's preset, by the canonical mode name. A Composer stores only that name (Composer.mode) and looks its preset up
+# when it builds or trains the model, so a Composer pickle holds no factory or plan (see _COMPOSER_PICKLE_GLOBALS) and
+# pickles of earlier versions load as before
+MODE_PRESETS = {
+    'piano': ModePreset(build_model=build_etude, training_plan=PianoTrainingPlan),
+    'scvi': ModePreset(build_model=build_etude_scvi, training_plan=ScviTrainingPlan),
+}
+
+
 class Composer():
     # Composers pickled before exact scVI mode existed were not exact
     exact = False
@@ -408,13 +473,14 @@ class Composer():
         }
 
     def _init_mode(self, params):
-        """Set the mode and batch_key, raising for scVI-mode settings that cannot apply and warning for a batch_key without effect."""
+        """Set the mode and batch_key, raising for settings the mode's training plan cannot apply and warning for those without effect."""
         self.mode = self._canonical_mode(params['mode'])
         self.batch_key = params['batch_key']
-        if self.mode == 'scvi':
-            self._check_scvi_mode_settings(params)
-        else:
-            self._warn_batch_key_without_effect()
+        self._get_training_plan().check_settings(params)
+
+    def _get_training_plan(self):
+        """The training plan of the Composer's mode (MODE_PRESETS), looked up rather than stored, so pickles hold none."""
+        return MODE_PRESETS[self.mode].training_plan
 
     @staticmethod
     def _canonical_mode(mode):
@@ -422,33 +488,6 @@ class Composer():
         if not isinstance(mode, str) or mode.lower() not in MODES:
             raise ValueError(f"mode must be 'piano' or 'scvi' (in any case), not {mode!r}")
         return mode.lower()
-
-    def _check_scvi_mode_settings(self, params):
-        """
-        Raise for settings that cannot apply in scVI mode, before any data work: ValueError for those without a meaning
-        in scVI's model or training, NotImplementedError for those scVI mode could support later.
-        """
-        batch_key = params['batch_key']
-        _check_scvi_batch_key(batch_key)
-        if batch_key in (params['categorical_covariate_keys'] or []):
-            raise ValueError(
-                f"batch_key '{batch_key}' is also in categorical_covariate_keys: in scVI mode it is the batch, so list only "
-                "the other categorical covariates there"
-            )
-        if params['adversarial']:
-            raise ValueError("scVI mode has no adversarial training: leave adversarial as None or set it to False")
-        if str(params['parameterization']).lower() != 'ksi-psi':
-            raise ValueError(
-                "parameterization chooses PIANO's NB parameterization; scVI mode uses scVI's: leave parameterization at its default"
-            )
-        if params['sparse_continuous_covariate_keys']:
-            raise NotImplementedError("scVI mode does not support sparse_continuous_covariate_keys yet: leave it as None")
-        if params['stratify_column'] is not None or params['samples_per_class'] is not None:
-            raise NotImplementedError("scVI mode does not support stratified sampling yet: leave stratify_column and samples_per_class as None")
-        defaults = inspect.signature(Composer.__init__).parameters
-        for key in SCVI_MODE_FIXED_SETTINGS:
-            if params[key] != defaults[key].default:
-                raise ValueError(f"{key} has no meaning in scVI mode, which uses scVI's own values: leave it at its default")
 
     def _init_exact(self, params):
         """Set exact, raising at creation for settings that exact scVI mode cannot honour."""
@@ -476,26 +515,19 @@ class Composer():
             raise ValueError(f"exact=True reproduces a seeded scvi-tools run, so random_seed must be an integer from 0 to "
                              f"2**32 - 1 (scvi.settings.seed), not {random_seed!r}")
 
-    def _warn_batch_key_without_effect(self):
-        """Warn that batch_key is unused in PIANO mode, where every categorical covariate is treated alike."""
-        if self.batch_key is not None:
-            warnings.warn(
-                "batch_key has no effect in mode='piano', which treats every categorical covariate alike: list the batch in "
-                "categorical_covariate_keys (batch_key is for mode='scvi')",
-                UserWarning, stacklevel=4,
-            )
-
     def _fill_mode_defaults(self, params):
         """
         Replace the settings left as None by the mode's defaults: PIANO_DEFAULTS, or scVI's (SCVI_DEFAULTS, and scVI's
         number of epochs for the training cells). Needs the training AnnDatas, for the number of cells.
         """
-        defaults = {'piano': PIANO_DEFAULTS, 'scvi': EXACT_SCVI_DEFAULTS if self.exact else SCVI_DEFAULTS}[self.mode]
+        defaults = self._get_training_plan().defaults(self.exact)
         for key, value in defaults.items():
             if params[key] is None:
                 params[key] = value
 
-        # scVI's epochs heuristic only when max_epochs is not given, since it warns about a 1-epoch default
+        # scVI's epochs heuristic only when max_epochs is not given, since it warns about a 1-epoch default. Called here
+        # rather than in the training plan's defaults, so it is looked up in this module: patching
+        # piano.utils.composer.scvi_max_epochs replaces it
         if self.mode == 'scvi' and params['max_epochs'] is None:
             params['max_epochs'] = scvi_max_epochs(sum(adata.n_obs for adata in self.adata))
 
@@ -1193,8 +1225,7 @@ class Composer():
         # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
         # epoch]} (Python floats holding float32 values); the validation metrics only when the validation set was scored
         self.history = None
-        if self.mode == 'scvi':
-            self._check_scvi_validation_cells()  # Needs early_stopping and checkpoint_epochs, which score them
+        self._get_training_plan().check_validation_cells(self)  # Needs early_stopping and checkpoint_epochs, which score them
 
         # Precision
         self.matmul_precision = self._canonicalize_matmul_precision(params['matmul_precision'])
@@ -1209,9 +1240,8 @@ class Composer():
         Training would otherwise fail with a ZeroDivisionError in the annealing schedule, or train nothing. The count
         needs only obs, so it is checked here with the training sampler's own counting, before data preparation.
         """
-        n_cells = sum(adata.n_obs for adata in self.adata)
-        if self.mode == 'scvi':
-            n_cells = scvi_split_sizes(n_cells, self.batch_size, self.drop_last)[0]  # Only the training cells
+        # The cells an epoch draws from: in scVI mode only the training cells of scVI's split
+        n_cells = self._get_training_plan().count_training_cells(sum(adata.n_obs for adata in self.adata), self.batch_size, self.drop_last)
         class_sizes = None
         if self.samples_per_class is not None:
             # Classes are matched by name across the training AnnDatas, as in the concatenated training dataset
@@ -1222,20 +1252,6 @@ class Composer():
             raise ValueError(
                 f"Training would have no batches: an epoch draws {n_cells_per_epoch} cells, fewer than batch_size={self.batch_size} "
                 f"with drop_last={self.drop_last}: lower batch_size or set drop_last=False (or raise samples_per_class with stratified sampling)"
-            )
-
-    def _check_scvi_validation_cells(self):
-        """Raise if early stopping or checkpoint_epochs in scVI mode would have no validation cells to score (fewer than about 10 cells)."""
-        n_cells = sum(adata.n_obs for adata in self.adata)
-        if self.early_stopping and scvi_split_sizes(n_cells, self.batch_size, self.drop_last)[1] == 0:
-            raise ValueError(
-                f"early_stopping in scVI mode scores the validation cells, but scVI's split of {n_cells} cells leaves none: "
-                "set early_stopping=False or train on more cells"
-            )
-        if self.checkpoint_epochs is not None and scvi_split_sizes(n_cells, self.batch_size, self.drop_last)[1] == 0:
-            raise ValueError(
-                f"checkpoint_epochs in scVI mode scores the validation cells every epoch to find the best epoch (model_best.pt), "
-                f"but scVI's split of {n_cells} cells leaves none: set checkpoint_epochs=None or train on more cells"
             )
 
     @staticmethod
@@ -2210,28 +2226,27 @@ class Composer():
             print("Warning: Data not prepared. Calling self.prepare_data()")
             self.prepare_data()
 
-        # Start from the Composer's model kwargs, then update them with covariate dimensions
+        # Start from the Composer's model kwargs, updated by the keyword arguments
         model_kwargs = {**self.model_kwargs, **model_kwargs}
-        model_kwargs['n_categorical_covariate_dims'] = self.n_categorical_covariate_dims
-        model_kwargs['n_total_covariate_dims'] = self.n_total_covariate_dims
-        model_kwargs['input_size'] = self.input_size
 
-        # Initialize model
+        # Only NB and ZINB have a model
         match self.distribution:
             case 'nb' | 'zinb':
                 pass
             case _:
                 raise NotImplementedError('ERROR: Only NB and ZINB distributions are currently supported.')
-        # Initialize model
+        # The mode's model factory draws the initial weights from torch's current RNG; its spec draws nothing
+        spec = self._get_model_spec(model_kwargs)
+        build_model = MODE_PRESETS[self.mode].build_model
         if self.random_seed is None:
-            self.model = self._build_model(model_kwargs)
+            self.model = build_model(spec)
         else:
             # Parameters are created on the CPU and moved to the device below, so only the CPU generator is seeded;
             # devices=[] leaves the CUDA generators out of the fork (and avoids fork_rng's warning on several GPUs).
             # The generator's own manual_seed is used, as torch.manual_seed would also reseed every CUDA generator
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(self.random_seed)
-                self.model = self._build_model(model_kwargs)
+                self.model = build_model(spec)
                 if self.exact:
                     # A numpy copy, which a Composer pickle may hold (see _COMPOSER_PICKLE_GLOBALS)
                     self.exact_training_rng_state = torch.random.default_generator.get_state().numpy()
@@ -2247,28 +2262,16 @@ class Composer():
 
         return self.model
 
-    def _build_model(self, model_kwargs):
-        # Build the model of the Composer's mode and parameterization, drawing its initial weights from torch's current RNG
-        if self.mode == 'scvi':
-            return self._build_scvi_model(model_kwargs)
-        match self.parameterization:
-            case 'ksi-psi':
-                return Etude(**model_kwargs)
-            case 'mu-theta':
-                return EtudeMuTheta(**model_kwargs)
-            case _:  # Checked at Composer creation; reachable for a Composer pickled before that check
-                self._canonical_parameterization(self.parameterization)
-
-    def _build_scvi_model(self, model_kwargs):
-        """
-        EtudeSCVI for the encoded categorical covariates (the batch first, then the others), the continuous covariates
-        (raw values, as scvi-tools) and the distribution.
-        """
-        n_categories = [max(self.obs_encoding_dict[key].values()) + 1 for key in self.categorical_covariate_keys]
-        return EtudeSCVI(
-            self.input_size, n_categories[0], n_categories[1:], n_hidden=model_kwargs['n_hidden'],
-            latent_size=model_kwargs['latent_size'], n_layers=model_kwargs['n_layers'], dropout_rate=model_kwargs['dropout_rate'],
-            distribution=model_kwargs['distribution'], n_continuous_cov=len(self.continuous_covariate_keys), exact=self.exact,
+    def _get_model_spec(self, model_kwargs):
+        """The ModelSpec of the encoded training data (initialize_features) and the given model kwargs."""
+        return ModelSpec(
+            input_size=self.input_size,
+            n_categories=tuple(int(max(self.obs_encoding_dict[key].values())) + 1 for key in self.categorical_covariate_keys),
+            n_continuous_covariate_dims=self.n_continuous_covariate_dims,
+            n_sparse_continuous_covariate_dims=self.n_sparse_continuous_covariate_dims,
+            model_kwargs=model_kwargs,
+            parameterization=self.parameterization,
+            exact=self.exact,
         )
 
     def deepcopy_model(self):
@@ -2285,138 +2288,11 @@ class Composer():
         keep the default there.
         """
         with self._matmul_precision_scope():
-            return self._train(early_stopping_metric)
-
-    def _train(self, early_stopping_metric):
-        if self.mode == 'scvi':
-            if early_stopping_metric != 'ref':
-                raise ValueError(
-                    "early_stopping_metric cannot be chosen in scVI mode, whose early stopping monitors the validation ELBO, "
-                    "as scVI's: leave it at its default"
-                )
-            if not self.prepared_model:
-                print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
-                self.prepare_model(**self.model_kwargs)
-            if self.exact:
-                with self._exact_random_state(), self._scvi_tools_backend_settings():
-                    return self._train_scvi()
-            return self._train_scvi()
-
-        # Check the metric before any training, checkpoint or NVTX range
-        early_stopping_metric = self._canonicalize_early_stopping_metric(early_stopping_metric)
-
-        nvtx.range_push(f"Train model")
-
-        optimizer, n_batches, n_samples = self._initialize_training()
-        compiled_train_step = self._compile_train_step()
-        prev_loss = torch.tensor(torch.inf, dtype=torch.float32, device=self.device)
-        n_epochs_no_improvement = torch.zeros((), dtype=torch.float32, device=self.device)
-
-        nvtx.range_push(f"Train epoch {0}")
-        epoch_losses = {k: torch.zeros((), dtype=torch.float32, device=self.device) for k in self.LOSS_KEYS}
-        kld_weight_ = torch.zeros((), dtype=torch.float32, device=self.device)
-        adv_weight_ = torch.zeros((), dtype=torch.float32, device=self.device)
-        best_epoch, best_loss, best_model_weights = 0, torch.tensor(torch.inf, dtype=torch.float32, device=self.device), None
-        for epoch_idx in range(self.max_epochs):
-            nvtx.range_push("Reset initial epoch losses")
-            for _ in epoch_losses.values():
-                _.zero_()
-            nvtx.range_pop()  # "Reset initial epoch losses"
-
-            nvtx.range_push(f"Train mini-batch {0}")
-            nvtx.range_push(f"Load first mini-batch")
-            for batch_idx, batch in tqdm(
-                enumerate(self.train_adata_loader),
-                desc=f"Epoch {epoch_idx}/{self.max_epochs}: ", unit="batch",
-                total=len(self.train_adata_loader)
-            ):
-                batch = batch.to(device=self.device, non_blocking=True) # For non-GPU memory modes
-                nvtx.range_pop()  # "Load first mini-batch"; "Load next mini-batch"
-
-                # Train one epoch
-                kld_weight_.fill_(self._get_warmup(epoch_idx, batch_idx, n_batches, self.min_kld_weight, self.max_kld_weight, self.n_annealing_epochs))
-                adv_weight_.fill_(self._get_warmup(epoch_idx, batch_idx, n_batches, self.min_adv_weight, self.max_adv_weight, self.n_annealing_epochs))
-                losses_dict = compiled_train_step(self.model, optimizer, batch, kld_weight=kld_weight_, adv_weight=adv_weight_)
-
-                # Track loss after .backward() is called for graph to be already detached
-                nvtx.range_push(f"Save mini-batch {batch_idx} losses")
-                for _ in losses_dict:
-                    epoch_losses[_] += losses_dict[_]
-                nvtx.range_pop()  # "Save mini-batch {batch_idx} losses"
-
-                # Batch range pop/push
-                nvtx.range_pop()  # "Train mini-batch {0}"; "Train mini-batch {batch_idx + 1}"
-                nvtx.range_push(f"Train mini-batch {batch_idx + 1}")
-                nvtx.range_push(f"Load next mini-batch")
-            # Scale every key epoch_losses was built from, not only the keys the last mini-batch returned
-            for k in self.LOSS_KEYS:
-                epoch_losses[k] /= n_samples
-            nvtx.range_pop()  # Clear "Load next mini-batch"
-            nvtx.range_pop()  # Clear "Train mini-batch {batch_idx + 1}"
-
-            self._print_epoch_losses(epoch_losses, kld_weight_, adv_weight_)
-            self._save_model_checkpoint(epoch_idx)
-            if epoch_losses[early_stopping_metric] < best_loss:
-                best_epoch = epoch_idx
-                best_loss.fill_(epoch_losses[early_stopping_metric])
-                best_model_weights = copy.deepcopy(self.model.state_dict())
-            nvtx.range_pop()  # "Train epoch {0}"; "Train epoch {epoch_idx + 1}"
-
-            if self._early_stopping(n_epochs_no_improvement, epoch_losses[early_stopping_metric], prev_loss):
-                break
-            nvtx.range_push(f"Train epoch {epoch_idx + 1}")
-        nvtx.range_pop()  # Extra "Train epoch {epoch_idx + 1}"
-        # The last epoch's weights first: the final model below is the best epoch, which can be an earlier one
-        self._save_last_model(epoch_idx)
-        # stacklevel=4 points the warning at the user's train(): user -> train -> _train -> helper
-        self._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1, stacklevel=4)
-        self._save_trained_model(best_model_weights, best_epoch=best_epoch)
-        self.best_epoch = best_epoch + 1
-        self._save_best_model(best_model_weights)
-
-        nvtx.range_pop()  # "Train model"
-
-        return self.model
+            return self._get_training_plan().train(self, early_stopping_metric)
 
     def _initialize_training(self):
-        if not self.prepared_model:
-            print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
-            self.prepare_model(**self.model_kwargs)
-
-        nvtx.range_push("Initialize training")
-
-        self._make_checkpoint_dir()
-
-        # Prepare dataloaders
-        nvtx.range_push("Prepare Dataloaders")
-        seed_worker, dataloader_generator = self.set_determinism()
-        # num_workers is 0 in GPU memory modes: _check_num_workers refuses anything else at Composer creation
-        self.train_adata_loader = DataLoader(
-            self.train_adataset, batch_size=None, num_workers=self.num_workers,
-            sampler=self._get_sampler(self.train_adataset, batch_size=self.batch_size, samples_per_class=self.samples_per_class, shuffle=self.shuffle, drop_last=self.drop_last, memory_mode=self.memory_mode),
-            worker_init_fn=seed_worker,
-            generator=dataloader_generator,
-            persistent_workers = self.num_workers > 0,
-            pin_memory=(self.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
-        )
-        # Batches and cells per epoch as the sampler draws them; with stratified sampling, an epoch has fewer than all cells
-        sampler = self.train_adata_loader.sampler
-        n_batches = len(sampler)
-        n_samples = n_batches * self.batch_size if self.drop_last else sampler.total_samples
-        nvtx.range_pop()  # "Prepare Dataloaders"
-
-        nvtx.range_push("Prepare optimizer")
-        print(f'Training started using device={self.device} and memory_mode={self.memory_mode} with up to {self.max_epochs} epochs and random seed {self.random_seed} for run version: {self.run_name}', flush=True)
-        optimizer = torch.optim.AdamW(self.model.parameters(), lr=self.lr, weight_decay=self.weight_decay)
-        self.model = self.model.to(device=self.device)
-        self.model.train()  # Set to training mode, as opposed to .eval()
-        nvtx.range_pop()  # "Prepare optimizer"
-
-        self._save_initial_weights()
-
-        nvtx.range_pop()  # "Initialize training"
-
-        return optimizer, n_batches, n_samples
+        """PIANO mode's training loader and optimizer; return the optimizer and the batches and cells per epoch (PianoTrainingPlan._initialize_training)."""
+        return PianoTrainingPlan._initialize_training(self)
 
     def _make_checkpoint_dir(self):
         """Create the checkpoint folder, outdir/checkpoints."""
@@ -2435,81 +2311,13 @@ class Composer():
     # scVI mode training
     # ======================
     def _train_scvi(self):
-        """
-        Train as scvi-tools' SCVI.train: on the training cells of scVI's split, with scVI's optimizer and the KL weight of
-        each epoch (scvi_kl_weight), and with early_stopping, score the validation set after each epoch and stop as
-        scVI's early stopping does (scvi_mode.ScviEarlyStopping). Keeps the last epoch's weights, as scVI does. With
-        checkpoint_epochs, also score the validation set every epoch and save the lowest validation ELBO's weights to
-        model_best.pt. Each epoch's metrics, computed as scvi-tools' (scvi_mode.ScviEpochMetrics), go to self.history.
-        """
-        self.best_epoch = None  # Known only when the validation ELBO is scored
-        self.history = {}
-        nvtx.range_push("Train model (scVI mode)")
-        optimizer, train_loader, validation_loader = self._initialize_scvi_training()
-        # dynamic=False: one compiled graph per minibatch shape (full and the last partial batch), both kept after epoch 0
-        compiled_train_step = self._compile_train_step(training_metric='loss', dynamic=False)
-        kld_weight = torch.zeros((), dtype=torch.float32, device=self.device)
-        early_stopping = ScviEarlyStopping(self.min_delta, self.patience)
-        # With checkpoint_epochs, the epoch of the lowest validation ELBO is kept for model_best.pt (no min_delta)
-        lowest_validation_elbo, best_model_weights = math.inf, None
-        for epoch_idx in range(self.max_epochs):
-            kld_weight.fill_(scvi_kl_weight(epoch_idx, self.n_annealing_epochs, self.min_kld_weight, self.max_kld_weight))
-            metrics = self._train_scvi_epoch(compiled_train_step, optimizer, train_loader, kld_weight, epoch_idx)
-            msg = (f"Epoch {epoch_idx} Reconstruction: {metrics['reconstruction_loss_train']:.3f}, "
-                   f"KL: {metrics['kl_local_train']:.3f}, KLD weight: {kld_weight:.6f}")
-            self._save_model_checkpoint(epoch_idx)
-            if not self.early_stopping and self.checkpoint_epochs is None:
-                self._record_history(metrics)
-                print(msg, flush=True)
-                continue
-
-            # Without early stopping the validation set is scored only to find the best epoch, so it must not use up the
-            # random numbers training draws (the posterior samples), or turning checkpoint_epochs on would change training.
-            # With early stopping it draws them, as scVI's validation does
-            metrics |= self._scvi_validation_metrics(validation_loader, kld_weight, keep_random_state=not self.early_stopping)
-            self._record_history(metrics)
-            validation_elbo = metrics['elbo_validation']
-            print(f"{msg}, Validation ELBO: {validation_elbo:.3f}", flush=True)
-            if self.checkpoint_epochs is not None and validation_elbo < lowest_validation_elbo:
-                lowest_validation_elbo, self.best_epoch = validation_elbo, epoch_idx + 1
-                best_model_weights = copy.deepcopy(self.model.state_dict())
-            if self.early_stopping:
-                early_stopping.record(validation_elbo)
-            if self.early_stopping and early_stopping.should_stop():
-                reason = (f'No improvement of the validation ELBO in the last {self.patience} epochs'
-                          if early_stopping.last_elbo_is_finite else 'The validation ELBO is not finite')
-                print(f'{reason}. Early stopping', flush=True)
-                break
-        self._save_last_model(epoch_idx)
-        # stacklevel=5 points the warning at the user's train(): user -> train -> _train -> _train_scvi -> helper
-        self._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1, stacklevel=5)
-        self._save_trained_model(copy.deepcopy(self.model.state_dict()))
-        print(f'Model of the last epoch ({epoch_idx}) saved to {self.checkpoint_path}/model_checkpoint.pt', flush=True)
-        self._save_best_model(best_model_weights)
-        nvtx.range_pop()  # "Train model (scVI mode)"
-
-        return self.model
+        """Train in scVI mode (ScviTrainingPlan._train_epochs): called by ScviTrainingPlan.train, inside its random state and backend settings."""
+        return ScviTrainingPlan._train_epochs(self)
 
     def _record_history(self, metrics):
         """Append an epoch's metrics (name: value) to self.history, which holds a list of per-epoch values per name."""
         for name, value in metrics.items():
             self.history.setdefault(name, []).append(value)
-
-    @contextmanager
-    def _exact_random_state(self):
-        """
-        Exact scVI mode: inside the with block, torch's CPU generator is in its state after building the model
-        (prepare_model) and this device's CUDA generator is seeded with random_seed, as after scvi.settings.seed and
-        scvi.model.SCVI(...): training draws (shuffling, dropout, posterior samples) then follow scvi-tools'. The caller's
-        generators are restored on exit, so training is repeatable and leaves the caller's random state unchanged.
-        """
-        cuda_devices = [torch.device(self.device)] if torch.device(self.device).type == 'cuda' else []
-        with torch.random.fork_rng(devices=cuda_devices):
-            torch.random.default_generator.set_state(torch.from_numpy(self.exact_training_rng_state))
-            if cuda_devices:
-                with torch.cuda.device(cuda_devices[0]):
-                    torch.cuda.manual_seed(self.random_seed)
-            yield
 
     @contextmanager
     def _scvi_tools_backend_settings(self):
@@ -2527,32 +2335,6 @@ class Composer():
         finally:
             torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = caller_settings[:2]
             torch.use_deterministic_algorithms(caller_settings[2], warn_only=caller_settings[3])
-
-    def _initialize_scvi_training(self):
-        """Split the cells as scVI does (train_indices, validation_indices), then build their loaders and the optimizer."""
-        self._make_checkpoint_dir()
-
-        # scVI's split; the validation loader reads its cells in order, as scVI's does
-        self.train_indices, self.validation_indices = scvi_split(len(self.train_adataset), self.batch_size, self.drop_last, self.random_seed)
-        if self.exact:
-            # Not reseeded: training goes on from the random state of _exact_random_state
-            train_loader = self._get_exact_subset_loader(self.train_indices, shuffle=True, drop_last=self.drop_last)
-            validation_loader = self._get_exact_subset_loader(self.validation_indices, shuffle=False, drop_last=False)
-        else:
-            seed_worker, dataloader_generator = self.set_determinism()
-            train_loader = self._get_subset_loader(self.train_indices, self.shuffle, self.drop_last, seed_worker, dataloader_generator)
-            validation_loader = self._get_subset_loader(self.validation_indices, False, False, seed_worker, dataloader_generator)
-
-        print(
-            f'Training in scVI mode on {len(self.train_indices)} cells ({len(self.validation_indices)} for validation) using '
-            f'device={self.device} and memory_mode={self.memory_mode} with up to {self.max_epochs} epochs and random seed '
-            f'{self.random_seed} for run version: {self.run_name}', flush=True,
-        )
-        self.model = self.model.to(device=self.device)
-        self.model.train()
-        optimizer = self._scvi_optimizer()
-        self._save_initial_weights()
-        return optimizer, train_loader, validation_loader
 
     def _get_subset_loader(self, indices, shuffle, drop_last, worker_init_fn, generator):
         """DataLoader over the given cells of the training dataset, in minibatches of batch_size."""
@@ -2583,8 +2365,8 @@ class Composer():
         )
 
     def _scvi_optimizer(self):
-        """scVI's optimizer: Adam (weight decay as an L2 penalty in the gradient, not AdamW's decoupled decay), with scVI's epsilon."""
-        return torch.optim.Adam(self.model.parameters(), lr=self.lr, eps=SCVI_ADAM_EPS, weight_decay=self.weight_decay)
+        """scVI's optimizer for the model (ScviTrainingPlan._build_optimizer)."""
+        return ScviTrainingPlan._build_optimizer(self)
 
     def _train_scvi_epoch(self, train_step, optimizer, train_loader, kld_weight, epoch_idx):
         """
@@ -2722,7 +2504,9 @@ class Composer():
             warnings.warn(
                 "model_best.pt was not saved: the validation ELBO was not finite (NaN or infinite) in any epoch, so there "
                 f"is no best epoch (best_epoch stays None). The last epoch's weights are in {self.checkpoint_path}/model_last.pt",
-                UserWarning, stacklevel=5,
+                # stacklevel=6 points the warning at the user's train(): user -> Composer.train -> ScviTrainingPlan.train ->
+                # Composer._train_scvi -> ScviTrainingPlan._train_epochs -> this
+                UserWarning, stacklevel=6,
             )
             return
         torch.save(best_model_weights, f'{self.checkpoint_path}/model_best.pt')
@@ -2951,14 +2735,8 @@ class Composer():
         epoch, batch_idx=0, n_batches=1,
         min_weight=0, max_weight=1.0, n_annealing_epochs=400,
     ):
-        # Without annealing epochs, use max_weight from the start
-        if n_annealing_epochs == 0:
-            return max_weight
-        training_progress = epoch + (batch_idx / n_batches)
-
-        # Use a linear beta-annealing schedule, holding max_weight once annealing is done (training may run longer)
-        annealed_fraction = min(training_progress / n_annealing_epochs, 1.0)
-        return min_weight + annealed_fraction * (max_weight - min_weight)
+        """PIANO mode's KL or adversary weight at a minibatch of an epoch (PianoTrainingPlan._get_warmup)."""
+        return PianoTrainingPlan._get_warmup(epoch, batch_idx, n_batches, min_weight, max_weight, n_annealing_epochs)
 
     def _set_adataset_builder(
         self,

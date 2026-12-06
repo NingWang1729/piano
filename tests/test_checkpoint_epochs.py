@@ -190,6 +190,17 @@ def test_no_warning_when_every_listed_epoch_is_saved(tmp_path, mode):
     assert not [w for w in caught if 'were not saved' in str(w.message)]
 
 
+@pytest.mark.parametrize('mode, exact', [('piano', False), ('scvi', False), ('scvi', True)],
+                         ids=['piano', 'scvi', 'exact_scvi'])
+def test_unsaved_checkpoint_epochs_warning_points_at_the_train_call(tmp_path, mode, exact):
+    # Coverage: the warning names the user's train() line (here, in this file), whichever mode's training loop warns
+    pianist = make_composer(tmp_path, mode, checkpoint_epochs=[1, 3], exact=exact)
+    pianist.max_epochs = 2
+    with pytest.warns(UserWarning, match='were not saved') as record:
+        pianist.train()
+    assert [warning.filename for warning in record if 'were not saved' in str(warning.message)] == [__file__]
+
+
 # ---------------------------------------------------------------------------
 # Training on from model_last.pt, as the README shows: a new Composer with a new outdir
 # ---------------------------------------------------------------------------
@@ -336,6 +347,28 @@ def test_scvi_mode_without_a_finite_validation_elbo_warns_and_skips_model_best(t
     assert pianist.trained_model
     assert pianist.best_epoch is None
     assert saved_weight_files(tmp_path) == {'model_epochs=1.pt', 'model_last.pt', 'model_checkpoint.pt'}
+
+
+@pytest.mark.parametrize('exact', [False, True], ids=['scvi', 'exact_scvi'])
+def test_scvi_mode_non_finite_validation_elbo_warning_points_at_the_train_call(tmp_path, exact):
+    # Coverage: the warning that model_best.pt was not saved names the user's train() line (here, in this file)
+    pianist = make_composer(tmp_path, 'scvi', checkpoint_epochs=[1], exact=exact)
+    pianist.initialize_features()
+    pianist.prepare_data()
+    pianist.prepare_model(**pianist.model_kwargs)
+
+    # A NaN validation ELBO in every epoch, as in the test above
+    training_step = pianist.model.training_step
+    def training_step_with_nan_validation(batch, kld_weight, adv_weight):
+        losses = training_step(batch, kld_weight, adv_weight)
+        if not pianist.model.training:
+            losses['reconstruction'] = losses['reconstruction'] + float('nan')
+        return losses
+    pianist.model.training_step = training_step_with_nan_validation
+
+    with pytest.warns(UserWarning, match='model_best.pt') as record:
+        pianist.train()
+    assert [warning.filename for warning in record if 'model_best.pt' in str(warning.message)] == [__file__]
 
 
 @pytest.mark.parametrize('mode', MODES)
