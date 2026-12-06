@@ -86,13 +86,13 @@ def test_piano_mode_keeps_its_own_defaults(tmp_path):
     assert {k: pianist.model_kwargs[k] for k in ('n_hidden', 'n_layers', 'latent_size', 'adversarial')} == {
         'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'adversarial': True,
     }
-    assert (pianist.lr, pianist.weight_decay, pianist.max_kld_weight, pianist.max_epochs) == (2e-4, 0.0, 0.5, 50)
-    assert (pianist.n_annealing_epochs, pianist.batch_size, pianist.drop_last) == (200, 512, True)
+    assert (pianist.lr, pianist.weight_decay, pianist.max_kld_weight, pianist.max_epochs) == (2e-4, 0.0, 1.0, 50)
+    assert (pianist.n_annealing_epochs, pianist.batch_size, pianist.drop_last) == (400, 512, True)
     assert (pianist.early_stopping, pianist.min_delta, pianist.patience) == (False, 1.0, 5)
     assert pianist.matmul_precision == 'high'
 
 
-@pytest.mark.parametrize('mode, expected', [('piano', (200, 512, 'high')), ('scvi', (400, 512, 'high'))])
+@pytest.mark.parametrize('mode, expected', [('piano', (400, 512, 'high')), ('scvi', (400, 512, 'high'))])
 def test_none_gives_the_modes_default(tmp_path, mode, expected):
     # None passed explicitly means the mode's default, as when the setting is left out
     kwargs = {'mode': mode, 'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}

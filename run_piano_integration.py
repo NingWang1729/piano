@@ -167,6 +167,7 @@ def main(args):
             min_adv_weight=args.min_adv_weight,
             max_adv_weight=args.max_adv_weight,
             n_annealing_epochs=args.n_annealing_epochs,
+            n_adv_annealing_epochs=args.n_adv_annealing_epochs,
             lr=args.lr,
             weight_decay=args.weight_decay,
             num_workers=num_workers,
@@ -268,7 +269,8 @@ if __name__ == '__main__':
     parser.add_argument("--max_kld_weight", type=float, default=None, help=f"Max KLD beta-annealing weight. Default = {PIANO_DEFAULTS['max_kld_weight']} (scVI mode: {SCVI_DEFAULTS['max_kld_weight']})")
     parser.add_argument("--min_adv_weight", type=float, default=0.50, help="Min ADV beta-annealing weight. Default = 0.50")
     parser.add_argument("--max_adv_weight", type=float, default=0.50, help="Max ADV beta-annealing weight. Default = 0.50")
-    parser.add_argument("--n_annealing_epochs", type=int, default=None, help=f"Number of epochs for beta annealing. Default = {PIANO_DEFAULTS['n_annealing_epochs']} (scVI mode: {SCVI_DEFAULTS['n_annealing_epochs']})")
+    parser.add_argument("--n_annealing_epochs", type=int, default=None, help=f"Number of epochs for KL (beta) annealing. Default = {PIANO_DEFAULTS['n_annealing_epochs']} (scVI mode: {SCVI_DEFAULTS['n_annealing_epochs']})")
+    parser.add_argument("--n_adv_annealing_epochs", type=int, default=None, help=f"Number of epochs over which the ADV weight warms up from its min to its max. Default = {PIANO_DEFAULTS['n_adv_annealing_epochs']} (scVI mode has no adversary: an error if given)")
     parser.add_argument("--lr", type=float, default=None, help=f"Learning rate. Default = {PIANO_DEFAULTS['lr']} (scVI mode: {SCVI_DEFAULTS['lr']})")
     parser.add_argument("--weight_decay", type=float, default=None, help=f"Weight decay. Default = {PIANO_DEFAULTS['weight_decay']} (scVI mode: {SCVI_DEFAULTS['weight_decay']})")
     parser.add_argument("--early_stopping", type=str, default=None, help=f"Use early stopping (True/False). Default = {PIANO_DEFAULTS['early_stopping']} (scVI mode: {SCVI_DEFAULTS['early_stopping']})")
