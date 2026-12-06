@@ -48,6 +48,7 @@ from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics, s
 # Re-exported for the command-line scripts and users, who import PIANO_DEFAULTS from here
 from piano.utils.training_plans import PIANO_DEFAULTS  # noqa: F401
 from piano.utils.training_plans import PianoTrainingPlan, ScviTrainingPlan
+from piano.utils.preprocessing import _check_adata_has_layer, _get_counts_matrix
 
 # Modes a Composer trains in (mode=..., any case): PIANO's model, or scVI's (see Composer.__init__)
 MODES = ('piano', 'scvi')
@@ -309,6 +310,14 @@ MODE_PRESETS = {
 }
 
 
+# Defaults of the Composer attributes added since piano 0.2.x, which __setstate__ fills in for Composers pickled before
+# they existed. This is the mechanism for new attributes: add each with the value that keeps an older Composer's behaviour
+NEW_ATTRIBUTE_DEFAULTS = {
+    'layer': None,  # Counts from X
+    '_holds_own_training_adatas': False,  # Pickled Composers hold no training AnnDatas
+}
+
+
 class Composer():
     # Composers pickled before exact scVI mode existed were not exact
     exact = False
@@ -321,8 +330,9 @@ class Composer():
     def __init__(
         self,
 
-        # Training data: AnnData objects (read with read_h5ad(path, backed='r') for memory_mode='backed'). adata.X holds raw
-        # counts, which must be finite and non-negative: in-memory counts are checked here, backed counts are not (see _check_adata)
+        # Training data: AnnData objects (read with read_h5ad(path, backed='r') for memory_mode='backed'). adata.X (or the
+        # layer given by layer) holds raw counts, which must be finite and non-negative: in-memory counts are checked here,
+        # backed counts are not (see _check_adata)
         adata: Union[ad.AnnData | List[ad.AnnData]],
 
         # Composer arguments
@@ -371,6 +381,11 @@ class Composer():
         # memory: do not change adata.X in place while using the Composer. copy_adata=True copies the counts too, so
         # nothing is shared. Views are always copied.
         copy_adata: bool = False,
+        # The layer of every training and query AnnData that holds the raw counts (adata.layers[layer]), checked as adata.X
+        # would be; None (default) uses adata.X. The Composer's own AnnData takes the layer as its X, shared or copied as
+        # adata.X would be (when shared, do not change the layer in place). A missing layer is a ValueError at creation
+        # (for a query, at the call). Backed mode reads counts from X on disk, so a layer there is a ValueError
+        layer: str | None = None,
 
         # Model kwargs
         # Settings left as None take their mode's default (PIANO's, then scVI's)
@@ -449,6 +464,7 @@ class Composer():
         self._init_exact(self._init_params)
         self._init_pipeline_flags()
         self._init_hardware(self._init_params)
+        self._init_layer(self._init_params)  # Before _init_data_config: backed mode's layer error comes before the data checks
         self._init_data_config(self._init_params)
         self._fill_mode_defaults(self._init_params)
         self._init_training_genes(self._init_params)
@@ -553,6 +569,23 @@ class Composer():
             if self.compile_model:
                 self._check_cpp_compiler()
 
+    def _init_layer(self, params):
+        """Set the counts layer, raising before any data check if it is not a layer name or the memory mode cannot read it."""
+        self.layer = params['layer']
+        if self.layer is not None and not isinstance(self.layer, str):
+            raise ValueError(
+                f"layer must be the name of the layer that holds the raw counts (a str), or None to use X, not {self.layer!r}"
+            )
+        self._check_layer_memory_mode(self.memory_mode)
+
+    def _check_layer_memory_mode(self, memory_mode):
+        """Raise if memory_mode cannot read counts from the Composer's layer: backed mode reads them from X on disk."""
+        if self.layer is not None and memory_mode == 'backed':
+            raise ValueError(
+                f"layer={self.layer!r} cannot be used with memory_mode='backed': backed mode reads counts from X on disk: "
+                "write the counts layer to X, or use an in-memory memory mode"
+            )
+
     def _fall_back_to_cpu_memory_mode(self, stacklevel, warning=MEMORY_MODE_FALLBACK_WARNING):
         """
         Without a CUDA GPU, switch a GPU memory mode to the CPU memory mode with the same data layout ('GPU' to 'CPU',
@@ -646,6 +679,8 @@ class Composer():
             self.adata = list(params['adata'])
         else:
             self.adata = [params['adata']]
+        # The caller's AnnDatas, until initialize_features replaces them by the Composer's own (counts in X)
+        self._holds_own_training_adatas = False
         for index, adata in enumerate(self.adata):
             self._check_adata(adata, index)
         # In scVI mode the batch comes first among the categorical covariates: first block of the augmented matrix
@@ -722,8 +757,9 @@ class Composer():
 
         An AnnData with zero cells is refused in every memory mode.
 
-        In-memory counts are checked for NaN, infinite and negative values. Backed counts are not checked, as that would
-        read the whole file; invalid backed counts fail at the first batch that holds them, with an error from torch.
+        In-memory counts (adata.X, or the Composer's layer) are checked for NaN, infinite and negative values, after
+        checking that the layer exists. Backed counts are not checked, as that would read the whole file; invalid backed
+        counts fail at the first batch that holds them, with an error from torch.
         """
         if not isinstance(adata, ad.AnnData):
             raise TypeError(
@@ -734,10 +770,11 @@ class Composer():
         if memory_mode is None:
             memory_mode = self.memory_mode
         self._check_adata_memory_mode(adata, index, memory_mode)
+        _check_adata_has_layer(adata, f'adata {index}', self.layer)
         if adata.isbacked:
             _check_backed_view_keeps_cells(adata, f'adata {index}')
         else:
-            self._check_count_values(adata.X, index)
+            self._check_count_values(_get_counts_matrix(adata, self.layer), index, self.layer)
 
     @staticmethod
     def _check_adata_has_cells(adata, index):
@@ -770,14 +807,15 @@ class Composer():
             )
 
     @staticmethod
-    def _check_count_values(X, index):
+    def _check_count_values(counts, index, layer):
         """
-        Raise an error if counts hold NaN, infinite or negative values, which the count likelihood cannot model.
+        Raise an error if counts (adata.X of adata index, or its layers[layer]) hold NaN, infinite or negative values,
+        which the count likelihood cannot model.
 
         Without this check they fail at the first batch with an error from torch about the encoder's Normal distribution,
         or, where sparse memory modes store counts as uint16, are silently turned into other counts (NaN to 0, -1 to 65535).
         """
-        values = X.data if issparse(X) else np.asarray(X)  # Sparse matrices: only the stored values; zeros are valid
+        values = counts.data if issparse(counts) else np.asarray(counts)  # Sparse matrices: only the stored values; zeros are valid
         if values.size == 0:
             return
 
@@ -785,9 +823,10 @@ class Composer():
         lowest, highest = values.min(), values.max()
         if np.isnan(lowest) or lowest < 0 or np.isinf(highest):
             n_nan, n_inf, n_negative = np.isnan(values).sum(), np.isinf(values).sum(), (values < 0).sum()
+            source = 'X' if layer is None else f'layers[{layer!r}]'
             raise ValueError(
-                f"adata {index}.X has {n_nan} NaN, {n_inf} infinite and {n_negative} negative values, but piano models counts, "
-                "which must be finite and non-negative: check that adata.X holds raw counts, not normalized, log-transformed or scaled data"
+                f"adata {index}.{source} has {n_nan} NaN, {n_inf} infinite and {n_negative} negative values, but piano models counts, "
+                f"which must be finite and non-negative: check that adata.{source} holds raw counts, not normalized, log-transformed or scaled data"
             )
 
     def _check_categorical_covariates(self, adata, index):
@@ -1369,6 +1408,10 @@ class Composer():
         # state['model'] = None  # Not removing model to improve user convenience
 
         return state
+
+    def __setstate__(self, state):
+        # Composers pickled by older versions lack the attributes added since: they get the defaults that keep their behaviour
+        self.__dict__.update({**NEW_ATTRIBUTE_DEFAULTS, **state})
 
     def __getstate__(self):
         state = self._state_without_data()
@@ -2151,13 +2194,14 @@ class Composer():
         # A view re-slices its parent on every read and follows edits to it, so it is copied (materialized)
         return not (self.copy_adata or self.memory_mode == 'backed' or adata.is_view)
 
-    def _build_training_adata(self, adata):
+    def _build_training_adata(self, adata, layer):
         """
-        Return the Composer's own AnnData for in-memory training AnnData adata, with only X, obs and var: the counts are
-        shared with adata if _is_sharing_counts, else copied.
+        Return the Composer's own AnnData for in-memory training AnnData adata, with only X, obs and var. X holds adata's
+        counts (adata.X, or adata.layers[layer] if layer is not None): shared with adata if _is_sharing_counts, else copied.
         """
         # Each dataset stores its own copy of the counts (to_stored_dense, to_stored_csr), so training never changes them
-        X = adata.X if self._is_sharing_counts(adata) else adata.X.copy()
+        counts = _get_counts_matrix(adata, layer)
+        X = counts if self._is_sharing_counts(adata) else counts.copy()
         # obs and var are always the Composer's own: SparseCPU datasets read obs on every batch, so caller edits must not reach them
         return ad.AnnData(X=X, obs=adata.obs.copy(), var=adata.var.copy())
 
@@ -2171,7 +2215,10 @@ class Composer():
         # read these genes in this order (BackedAnnDataset.set_var_subset)
         self.var_names = self.adata[0].var_names.copy()
         if self.memory_mode != 'backed':
-            self.adata = [self._build_training_adata(adata) for adata in self.adata]
+            # The caller's AnnDatas hold the counts in the layer; the Composer's own, from an earlier call, in X
+            layer = None if self._holds_own_training_adatas else self.layer
+            self.adata = [self._build_training_adata(adata, layer) for adata in self.adata]
+            self._holds_own_training_adatas = True
         self.input_size = len(self.var_names)
 
         # Encode covariates
@@ -2590,8 +2637,12 @@ class Composer():
         # The builder binds the Composer's stratify_column for training; queries override it with None, since only
         # training samples by class, and a query may lack the column or hold NaN in it
         if memory_mode != 'backed':
+            if self.layer is not None:
+                # The builders read counts from X: an AnnData whose X is the query's layer, not copied (the builders copy
+                # it). obs and var stay the caller's, as for a query without a layer: the query dataset lives only for this call
+                adata = ad.AnnData(X=_get_counts_matrix(adata, self.layer), obs=adata.obs, var=adata.var)
             if not (len(adata.var_names) == len(self.var_names) and (adata.var_names == self.var_names).all()):
-                # adata.X is is copied by _adataset_builder, so passing in a subset view is necessary and sufficient
+                # _adataset_builder copies X (the query's layer, if any), so passing in a subset view is necessary and sufficient
                 print(f"Warning: Subsetting genes to var_names used in training")
                 adata = adata[:, self.var_names]
             adataset = self._adataset_builder(adata, stratify_column=None)
@@ -2609,6 +2660,7 @@ class Composer():
         Check a query adata with the same checks as training data, for memory_mode (already resolved), before any
         dataset is built or any state changes.
         """
+        self._check_layer_memory_mode(memory_mode)  # First: a backed query cannot read the layer, whatever adata is
         self._check_adata(adata, 'query', memory_mode)
         # The query must have every training gene, checked here so the message is the same in every memory mode
         # (backed's BackedAnnDataset.set_var_subset stays as a fallback for the dataset used on its own)
