@@ -93,7 +93,7 @@ def test_sparse_cuda_matrix_correctness(csr_kwargs, expected_idx_dtype):
 
 
 # ---------------------------------------------------------------------------
-# Output row offsets past 2^31 (SCRUM-116)
+# Output row offsets past 2^31
 #
 #   The kernel writes row m of the dense (M, ncols) output at offset m * ncols.
 #   With 32770 rows of 65535 columns the last row starts at
@@ -165,7 +165,7 @@ EXPAND_PAST_INT32_SCRIPT = textwrap.dedent('''
 ''')
 
 
-# Opt-in (large_gpu, left out of default runs by pyproject.toml): run it with `pytest -m large_gpu` in its own MIG job
+# Opt-in (large_gpu, left out of default runs by pyproject.toml): run it with `pytest -m large_gpu` in its own GPU job
 # whenever triton_sparse.py or the SparseGPU code changes. Selected on a GPU without enough free memory, it fails
 # rather than skips, so a run that was meant to cover it never passes silently without it
 @pytest.mark.large_gpu

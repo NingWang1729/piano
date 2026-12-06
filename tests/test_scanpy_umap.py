@@ -51,7 +51,7 @@ def n_connected_components(adata):
 
 # ---------------------------------------------------------------------------
 # umap-learn uses ARPACK (eigsh) below 2M cells per connected component, whose n x sqrt(n) Lanczos vectors overflow its
-# 32-bit indices from ~1.66M cells: a segmentation fault (SCRUM-199). piano's copy uses lobpcg there instead
+# 32-bit indices from ~1.66M cells: a segmentation fault. piano's copy uses lobpcg there instead
 # (fails before this change: piano.utils.scanpy_umap did not exist)
 # ---------------------------------------------------------------------------
 def first_overflowing_size(dim):

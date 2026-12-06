@@ -1,6 +1,6 @@
 """
 scanpy's UMAP (sc.tl.umap) with umap-learn's spectral start, as piano's own copy, so the command line's CPU UMAPs do not
-crash on large connected components (SCRUM-199).
+crash on large connected components.
 
 umap-learn 0.5.12 starts the layout of each connected component from its spectral embedding, computed with ARPACK
 (scipy's eigsh) below 2,000,000 cells with sqrt(n) Lanczos vectors: a work array of n x sqrt(n) values. From about

@@ -34,7 +34,7 @@ SCANPY_PYNNDESCENT_MIN_CELLS = 8_192
 
 # ---------------------------------------------------------------------------
 # pynndescent 0.7.0 returns a csr_array that scanpy 1.11 cannot read (`getnnz`), so every CPU sc.pp.neighbors on
-# 8,192 cells or more failed, as in the command line's UMAPs (SCRUM-198). piano pins pynndescent below 0.7
+# 8,192 cells or more failed, as in the command line's UMAPs. piano pins pynndescent below 0.7
 # (fails before this change: pynndescent was not declared at all)
 # ---------------------------------------------------------------------------
 def test_pyproject_pins_pynndescent_below_0_7():
