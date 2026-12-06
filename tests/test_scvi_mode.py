@@ -68,7 +68,7 @@ def make_composer(tmp_path, adata=None, **kwargs):
 def test_scvi_mode_uses_scvi_defaults(tmp_path):
     pianist = Composer(make_adata(), mode='scvi', batch_key='batch', memory_mode='CPU', outdir=str(tmp_path))
     assert {k: pianist.model_kwargs[k] for k in ('n_hidden', 'n_layers', 'latent_size', 'adversarial')} == {
-        'n_hidden': 512, 'n_layers': 4, 'latent_size': 10, 'adversarial': False,  # 4 x 512, not scvi-tools' 1 x 128
+        'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'adversarial': False,  # Not scvi-tools' 1 x 128 / 10
     }
     assert (pianist.lr, pianist.weight_decay, pianist.min_kld_weight, pianist.max_kld_weight) == (1e-3, 1e-6, 0.0, 1.0)
     assert (pianist.n_annealing_epochs, pianist.batch_size, pianist.drop_last) == (400, 512, False)  # scvi-tools: 128
@@ -84,7 +84,7 @@ def test_piano_mode_keeps_its_own_defaults(tmp_path):
     # default batch of 512
     pianist = Composer(make_adata(n_cells=600), categorical_covariate_keys=['batch'], memory_mode='CPU', outdir=str(tmp_path))
     assert {k: pianist.model_kwargs[k] for k in ('n_hidden', 'n_layers', 'latent_size', 'adversarial')} == {
-        'n_hidden': 512, 'n_layers': 4, 'latent_size': 32, 'adversarial': True,
+        'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'adversarial': True,
     }
     assert (pianist.lr, pianist.weight_decay, pianist.max_kld_weight, pianist.max_epochs) == (2e-4, 0.0, 0.5, 50)
     assert (pianist.n_annealing_epochs, pianist.batch_size, pianist.drop_last) == (200, 512, True)

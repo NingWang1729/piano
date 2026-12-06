@@ -40,9 +40,20 @@ CLI_ENTRY_POINTS = {
     'piano': [sys.executable, '-m', 'piano', '--help'],
     'run_piano_integration': [sys.executable, os.path.join(REPO_ROOT, 'run_piano_integration.py'), '--help'],
 }
-# The 0.2.0 defaults that both CLIs' --help must show
-DEFAULTS = {'n_hidden': 512, 'n_layers': 4, 'max_kld_weight': 0.5, 'batch_size': 512, 'min_adv_weight': 0.5,
-            'max_adv_weight': 0.5, 'lr': 2e-4, 'max_epochs': 50}
+# The PIANO-mode defaults that both CLIs' --help must show (the network since 0.3.0, the rest since 0.2.0)
+DEFAULTS = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'max_kld_weight': 0.5, 'batch_size': 512,
+            'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'lr': 2e-4, 'max_epochs': 50}
+# The default network of every mode since 0.3.0: 3 hidden layers of 256 units and 32 latent dimensions
+NETWORK = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32}
+# The default network of 0.2.x, which Composers saved then keep: 4 x 512, with 32 latent dimensions (PIANO mode) or 10
+OLD_NETWORKS = {'piano': {'n_hidden': 512, 'n_layers': 4, 'latent_size': 32},
+                'scvi': {'n_hidden': 512, 'n_layers': 4, 'latent_size': 10}}
+# Composer arguments of each mode (exact scVI mode needs a seed); the batch is a covariate in PIANO mode
+MODE_KWARGS = {
+    'piano': {'categorical_covariate_keys': ['batch']},
+    'scvi': {'mode': 'scvi', 'batch_key': 'batch'},
+    'exact_scvi': {'mode': 'scvi', 'exact': True, 'batch_key': 'batch', 'random_seed': 0},
+}
 N_ANNEALING_EPOCHS = 200  # Composer default; the CLIs' --n_annealing_epochs already defaulted to 200
 
 
@@ -60,36 +71,39 @@ def make_adata(n_cells=300, seed=0):
 # ---------------------------------------------------------------------------
 # Composer and model defaults
 # ---------------------------------------------------------------------------
-def test_default_architecture_is_4_layers_of_512(tmp_path):
-    # batch_size is passed so the 300 cells give batches; only the architecture is left to its default
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       batch_size=SMALL_BATCH, deterministic=False, outdir=str(tmp_path))
-    assert (pianist.model_kwargs['n_hidden'], pianist.model_kwargs['n_layers']) == (DEFAULTS['n_hidden'], DEFAULTS['n_layers'])
-    model = pianist.prepare_model()
-    # Previously 3 hidden layers of 256 units
-    assert (model.n_hidden, model.n_layers) == (DEFAULTS['n_hidden'], DEFAULTS['n_layers'])
+@pytest.mark.parametrize('mode', list(MODE_KWARGS))
+def test_default_network_is_3_layers_of_256_with_32_latent_dimensions(tmp_path, mode):
+    # In every mode (previously 4 x 512, with 32 latent dimensions in PIANO mode and 10 in scVI mode). batch_size is
+    # passed so the 300 cells give batches; only the network is left to its default. One epoch, for the latent's width
+    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH, max_epochs=1,
+                       deterministic=False, outdir=str(tmp_path), **MODE_KWARGS[mode])
+    assert {key: pianist.model_kwargs[key] for key in NETWORK} == NETWORK
+    pianist.run_pipeline()
+    assert (pianist.model.n_hidden, pianist.model.n_layers, pianist.model.latent_size) == (256, 3, 32)
+    assert pianist.get_latent_representation().shape == (300, 32)
 
 
 @pytest.mark.parametrize('model_class', [Etude, EtudeMuTheta])
 def test_model_class_defaults_match_the_composer(model_class):
-    # Users who build the model directly get the Composer's default architecture (previously 3 x 256)
+    # Users who build the model directly get the Composer's default network (previously 4 x 512)
     parameters = inspect.signature(model_class.__init__).parameters
-    assert (parameters['n_hidden'].default, parameters['n_layers'].default) == (DEFAULTS['n_hidden'], DEFAULTS['n_layers'])
+    assert {key: parameters[key].default for key in NETWORK} == NETWORK
 
 
-def test_saved_composer_keeps_its_architecture(tmp_path):
-    # Coverage: a Composer saved with a non-default architecture loads with it, with or without the checkpoint.
-    # The pickle and checkpoint are written to this test's temporary directory
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       n_hidden=256, n_layers=3, batch_size=SMALL_BATCH, max_epochs=1, deterministic=False,
-                       outdir=str(tmp_path))
+@pytest.mark.parametrize('mode', list(OLD_NETWORKS))
+def test_saved_composer_keeps_its_network(tmp_path, mode):
+    # Coverage only (passes before the default changed): a Composer saved with the 0.2.x default network, here passed
+    # explicitly, loads with it, with or without the checkpoint. The pickle and checkpoint go to the temporary directory
+    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH, max_epochs=1,
+                       deterministic=False, outdir=str(tmp_path), **MODE_KWARGS[mode], **OLD_NETWORKS[mode])
     pianist.run_pipeline()
     pianist.save(tmp_path / 'pianist.pkl')
     checkpoint = f'{pianist.checkpoint_path}/model_checkpoint.pt'
+    expected = OLD_NETWORKS[mode]
     for loaded in [Composer.load(tmp_path / 'pianist.pkl'),
                    Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=checkpoint)]:
-        assert (loaded.model.n_hidden, loaded.model.n_layers) == (256, 3)
-        assert loaded.get_latent_representation(make_adata()).shape == (300, pianist.model_kwargs['latent_size'])
+        assert (loaded.model.n_hidden, loaded.model.n_layers) == (expected['n_hidden'], expected['n_layers'])
+        assert loaded.get_latent_representation(make_adata()).shape == (300, expected['latent_size'])
 
 
 def test_default_max_kld_weight_is_05(tmp_path):
@@ -205,11 +219,21 @@ def cli_help(request):
 
 @pytest.mark.parametrize('option', list(DEFAULTS))
 def test_cli_help_shows_the_new_defaults(cli_help, option):
-    # Previously Default = 256, 3, 0.25, 1.00 and 1.00, --batch_size and --lr named no default (128, 2e-4), and --max_epochs
-    # named none (200)
+    # Before 0.2.0 Default = 256, 3, 0.25, 1.00 and 1.00, --batch_size and --lr named no default (128, 2e-4), and
+    # --max_epochs named none (200); in 0.2.x the network was 4 x 512
     default = get_help_default(cli_help, option)
     assert default is not None, f'the help of --{option} names no default'
     assert float(default) == DEFAULTS[option]
+
+
+@pytest.mark.parametrize('option', list(NETWORK))
+def test_cli_help_shows_the_scvi_mode_network(cli_help, option):
+    # scVI mode has PIANO mode's network too (previously 4 x 512 with 10 latent dimensions). The help is joined into
+    # one line and searched up to the next option
+    text = ' '.join(cli_help.split())
+    match = re.search(rf'--{option} {option.upper()} (?:(?! --).)*?\(scVI mode: (\d+)\)', text)
+    assert match, f'the help of --{option} names no scVI-mode default'
+    assert int(match.group(1)) == NETWORK[option]
 
 
 def test_cli_help_shows_compile_model_default(cli_help):

@@ -23,14 +23,16 @@ import numpy as np
 import torch
 
 # Composer settings in scVI mode (Composer(mode='scvi')) when not passed: those of scvi.model.SCVI and its train() in
-# scvi-tools 1.4.2, except the architecture, the batch size and the matmul precision (larger and faster, with equivalent
-# results). max_epochs is scvi_max_epochs(number of cells). The Composer trains on every gene it is given in both modes,
-# as scVI does
+# scvi-tools 1.4.2, except the architecture (PIANO mode's), the batch size and the matmul precision (larger and faster,
+# with equivalent results). max_epochs is scvi_max_epochs(number of cells). The Composer trains on every gene it is
+# given in both modes, as scVI does
 SCVI_DEFAULTS = {
-    # 4 hidden layers of 512 units, larger than scvi-tools' default of 1 x 128, which is rarely used as is
-    'n_hidden': 512,
-    'n_layers': 4,
-    'latent_size': 10,
+    # PIANO mode's network: 3 hidden layers of 256 units and 32 latent dimensions, larger than scvi-tools' default of
+    # 1 x 128 with 10, which is rarely used as is; for larger datasets such as whole-brain integrations, 4 x 512 is
+    # recommended
+    'n_hidden': 256,
+    'n_layers': 3,
+    'latent_size': 32,
     'adversarial': False,
     'batch_size': 512,  # scvi-tools: 128
     'lr': 1e-3,

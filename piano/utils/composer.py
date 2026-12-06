@@ -364,12 +364,12 @@ class Composer():
         # or ZINB likelihood, from distribution; inverse dispersion from dispersion), with scVI's training (Adam, mean loss,
         # per-epoch KL warmup, 90/10 training/validation split, optional early stopping on the validation ELBO, last epoch's
         # weights) and, for the settings left as None below, scVI's defaults (piano.utils.scvi_mode.SCVI_DEFAULTS), which
-        # users may override. They differ from scvi-tools' in the architecture (4 hidden layers of 512 units instead of
-        # 1 x 128), the batch size (512 instead of 128) and the matmul precision (TF32 instead of FP32). Settings without a
-        # counterpart in scVI raise at creation unless left at their default. batch_key (scVI mode only) is the batch
-        # column: one-hot in the decoder and, with dispersion='gene-batch', choosing each cell's dispersion; None (the
-        # default) puts all cells in one batch, as scvi-tools without a batch_key, and adds no column to obs.
-        # categorical_covariate_keys are the other categorical covariates
+        # users may override. They differ from scvi-tools' in the architecture (3 hidden layers of 256 units and 32 latent
+        # dimensions instead of 1 x 128 and 10), the batch size (512 instead of 128) and the matmul precision (TF32 instead
+        # of FP32). Settings without a counterpart in scVI raise at creation unless left at their default. batch_key (scVI
+        # mode only) is the batch column: one-hot in the decoder and, with dispersion='gene-batch', choosing each cell's
+        # dispersion; None (the default) puts all cells in one batch, as scvi-tools without a batch_key, and adds no column
+        # to obs. categorical_covariate_keys are the other categorical covariates
         mode: Literal['piano', 'scvi'] = 'piano',
         batch_key: str = None,
         # scVI mode only: train bit-identically to scvi-tools 1.4.2 (README, "Exact scVI mode"): the same weights,
@@ -397,10 +397,11 @@ class Composer():
 
         # Model kwargs
         # Settings left as None take their mode's default (PIANO's, then scVI's)
-        ## Architecture
-        n_hidden: int = None,  # 512; scVI mode: 512 too (scvi-tools: 128)
-        n_layers: int = None,  # 4; scVI mode: 4 too (scvi-tools: 1)
-        latent_size: int = None,  # 32; scVI: 10
+        ## Architecture: 3 x 256 with 32 latent dimensions in both modes; for larger datasets such as whole-brain
+        ## integrations, n_layers=4, n_hidden=512 is recommended
+        n_hidden: int = None,  # 256; scVI mode: 256 too (scvi-tools: 128)
+        n_layers: int = None,  # 3; scVI mode: 3 too (scvi-tools: 1)
+        latent_size: int = None,  # 32; scVI mode: 32 too (scvi-tools: 10)
         ## Training mode
         adversarial: bool = None,  # True; scVI: False (scVI mode has no adversary)
         ## Hyperparameters

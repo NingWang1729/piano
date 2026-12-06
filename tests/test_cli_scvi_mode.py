@@ -147,6 +147,8 @@ def test_scvi_mode_takes_scvi_defaults(tmp_path, entry_point):
     settings = resolved_settings(entry_point, args)
     assert (settings['mode'], settings['exact'], settings['batch_key']) == ('scvi', False, 'batch')
     assert {key: settings[key] for key in MODE_DEFAULT_SETTINGS} == {key: SCVI_DEFAULTS[key] for key in MODE_DEFAULT_SETTINGS}
+    # The network in numbers: 3 hidden layers of 256 units and 32 latent dimensions (previously 4 x 512 and 10)
+    assert (settings['n_hidden'], settings['n_layers'], settings['latent_size']) == (256, 3, 32)
     assert settings['max_epochs'] == scvi_max_epochs(N_CELLS)
     assert settings['compile_model'] is True
 
@@ -157,6 +159,8 @@ def test_exact_scvi_mode_takes_exact_defaults(tmp_path):
     settings = resolved_settings('piano', args)
     assert (settings['mode'], settings['exact']) == ('scvi', True)
     assert (settings['compile_model'], settings['matmul_precision']) == (False, 'highest')
+    # scVI mode's network (previously 4 x 512 and 10 latent dimensions)
+    assert (settings['n_hidden'], settings['n_layers'], settings['latent_size']) == (256, 3, 32)
 
 
 def test_given_settings_override_scvi_defaults(tmp_path):
