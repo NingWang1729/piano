@@ -66,6 +66,14 @@ GROUP_FIELDS = {
     'output': ('outdir', 'run_name', 'save_initial_weights', 'checkpoint_every_n_epochs', 'checkpoint_epochs'),
 }
 
+# Composer settings readable as attributes today, compared after a pickle round trip and a deep copy
+SETTING_ATTRIBUTES = (
+    'mode', 'exact', 'batch_key', 'layer', 'memory_mode', 'categorical_covariate_keys', 'distribution', 'parameterization',
+    'dispersion', 'max_epochs', 'batch_size', 'train_size', 'lr', 'weight_decay', 'n_annealing_epochs',
+    'n_adv_annealing_epochs', 'early_stopping', 'patience', 'min_delta', 'compile_model', 'matmul_precision',
+    'deterministic', 'random_seed', 'outdir', 'run_name', 'checkpoint_epochs',
+)
+
 
 # ---------------------------------------------------------------------------
 # Helpers: small counts with a batch column, a small Composer on them, and build_config's arguments
@@ -114,6 +122,12 @@ def get_error(call):
     with pytest.raises(ValueError) as error:
         call()
     return str(error.value)
+
+
+def get_settings(pianist):
+    """The Composer's settings by attribute name, model_kwargs as a dict."""
+    settings = {name: getattr(pianist, name) for name in SETTING_ATTRIBUTES}
+    return {**settings, 'model_kwargs': dict(pianist.model_kwargs)}
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +336,194 @@ def test_defaults_by_variant():
         assert defaults.items() <= DEFAULTS_BY_VARIANT[variant].items(), variant
         # compile_model's default is the variant's: only exact scVI mode trains uncompiled
         assert DEFAULTS_BY_VARIANT[variant]['compile_model'] is (variant != 'scvi-exact'), variant
+
+
+# ---------------------------------------------------------------------------
+# The Composer: attribute writes are validated; settings survive pickling and copies
+# ---------------------------------------------------------------------------
+# Attribute writes that raise, with the call that raises the same ValueError today: (mode, settings, name, value, call).
+# outdir=True stands for an outdir in the test's tmp_path
+INVALID_WRITES = {
+    'max_epochs': ('piano', {}, 'max_epochs', 0, lambda p: p.configure_training(max_epochs=0)),
+    'n_adv_annealing_epochs in scVI mode': (
+        'scvi', {}, 'n_adv_annealing_epochs', 10, lambda p: p.configure_training(n_adv_annealing_epochs=10)),
+    'max_epochs below checkpoint_epochs': (
+        'piano', {'checkpoint_epochs': [2], 'outdir': True}, 'max_epochs', 1,
+        lambda p: p.configure_training(max_epochs=1)),
+    # matmul_precision is no configure_training setting, so the creation error is the reference
+    'matmul_precision': ('piano', {}, 'matmul_precision', 'medium', lambda p: make_composer(matmul_precision='medium')),
+    # With the training AnnData attached, a write must fit its cells (PIANO mode drops the last incomplete minibatch)
+    'batch_size larger than the cells': (
+        'piano', {}, 'batch_size', 10**9, lambda p: p.configure_training(batch_size=10**9)),
+}
+
+
+@pytest.mark.parametrize('case', INVALID_WRITES)
+def test_composer_attribute_write_is_validated(case, tmp_path):
+    mode, settings, name, value, call = INVALID_WRITES[case]
+    settings = {key: str(tmp_path) if key == 'outdir' else setting for key, setting in settings.items()}
+    expected = get_error(lambda: call(make_composer(mode, **settings)))
+    pianist = make_composer(mode, **settings)
+    before = getattr(pianist, name)
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        setattr(pianist, name, value)
+    assert getattr(pianist, name) == before
+
+
+def test_composer_attribute_write_is_canonicalized():
+    pianist = make_composer()
+    pianist.memory_mode = 'sparsecpu'
+    pianist.matmul_precision = 'HIGHEST'
+    assert (pianist.memory_mode, pianist.matmul_precision) == ('SparseCPU', 'highest')
+
+
+def test_composer_model_kwargs_is_read_only():
+    pianist = make_composer()
+    with pytest.raises(TypeError):
+        pianist.model_kwargs['n_hidden'] = 8
+    assert pianist.model_kwargs['n_hidden'] == SMALL['n_hidden']
+    # The network settings are attributes, whose writes change it; dict() gives a copy to change
+    pianist.n_hidden = 8
+    kwargs = copy.deepcopy(dict(pianist.model_kwargs))
+    assert kwargs['n_hidden'] == 8
+
+
+# Writes the scVI Composer refuses: settings fixed at creation (the network, the plan and the encoded covariates)
+FIXED_AT_CREATION = {
+    'mode': 'piano', 'exact': True, 'batch_key': None, 'categorical_covariate_keys': ['batch'],
+}
+
+
+@pytest.mark.parametrize('name', FIXED_AT_CREATION)
+def test_composer_refuses_writes_of_settings_fixed_at_creation(name):
+    pianist = make_composer('scvi')
+    before = getattr(pianist, name)
+    with pytest.raises(ValueError, match=f'{name} is fixed at creation: create a new Composer'):
+        setattr(pianist, name, FIXED_AT_CREATION[name])
+    assert getattr(pianist, name) == before
+
+
+@pytest.mark.parametrize('name', ['max_epochs', 'batch_size', 'n_adv_annealing_epochs', 'early_stopping'])
+def test_composer_none_write_needs_a_value_as_in_configure_training(name):
+    pianist = make_composer()
+    before = getattr(pianist, name)
+    with pytest.raises(ValueError, match=f'{name}=None is not a value'):
+        pianist.configure_training(**{name: None})
+    with pytest.raises(ValueError, match=re.escape(f'{name}=None is not a value: give a value')):
+        setattr(pianist, name, None)
+    assert getattr(pianist, name) == before
+
+
+def test_composer_none_write_is_taken_where_none_is_a_value(tmp_path):
+    pianist = make_composer(outdir=str(tmp_path), checkpoint_epochs=[1])
+    pianist.checkpoint_epochs = None
+    pianist.outdir = None
+    assert (pianist.checkpoint_epochs, pianist.outdir) == (None, None)
+
+
+def test_set_determinism_checks_the_seed_as_creation():
+    expected = get_error(lambda: make_composer('exact', random_seed=-1))
+    pianist = make_composer('exact')
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        pianist.set_determinism(random_seed=-1)
+    assert pianist.random_seed == MODES['exact']['random_seed']
+
+
+def test_composer_module_keeps_its_public_constants():
+    from piano.core import config
+    from piano.utils import composer
+    assert (composer.MODES, composer.MATMUL_PRECISIONS, composer.PIANO_DEFAULTS) == (
+        config.MODES, config.MATMUL_PRECISIONS, config.PIANO_DEFAULTS)
+
+
+def test_new_composer_has_no_var_names_until_initialize_features():
+    pianist = make_composer()
+    assert pianist.var_names is None
+    pianist.initialize_features()
+    assert list(pianist.var_names) == [f'gene_{i}' for i in range(N_GENES)]
+
+
+def test_composer_memory_mode_write_follows_configure_training_order_rules():
+    def prepared_composer():
+        pianist = make_composer()
+        pianist.initialize_features()
+        pianist.prepare_data()
+        return pianist
+
+    expected = get_error(lambda: prepared_composer().configure_training(memory_mode='SparseCPU'))
+    pianist = prepared_composer()
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        pianist.memory_mode = 'SparseCPU'
+    assert pianist.memory_mode == 'CPU'
+
+
+def test_composer_memory_mode_write_falls_back_as_configure_training():
+    # Without a GPU both fall back to 'CPU' with the same warning; with one both keep 'GPU' without a warning
+    def warnings_and_memory_mode(change):
+        pianist = make_composer()
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter('always')
+            change(pianist)
+        return [str(warning.message) for warning in record], pianist.memory_mode
+
+    written = warnings_and_memory_mode(lambda p: setattr(p, 'memory_mode', 'GPU'))
+    assert written == warnings_and_memory_mode(lambda p: p.configure_training(memory_mode='GPU'))
+
+
+def test_composer_without_training_data_takes_settings_that_need_cells(tmp_path):
+    # A loaded Composer holds no training AnnData: its settings are checked by value only, and fit the cells at train()
+    pianist = make_composer()
+    pianist.prepare_model()
+    pianist.save(tmp_path / 'pianist.pkl')
+    loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
+    loaded.batch_size = 256
+    assert loaded.batch_size == 256
+    loaded.configure_training(batch_size=128, early_stopping=True, memory_mode='SparseCPU')
+    assert (loaded.batch_size, loaded.early_stopping, loaded.memory_mode) == (128, True, 'SparseCPU')
+    # Value checks still apply
+    with pytest.raises(ValueError, match='max_epochs must be at least 1'):
+        loaded.max_epochs = 0
+
+
+def test_train_checks_that_the_settings_fit_the_cells():
+    # The 200 cells have no minibatch of 256 with drop_last=True; set where no fit check runs, caught at train()
+    expected = get_error(lambda: make_composer(batch_size=256))
+    pianist = make_composer()
+    pianist.prepare_data()
+    pianist._config = pianist._config.replace(batch_size=256)
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        pianist.train()
+
+
+# Coverage (passes before the settings object too): a valid write is stored and trained with
+def test_composer_attribute_write_is_used_in_training():
+    pianist = make_composer('scvi')
+    pianist.max_epochs = 1
+    assert pianist.max_epochs == 1
+    pianist.run_pipeline()
+    assert len(pianist.history['elbo_train']) == 1
+
+
+# Coverage (passes before the settings object too): a saved Composer loads with its settings
+@pytest.mark.parametrize('mode, settings', [
+    ('piano', {}),
+    ('scvi', {'train_size': 0.5, 'dispersion': 'gene'}),
+])
+def test_composer_settings_survive_save_and_load(mode, settings, tmp_path):
+    pianist = make_composer(mode, lr=1e-3, max_epochs=3, outdir=str(tmp_path / 'out'), checkpoint_epochs=[1, 3],
+                            run_name='config_test', **settings)
+    pianist.save(tmp_path / 'pianist.pkl')
+    loaded = Composer.load(tmp_path / 'pianist.pkl')
+    assert get_settings(loaded) == get_settings(pianist)
+
+
+# Coverage (passes before the settings object too): a deep copy keeps the settings, and its writes are its own
+def test_composer_deepcopy_keeps_the_settings():
+    pianist = make_composer('scvi', lr=1e-3)
+    copied = copy.deepcopy(pianist)
+    assert get_settings(copied) == get_settings(pianist)
+    copied.lr = 0.5
+    assert (copied.lr, pianist.lr) == (0.5, 1e-3)
 
 
 def test_scvi_fixed_settings_default_to_the_composer_defaults():

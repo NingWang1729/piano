@@ -75,14 +75,14 @@ def trained_composer(tmp_path):
 
 def test_save_leaves_live_composer_unchanged(trained_composer, tmp_path):
     pianist = trained_composer
-    init_adata = pianist._init_params['adata']
+    adata = pianist.adata
     state_before = dict(pianist.__dict__)
-    assert init_adata is not None
+    assert adata is not None
 
     pianist.save(tmp_path / 'pianist.pkl')  # Pickles the Composer to a file in this test's temporary directory
 
-    # Previously save() set _init_params['adata'] to None on the live Composer
-    assert pianist._init_params['adata'] is init_adata
+    # The pickle drops the training AnnDatas, but not on the live Composer
+    assert pianist.adata is adata
     assert pianist.__dict__.keys() == state_before.keys()
     for key, value in state_before.items():
         assert pianist.__dict__[key] is value, key
@@ -96,9 +96,7 @@ def test_saved_pickle_drops_the_anndata(trained_composer, tmp_path):
     with open(tmp_path / 'pianist.pkl', 'rb') as f:
         saved = pickle.load(f)
 
-    # The pickle keeps the 'adata' key of the configuration, set to None, and none of the training data
-    assert 'adata' in saved._init_params
-    assert saved._init_params['adata'] is None
+    # The pickle keeps none of the training data
     assert saved.adata is None and saved.train_adataset is None and saved.train_adata_loader is None
 
 
@@ -111,7 +109,7 @@ def test_save_load_round_trip(trained_composer, tmp_path):
 
     # The pickle drops the training data but keeps the configuration
     assert loaded.adata is None
-    assert loaded._init_params.keys() == pianist._init_params.keys()
+    assert loaded._config == pianist._config
 
     # The loaded model embeds the data like the live one (latents are posterior means, so no seeding is needed)
     loaded_latent = loaded.get_latent_representation(make_adata())
@@ -549,8 +547,8 @@ def test_load_without_gpu_falls_back_to_cpu_memory_mode(
     trained_composer_without_gpu, tmp_path, memory_mode, fallback_memory_mode, with_checkpoint,
 ):
     pianist = trained_composer_without_gpu
-    pianist.memory_mode = memory_mode
-    pianist.compile_model = True
+    # Set in the settings directly: a memory_mode write would fall back without a GPU, and cannot change after training
+    pianist._config = pianist._config.replace(memory_mode=memory_mode, compile_model=True)
     pianist._set_adataset_builder()  # The pickled dataset builder follows the memory mode, as in a GPU-trained Composer
     pianist.save(tmp_path / 'pianist.pkl')
     model_checkpoint_path = checkpoint_of(pianist) if with_checkpoint else None

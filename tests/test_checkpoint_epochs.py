@@ -173,13 +173,13 @@ def test_listed_epoch_after_early_stopping_warns_and_is_not_saved(tmp_path, mode
 
 
 @pytest.mark.parametrize('mode', MODES)
-def test_listed_epoch_above_a_lowered_max_epochs_warns(tmp_path, mode):
-    # The values are checked against max_epochs when the Composer is created; lowering it afterwards skips epoch 3
+def test_max_epochs_below_a_listed_epoch_cannot_be_set_later(tmp_path, mode):
+    # Previously lowering max_epochs by assignment skipped epoch 3 with a warning; the write is now checked as
+    # configure_training checks it
     pianist = make_composer(tmp_path, mode, checkpoint_epochs=[1, 3])
-    pianist.max_epochs = 2
-    with pytest.warns(UserWarning, match=r'checkpoint_epochs \[3\] were not saved.*max_epochs=2'):
-        pianist.run_pipeline()
-    assert 'model_epochs=3.pt' not in saved_weight_files(tmp_path)
+    with pytest.raises(ValueError, match=r'checkpoint_epochs must be from 1 to max_epochs=2'):
+        pianist.max_epochs = 2
+    assert pianist.max_epochs == 3
 
 
 @pytest.mark.parametrize('mode', MODES)
@@ -194,8 +194,9 @@ def test_no_warning_when_every_listed_epoch_is_saved(tmp_path, mode):
                          ids=['piano', 'scvi', 'exact_scvi'])
 def test_unsaved_checkpoint_epochs_warning_points_at_the_train_call(tmp_path, mode, exact):
     # Coverage: the warning names the user's train() line (here, in this file), whichever mode's training loop warns
-    pianist = make_composer(tmp_path, mode, checkpoint_epochs=[1, 3], exact=exact)
-    pianist.max_epochs = 2
+    # min_delta is out of reach, so with patience=1 training stops after its 2nd epoch, before epoch 3
+    pianist = make_composer(tmp_path, mode, checkpoint_epochs=[1, 3], exact=exact, early_stopping=True, min_delta=1e9,
+                            patience=1)
     with pytest.warns(UserWarning, match='were not saved') as record:
         pianist.train()
     assert [warning.filename for warning in record if 'were not saved' in str(warning.message)] == [__file__]

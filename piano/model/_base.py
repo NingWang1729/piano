@@ -38,6 +38,7 @@ from piano import __version__
 from piano._settings import settings
 from piano._warnings import warn
 from piano.model import _files
+from piano.core.config import canonical_memory_mode
 from piano.utils.composer import CPU_FALLBACK_MEMORY_MODES, LOAD_MEMORY_MODE_FALLBACK_WARNING, Composer
 
 # scvi-tools' training plan keywords (train(plan_kwargs=...)) that the model classes take, and the Composer setting
@@ -277,7 +278,7 @@ class _ComposerModel:
         # Each epoch's metrics over all train() calls, {name: [value per epoch]}; None before training
         self._history = None
         # None until train() picks the CPU or GPU memory mode for the accelerator
-        self._memory_mode = None if memory_mode is None else Composer._canonical_memory_mode(memory_mode)
+        self._memory_mode = None if memory_mode is None else canonical_memory_mode(memory_mode)
         with _discard_composer_prints(), _keep_global_random_state(_cuda_devices_to_restore(uses_cuda=False)):
             self._composer = Composer(
                 adata, mode=self._mode, memory_mode=self._memory_mode or self._default_memory_mode(),
@@ -289,8 +290,9 @@ class _ComposerModel:
             # Replace the placeholder with the class's default train() batch size, so that a saved untrained model's
             # Composer pickle trains with it. Set after creation, so the creation checks still see the placeholder
             # (construction works on fewer cells than the default); scVI mode's training/validation split is drawn
-            # only when training starts, with train()'s batch size
-            self._composer.batch_size = self._get_train_default('batch_size')
+            # only when training starts, with train()'s batch size. Set in the Config directly: an attribute write
+            # would check the batch size against the cells, as configure_training does
+            self._composer._config = self._composer._config.replace(batch_size=self._get_train_default('batch_size'))
             # Settings train() takes when not given (batch_size, here the class default, is always given); max_epochs
             # is the mode's default for these cells (scVI's heuristic counts all cells, as scvi-tools)
             self._default_training_settings = {name: getattr(self._composer, name) for name in TRAINING_SETTINGS}

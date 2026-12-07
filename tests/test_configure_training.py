@@ -28,7 +28,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
-from piano.utils.composer import CONFIGURABLE_TRAINING_SETTINGS
 from piano.utils.data import SparseCPUAnnDataset
 
 N_CELLS = 200
@@ -293,7 +292,11 @@ def test_train_size_without_validation_cells_raises_as_at_creation():
 def test_signature_lists_every_configurable_setting():
     parameters = inspect.signature(Composer.configure_training).parameters.values()
     keyword_only = tuple(parameter.name for parameter in parameters if parameter.kind is parameter.KEYWORD_ONLY)
-    assert keyword_only == CONFIGURABLE_TRAINING_SETTINGS
+    assert keyword_only == (
+        'max_epochs', 'batch_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight', 'n_annealing_epochs',
+        'n_adv_annealing_epochs', 'early_stopping', 'patience', 'min_delta', 'memory_mode', 'device', 'outdir',
+        'checkpoint_epochs', 'train_size',
+    )
 
 
 def test_unknown_setting_raises_a_type_error():
@@ -447,20 +450,22 @@ def test_loaded_composer_sets_settings_that_need_no_data(tmp_path):
 
     loaded.configure_training(lr=1e-3, max_epochs=4, device='cpu')
     assert (loaded.lr, loaded.max_epochs, loaded.device) == (1e-3, 4, 'cpu')
-    before = get_settings(loaded)
-    with pytest.raises(ValueError, match=r"holds no training AnnData.*batch_size"):
-        loaded.configure_training(lr=1e-2, batch_size=32)
-    assert get_settings(loaded) == before
+    # Previously settings checked against the training cells raised without training AnnDatas; they are now set,
+    # checked by value only (the cells are checked when train() starts)
+    loaded.configure_training(lr=1e-2, batch_size=32)
+    assert (loaded.lr, loaded.batch_size) == (1e-2, 32)
 
 
-def test_loaded_composer_cannot_set_train_size(tmp_path):
-    # train_size is checked against the training cells, which a loaded Composer does not hold
+def test_loaded_composer_sets_train_size_checked_by_value(tmp_path):
+    # train_size is checked against the training cells only when a Composer holds them; a loaded Composer does not
     pianist = make_composer('scvi')
     pianist.prepare_model()
     pianist.save(tmp_path / 'pianist.pkl')
     loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
 
+    loaded.configure_training(train_size=0.8)
+    assert loaded.train_size == 0.8
     before = get_settings(loaded)
-    with pytest.raises(ValueError, match=r"holds no training AnnData.*train_size"):
-        loaded.configure_training(train_size=0.8)
+    with pytest.raises(ValueError, match=r"train_size must be None"):
+        loaded.configure_training(train_size=1.5)
     assert get_settings(loaded) == before

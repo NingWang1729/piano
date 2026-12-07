@@ -475,7 +475,7 @@ def test_epochs_heuristic_only_without_max_epochs(tmp_path, monkeypatch):
     # The heuristic can warn about a 1-epoch default, which would be wrong when max_epochs is given
     def fail(n_cells):
         raise AssertionError('scvi_max_epochs called although max_epochs was given')
-    monkeypatch.setattr('piano.utils.composer.scvi_max_epochs', fail)
+    monkeypatch.setattr('piano.core.config.scvi_max_epochs', fail)
     assert make_composer(tmp_path, max_epochs=3).max_epochs == 3
 
 
