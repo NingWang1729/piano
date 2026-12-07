@@ -23,7 +23,7 @@ import pandas as pd
 
 from piano.model._base import _ComposerModel
 from piano.utils.data import count_batches
-from piano.utils.scvi_mode import scvi_kl_weight
+from piano.utils.scvi_mode import scvi_kl_weight, scvi_max_epochs
 
 # scvi-tools logs the KL weight once every this many training steps (its history's kl_weight entry)
 KL_WEIGHT_LOG_STEPS = 10
@@ -78,6 +78,7 @@ class SCVI(_ComposerModel):
     """
     _mode = 'scvi'
     _early_stopping_monitors = ('elbo_validation',)
+    _saved_attributes = (*_ComposerModel._saved_attributes, '_kl_weight_rows')
 
     def __init__(self, adata, *, layer=None, batch_key=None, labels_key=None, size_factor_key=None,
                  categorical_covariate_keys=None, continuous_covariate_keys=None,
@@ -85,6 +86,8 @@ class SCVI(_ComposerModel):
                  use_observed_lib_size=True, latent_distribution='normal',
                  exact=False, memory_mode=None, num_workers=0, compile_model=None, matmul_precision='highest',
                  deterministic=False, random_seed=None):
+        # First, so that locals() holds only the arguments
+        init_args = self._get_init_args(locals())
         self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution,
                                               gene_likelihood)
         if labels_key is not None:
@@ -92,7 +95,7 @@ class SCVI(_ComposerModel):
             warnings.warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion",
                           UserWarning, stacklevel=2)
         super().__init__(
-            adata, memory_mode, random_seed, layer=layer, batch_key=batch_key,
+            adata, memory_mode, random_seed, init_args, layer=layer, batch_key=batch_key,
             categorical_covariate_keys=categorical_covariate_keys, continuous_covariate_keys=continuous_covariate_keys,
             n_hidden=n_hidden, latent_size=n_latent, n_layers=n_layers, dropout_rate=dropout_rate,
             dispersion=dispersion,
@@ -120,6 +123,16 @@ class SCVI(_ComposerModel):
             raise NotImplementedError(f"gene_likelihood={gene_likelihood!r} is not supported yet: use 'zinb' or 'nb'")
         if gene_likelihood not in ('zinb', 'nb'):
             raise ValueError(f"gene_likelihood must be 'zinb' or 'nb', not {gene_likelihood!r}")
+
+    def _set_adata(self, adata):
+        """
+        Set adata as the base class does; train()'s default max_epochs then follows scvi-tools' heuristic for adata's
+        cells, as for a model built on them.
+        """
+        super()._set_adata(adata)
+        if adata is not None:
+            adatas = adata if isinstance(adata, (list, tuple)) else [adata]
+            self._default_training_settings['max_epochs'] = scvi_max_epochs(sum(one.n_obs for one in adatas))
 
     def _record_history(self):
         """Append the last train()'s epochs to history, and its logged KL weights to the kl_weight entry."""
