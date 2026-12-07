@@ -35,20 +35,20 @@ GENE_SET = [f'gene_{i}' for i in np.random.default_rng(1).permutation(N_GENES)[:
 
 
 # ---------------------------------------------------------------------------
-# Helpers: the genes of the AnnDatas a script passes to the Composer, and the expected genes
+# Helpers: the genes of the AnnDatas a script passes to its model class, and the expected genes
 # ---------------------------------------------------------------------------
-def run_until_composer(entry_point, args):
+def run_until_model(entry_point, args):
     """
-    Run a script until it creates piano.Composer, in a fresh interpreter where piano.Composer is replaced by a function
-    that prints, as JSON, the var_names of each training AnnData passed to it and the highly_variable genes of the
-    script's validation AnnData (adata_valid in the caller's frame), and stops the script, so no Composer is created or
-    trained. Return the finished process.
+    Run a script until it creates its model, in a fresh interpreter where piano.model.PIANO and piano.model.SCVI are
+    replaced by a function that prints, as JSON, the var_names of each training AnnData passed to it and the
+    highly_variable genes of the script's validation AnnData (adata_valid in the caller's frame), and stops the script,
+    so no model is created or trained. Return the finished process.
     """
     code = f'''
         import json, runpy, sys
-        import piano
+        import piano.model
 
-        class ComposerCalled(Exception):
+        class ModelCalled(Exception):
             pass
 
         def record_genes(adata, *args, **kwargs):
@@ -58,25 +58,25 @@ def run_until_composer(entry_point, args):
                 'train': [list(map(str, adata.var_names)) for adata in adatas],
                 'valid': list(map(str, adata_valid.var_names[adata_valid.var['highly_variable'].to_numpy()])),
             }}))
-            raise ComposerCalled
+            raise ModelCalled
 
-        piano.Composer = record_genes
+        piano.model.PIANO = piano.model.SCVI = record_genes
         sys.argv = {['entry_point', *args]!r}
         try:
             {RUN_ENTRY_POINTS[entry_point]}
-        except ComposerCalled:
+        except ModelCalled:
             pass
     '''
     return subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,
                           timeout=600, env=CPU_ENV)
 
 
-def genes_given_to_composer(entry_point, args):
+def genes_given_to_model(entry_point, args):
     """
-    The var_names of each training AnnData the script passes to piano.Composer, the highly_variable genes of its
-    validation AnnData then, and what the script printed before (see run_until_composer).
+    The var_names of each training AnnData the script passes to its model class, the highly_variable genes of its
+    validation AnnData then, and what the script printed before (see run_until_model).
     """
-    result = run_until_composer(entry_point, args)
+    result = run_until_model(entry_point, args)
     assert result.returncode == 0, result.stderr[-3000:]
     lines = result.stdout.strip().splitlines()
     recorded = json.loads(lines[-1])
@@ -118,13 +118,13 @@ def write_with_genes_shuffled(tmp_path, name, seed):
 
 # ---------------------------------------------------------------------------
 # Coverage (these pass before the scripts selected genes through _get_cli_genes): each --n_top_genes / --geneset_path
-# rule gives the Composer the same genes as before, with the same messages
+# rule gives the model the same genes as before, with the same messages
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_default_selects_default_number_of_hvgs(tmp_path, entry_point):
     # More genes than the default number of HVGs, so the default selects some of them
     adata_path = write_adata(tmp_path, n_genes=DEFAULT_N_TOP_GENES + 100)
-    genes, _, printed = genes_given_to_composer(entry_point, cli_args(tmp_path, adata_path, '--memory_mode', 'CPU'))
+    genes, _, printed = genes_given_to_model(entry_point, cli_args(tmp_path, adata_path, '--memory_mode', 'CPU'))
     assert genes == [hvgs(adata_path, DEFAULT_N_TOP_GENES)]
     assert 'Finding highly variables genes across all training data!' in printed
     assert 'genes used (and set as highly_variable)' not in printed
@@ -133,7 +133,7 @@ def test_default_selects_default_number_of_hvgs(tmp_path, entry_point):
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_minus_one_keeps_all_genes(tmp_path, entry_point):
     adata_path = write_adata(tmp_path, n_genes=N_GENES)
-    genes, _, printed = genes_given_to_composer(entry_point, cli_args(tmp_path, adata_path, '--memory_mode', 'CPU', '--n_top_genes', '-1'))
+    genes, _, printed = genes_given_to_model(entry_point, cli_args(tmp_path, adata_path, '--memory_mode', 'CPU', '--n_top_genes', '-1'))
     assert genes == [[f'gene_{i}' for i in range(N_GENES)]]
     assert 'Using all genes!' in printed
     assert 'genes used (and set as highly_variable)' not in printed
@@ -143,7 +143,7 @@ def test_minus_one_keeps_all_genes(tmp_path, entry_point):
 def test_gene_set_without_n_top_genes_keeps_whole_set(tmp_path, entry_point):
     adata_path = write_adata(tmp_path, n_genes=N_GENES)
     args = cli_args(tmp_path, adata_path, '--memory_mode', 'CPU', '--geneset_path', write_gene_set(tmp_path, GENE_SET))
-    genes, _, printed = genes_given_to_composer(entry_point, args)
+    genes, _, printed = genes_given_to_model(entry_point, args)
     assert genes == [in_adata_order(ad.read_h5ad(adata_path).var_names, GENE_SET)]
     assert f'The {len(GENE_SET)} genes used (and set as highly_variable) are' in printed
 
@@ -153,7 +153,7 @@ def test_gene_set_with_n_top_genes_selects_hvgs_within_set(tmp_path, entry_point
     adata_path = write_adata(tmp_path, n_genes=N_GENES)
     args = cli_args(tmp_path, adata_path, '--memory_mode', 'CPU', '--geneset_path', write_gene_set(tmp_path, GENE_SET),
                     '--n_top_genes', '10')
-    genes, _, printed = genes_given_to_composer(entry_point, args)
+    genes, _, printed = genes_given_to_model(entry_point, args)
     expected = hvgs(adata_path, 10, genes=GENE_SET)
     assert len(expected) == 10
     assert genes == [expected]
@@ -170,7 +170,7 @@ def test_gene_set_matched_by_name_in_files_with_other_gene_orders(tmp_path, entr
     valid_path = write_with_genes_shuffled(tmp_path, 'valid', seed=2)
     args = several_files_args(tmp_path, [first_path, second_path], valid_path, '--geneset_path',
                               write_gene_set(tmp_path, GENE_SET))
-    genes, valid_genes, _ = genes_given_to_composer(entry_point, args)
+    genes, valid_genes, _ = genes_given_to_model(entry_point, args)
     assert genes == [in_adata_order(ad.read_h5ad(first_path).var_names, GENE_SET)] * 2
     assert valid_genes == in_adata_order(ad.read_h5ad(valid_path).var_names, GENE_SET)
 
@@ -183,7 +183,7 @@ def test_training_file_without_selected_genes_raises_after_gene_selection(tmp_pa
     first_path = write_adata(tmp_path, n_genes=N_GENES)
     (tmp_path / 'second').mkdir()
     second_path = write_adata(tmp_path / 'second', n_genes=N_GENES - 10, seed=1)
-    result = run_until_composer(entry_point, several_files_args(tmp_path, [first_path, second_path], first_path,
+    result = run_until_model(entry_point, several_files_args(tmp_path, [first_path, second_path], first_path,
                                                                 '--n_top_genes', '-1'))
     assert result.returncode != 0
     assert f'Training file 1 lacks 10 of the {N_GENES} selected genes' in result.stderr

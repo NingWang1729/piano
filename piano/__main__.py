@@ -1,6 +1,8 @@
 import argparse
 import multiprocessing
 import os
+import shutil
+import warnings
 
 os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] = 'false'
 
@@ -9,11 +11,13 @@ import numpy as np
 import pandas as pd
 import scanpy as sc
 import torch
-from piano import Composer, time_code, read_gene_set_genes, plot_umaps
+from piano import time_code, read_gene_set_genes, plot_umaps
+from piano.model import PIANO, SCVI
+from piano.model._files import get_save_path  # Private: the saved model's Composer pickle, copied to pianist.pkl
 from piano.utils.io import read_adata
-from piano.utils.composer import MODES, PIANO_DEFAULTS, _check_exact_needs_scvi_mode
+from piano.utils.composer import CPU_FALLBACK_MEMORY_MODES, MODES, PIANO_DEFAULTS, _check_exact_needs_scvi_mode
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
-from piano.utils.scvi_mode import SCVI_DEFAULTS
+from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 from piano.utils.scanpy_umap import scanpy_umap
 
 # On the CPU, piano's copy of sc.tl.umap: the same UMAP, without umap-learn's ARPACK crash on connected components of
@@ -31,17 +35,22 @@ np.set_printoptions(precision=3, suppress=True)
 torch.set_printoptions(precision=3, sci_mode=False)
 sc.settings.n_jobs = -1
 
+# Flags that only piano.model.PIANO takes (PIANO mode); piano.model.SCVI has no such keywords, so scVI mode refuses them
+PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
+                    'stratify_column', 'samples_per_class']
+
 
 def optional_bool(value):
-    """A 'True'/'False' command-line string as a bool; None (not given) stays None, so the Composer uses its mode's default."""
+    """A 'True'/'False' command-line string as a bool; None (not given) stays None, so the mode's default applies."""
     return None if value is None else value == 'True'
 
 
 def check_mode_arguments(parser, args):
     """
     Stop with a usage error for arguments the mode cannot take, before any data is read: exact without scVI mode (the
-    Composer's own check, which it makes only when created, after loading the data and selecting genes), and
-    --plot_counterfactual in scVI mode, which has no counterfactuals yet (it would fail after training).
+    Composer's own check, which it makes only when created, after loading the data and selecting genes),
+    --plot_counterfactual in scVI mode, which has no counterfactuals yet (it would fail after training), and PIANO-only
+    flags in scVI mode (piano.model.SCVI has no such keywords).
     """
     try:
         _check_exact_needs_scvi_mode(args.mode, args.exact == 'True')
@@ -49,6 +58,28 @@ def check_mode_arguments(parser, args):
         parser.error(str(err))
     if args.mode == 'scvi' and args.plot_counterfactual:
         parser.error("--plot_counterfactual is not available in scVI mode, which has no counterfactuals yet: leave it out, or use --mode piano")
+    piano_only_flags = get_piano_only_flags_given(parser, args) if args.mode == 'scvi' else []
+    if piano_only_flags:
+        parser.error(f"{', '.join('--' + flag for flag in piano_only_flags)}: PIANO mode only (adversary, "
+                     "parameterization and stratified sampling), which piano.model.SCVI does not take: leave them out, "
+                     "or use --mode piano")
+
+
+def get_piano_only_flags_given(parser, args):
+    """
+    The flags of PIANO_ONLY_FLAGS given away from their defaults: --parameterization compared in any case, as the
+    Composer does, and --adversarial False not counted, as it asks for no adversary, which scVI mode has none of.
+    """
+    given = []
+    for flag in PIANO_ONLY_FLAGS:
+        value, default = getattr(args, flag), parser.get_default(flag)
+        if flag == 'parameterization':
+            value = value.lower()
+        if flag == 'adversarial':
+            value = True if optional_bool(value) else default
+        if value != default:
+            given.append(flag)
+    return given
 
 
 def check_benchmarking_arguments(parser, args):
@@ -59,6 +90,109 @@ def check_benchmarking_arguments(parser, args):
     if args.scib_benchmarking and args.batch_key is None:
         parser.error("--scib_benchmarking needs --batch_key, the obs column of the batches it scores: pass --batch_key, "
                      "or leave out --scib_benchmarking")
+
+
+def get_mode_defaults(args):
+    """
+    The CLI's defaults for settings not given: its mode's Composer defaults (PIANO_DEFAULTS, SCVI_DEFAULTS, or
+    EXACT_SCVI_DEFAULTS with --exact True), which it passes to the model class explicitly for every such setting.
+    """
+    if args.mode == 'piano':
+        return PIANO_DEFAULTS
+    return EXACT_SCVI_DEFAULTS if args.exact == 'True' else SCVI_DEFAULTS
+
+
+def given_or_default(value, key, defaults):
+    """value if given on the command line (not None), else defaults[key]."""
+    return defaults[key] if value is None else value
+
+
+def get_categorical_covariate_keys(args):
+    """
+    --categorical_covariate_keys for the model class: in PIANO mode the list with the batch key removed, as
+    piano.model.PIANO puts it first itself (so the usual --batch_key batch --categorical_covariate_keys batch trains the
+    same model without its warning); in scVI mode as given (the batch listed there too is an error, as before).
+    """
+    if args.mode == 'piano':
+        return [key for key in args.categorical_covariate_keys if key != args.batch_key]
+    return args.categorical_covariate_keys
+
+
+def get_model_kwargs(args, memory_mode, num_workers):
+    """The constructor keywords of the mode's model class (piano.model.PIANO or SCVI) for the command line's settings."""
+    defaults = get_mode_defaults(args)
+    shared = dict(
+        batch_key=args.batch_key,
+        categorical_covariate_keys=get_categorical_covariate_keys(args),
+        continuous_covariate_keys=args.continuous_covariate_keys,
+        n_hidden=given_or_default(args.n_hidden, 'n_hidden', defaults),
+        n_layers=given_or_default(args.n_layers, 'n_layers', defaults),
+        n_latent=given_or_default(args.latent_size, 'latent_size', defaults),
+        gene_likelihood=args.distribution,
+        memory_mode=memory_mode,  # Can select from ['GPU', 'SparseGPU', 'CPU', 'SparseCPU'], trading off speed for memory utilization
+        num_workers=num_workers,
+        compile_model=optional_bool(args.compile_model),  # On a GPU or the CPU; the CPU needs a C++ compiler (e.g. g++)
+        matmul_precision=defaults['matmul_precision'],
+        deterministic=(args.deterministic == 'True'),  # If using compiled mode, not fully deterministic even if this parameter is set
+        random_seed=args.random_seed,  # If using compiled mode, not fully deterministic even if this parameter is set
+    )
+    if args.mode == 'scvi':
+        # The CLI's scVI mode keeps one inverse dispersion per gene and batch, as before (piano.model.SCVI: per gene)
+        return {**shared, 'exact': args.exact == 'True', 'dispersion': 'gene-batch'}
+    return {
+        **shared,
+        'adversarial': given_or_default(optional_bool(args.adversarial), 'adversarial', defaults),
+        'parameterization': args.parameterization,
+        'min_adv_weight': args.min_adv_weight,
+        'max_adv_weight': args.max_adv_weight,
+        'n_adv_annealing_epochs': args.n_adv_annealing_epochs,  # None: the class leaves PIANO's default
+        'stratify_column': args.stratify_column,
+        'samples_per_class': args.samples_per_class,
+    }
+
+
+def get_train_kwargs(args):
+    """The model class's train() keywords for the command line's settings, apart from the device and the files."""
+    defaults = get_mode_defaults(args)
+    return dict(
+        max_epochs=args.max_epochs,  # None: the class's default, PIANO's 50 or scVI's for the number of cells
+        batch_size=given_or_default(args.batch_size, 'batch_size', defaults),
+        early_stopping=given_or_default(optional_bool(args.early_stopping), 'early_stopping', defaults),
+        early_stopping_patience=given_or_default(args.patience, 'patience', defaults),
+        early_stopping_min_delta=given_or_default(args.min_delta, 'min_delta', defaults),
+        checkpoint_epochs=args.checkpoint_epochs,
+        show_minibatch_progress=args.show_minibatch_progress == 'True',
+        plan_kwargs={
+            'lr': given_or_default(args.lr, 'lr', defaults),
+            'weight_decay': given_or_default(args.weight_decay, 'weight_decay', defaults),
+            'max_kl_weight': given_or_default(args.max_kld_weight, 'max_kld_weight', defaults),
+            'n_epochs_kl_warmup': given_or_default(args.n_annealing_epochs, 'n_annealing_epochs', defaults),
+        },
+    )
+
+
+def get_usable_memory_mode(memory_mode):
+    """
+    --memory_mode, or without a CUDA GPU, for a GPU memory mode (in any case), its CPU counterpart, as the Composer falls
+    back (CPU_FALLBACK_MEMORY_MODES), with one warning naming the flag to pass.
+    """
+    fallbacks = {gpu_mode.lower(): cpu_mode for gpu_mode, cpu_mode in CPU_FALLBACK_MEMORY_MODES.items()}
+    if torch.cuda.is_available() or memory_mode.lower() not in fallbacks:
+        return memory_mode
+    fallback = fallbacks[memory_mode.lower()]
+    warnings.warn(f"--memory_mode {memory_mode} needs a CUDA GPU, but none is available: training with --memory_mode "
+                  f"{fallback} on the CPU instead. Pass --memory_mode {fallback} to use the CPU without this warning",
+                  UserWarning)
+    return fallback
+
+
+def save_model(model, outdir):
+    """
+    Save the trained model to outdir/model (load it with piano.model.PIANO.load or SCVI.load) and, as before, its
+    Composer to outdir/pianist.pkl (Composer.load): a copy of the model folder's Composer pickle.
+    """
+    model_dir = model.save(f'{outdir}/model', overwrite=True)
+    shutil.copyfile(get_save_path(model_dir, '', 'composer'), f'{outdir}/pianist.pkl')
 
 
 def main(args):
@@ -76,6 +210,8 @@ def main(args):
     # Adjustable parameters
     memory_mode = args.memory_mode  #'GPU'  # Set to 'CPU' if no GPU available
     num_workers = 0 if 'gpu' in memory_mode.lower() else 11  # Set to 0 if using 'GPU' or 'SparseGPU' (in any case), otherwise ~11 workers for 'CPU'
+    # After num_workers, which follows the flag: a GPU memory mode that falls back to the CPU keeps 0 workers, as before
+    memory_mode = get_usable_memory_mode(memory_mode)
     n_neighbors = 15  # Used for (r)sc.pp.neighbors for UMAP
     random_state = args.random_seed
     n_pcs_pca = args.n_pcs_pca
@@ -134,7 +270,7 @@ def main(args):
             plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Original__PCA__UMAP')
 
     with time_code('Subset data to training genes'):
-        # The Composer trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
+        # The model trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
         adata_train_list = [_[:, var_names].copy() for _ in adata_train_list]
         if same_valid_data_as_first_train_data:
             adata_valid = adata_train_list[0]  # Reference to the first training adata
@@ -142,54 +278,24 @@ def main(args):
             adata_valid = adata_valid[:, adata_valid.var['highly_variable']].copy()
 
     with time_code('Training PIANO model'):
-        pianist = Composer(
-            adata_train_list,
-            # Composer arguments
-            memory_mode=memory_mode,  # Can select from ['GPU', 'SparseGPU', 'CPU', 'SparseCPU'], trading off speed for memory utilization
-            compile_model=optional_bool(args.compile_model),  # On a GPU or the CPU; the CPU needs a C++ compiler (e.g. g++)
-            categorical_covariate_keys=args.categorical_covariate_keys,
-            continuous_covariate_keys=args.continuous_covariate_keys,
-            # Mode; settings left as None below (not given on the command line) take the mode's defaults
-            mode=args.mode,
-            batch_key=batch_key if args.mode == 'scvi' else None,  # PIANO mode treats the batch as any categorical covariate
-            exact=(args.exact == 'True'),
-            # Model kwargs
-            n_hidden=args.n_hidden,
-            n_layers=args.n_layers,
-            latent_size=args.latent_size,
-            adversarial=optional_bool(args.adversarial),
-            distribution=args.distribution,
-            parameterization=args.parameterization,
-            # Training
-            stratify_column=args.stratify_column,
-            samples_per_class=args.samples_per_class,
-            max_epochs=args.max_epochs,
-            batch_size=args.batch_size,
-            max_kld_weight=args.max_kld_weight,
-            min_adv_weight=args.min_adv_weight,
-            max_adv_weight=args.max_adv_weight,
-            n_annealing_epochs=args.n_annealing_epochs,
-            n_adv_annealing_epochs=args.n_adv_annealing_epochs,
-            lr=args.lr,
-            weight_decay=args.weight_decay,
-            num_workers=num_workers,
-            early_stopping=optional_bool(args.early_stopping),
-            min_delta=args.min_delta,
-            patience=args.patience,
-            checkpoint_epochs=args.checkpoint_epochs,
-            deterministic=(args.deterministic == 'True'),  # If using compiled mode, not fully deterministic even if this parameter is set
-            random_seed=args.random_seed,  # If using compiled mode, not fully deterministic even if this parameter is set
-            run_name=run_name,
-            outdir=outdir,
-        )
-        pianist.run_pipeline()
-    pianist.save(f'{outdir}/pianist.pkl')
+        # piano.model.PIANO in PIANO mode, piano.model.SCVI in scVI mode; settings not given take the CLI's mode defaults
+        model_class = SCVI if args.mode == 'scvi' else PIANO
+        model = model_class(adata_train_list, **get_model_kwargs(args, memory_mode, num_workers))
+        # A GPU if there is one; else the CPU, where memory_mode is a CPU one (get_usable_memory_mode)
+        accelerator = 'auto' if torch.cuda.is_available() else 'cpu'
+        # The checkpoint files go to outdir/checkpoints, as before
+        model.train(**get_train_kwargs(args), accelerator=accelerator, checkpoint_dir=f'{outdir}/checkpoints')
+    save_model(model, outdir)
+    # The model classes leave numpy's global generator as it was, unseeded; seeded here, the plots below (which shuffle
+    # the points with it) are reproducible for a --random_seed
+    np.random.seed(args.random_seed)
 
     with time_code('Validating PIANO model'):
         with time_code('Sample latent representation'):
-            adata_valid.obsm['X__Original__PIANO'] = pianist.get_latent_representation(None if same_valid_data_as_full_train_data else adata_valid)
+            adata_valid.obsm['X__Original__PIANO'] = model.get_latent_representation(None if same_valid_data_as_full_train_data else adata_valid)
+            n_latent = adata_valid.obsm['X__Original__PIANO'].shape[1]  # The model's latent dimensions, for the neighbors below
         with time_code('Run UMAP'):
-            sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=pianist.model.latent_size, use_rep='X__Original__PIANO', random_state=random_state)
+            sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_latent, use_rep='X__Original__PIANO', random_state=random_state)
             compute_umap(adata_valid, random_state=random_state)
             adata_valid.obsm['X__Original__PIANO__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
         plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Original__PIANO__UMAP')
@@ -197,13 +303,15 @@ def main(args):
     if args.plot_counterfactual:
         with time_code('Counterfactual analysis'):
             with time_code('Compute Counterfactual PIANO UMAPs'):
+                # The batch is a categorical covariate of the model too, so its latents read it
+                batch_keys = [] if batch_key is None else [batch_key]
                 adata_cf = ad.AnnData(
-                    X=pianist.get_counterfactual(None if same_valid_data_as_full_train_data else adata_valid),
-                    obs=adata_valid.obs[np.unique(args.categorical_covariate_keys + args.continuous_covariate_keys + umap_labels)].copy(),  # Copy only unique, relevant columns for dataloader and umap plotting; the .copy() is probably not necessary
+                    X=model.get_counterfactual(None if same_valid_data_as_full_train_data else adata_valid),
+                    obs=adata_valid.obs[np.unique(batch_keys + args.categorical_covariate_keys + args.continuous_covariate_keys + umap_labels)].copy(),  # Copy only unique, relevant columns for dataloader and umap plotting; the .copy() is probably not necessary
                     var=pd.DataFrame(index=adata_valid.var_names.copy()),  # Do not modify reference to .var; the .copy() is probably not necessary
                 )
-                adata_valid.obsm['X__Counterfactual__PIANO'] = pianist.get_latent_representation(adata_cf)
-                sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=pianist.model.latent_size, use_rep='X__Counterfactual__PIANO', random_state=random_state)
+                adata_valid.obsm['X__Counterfactual__PIANO'] = model.get_latent_representation(adata_cf)
+                sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_latent, use_rep='X__Counterfactual__PIANO', random_state=random_state)
                 compute_umap(adata_valid, random_state=random_state)
                 adata_valid.obsm['X__Counterfactual__PIANO__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
                 plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Counterfactual__PIANO__UMAP')
@@ -279,13 +387,14 @@ if __name__ == '__main__':
     parser.add_argument("--min_delta", type=float, default=None, help=f"Minimum improvement over previous early stopping improvement. Default = {PIANO_DEFAULTS['min_delta']} (scVI mode: {SCVI_DEFAULTS['min_delta']})")
     parser.add_argument("--patience", type=int, default=None, help=f"Max number of epochs before improvement over min_delta. Default = {PIANO_DEFAULTS['patience']} (scVI mode: {SCVI_DEFAULTS['patience']})")
     parser.add_argument("--checkpoint_epochs", type=int, nargs='+', default=None, help="Save the weights after exactly these numbers of trained epochs (e.g. 50 100) to checkpoints/model_epochs=<N>.pt, and the best epoch's to checkpoints/model_best.pt. The last epoch's weights are always saved to checkpoints/model_last.pt. Default = None")
+    parser.add_argument("--show_minibatch_progress", type=str, choices=['True', 'False'], default='False', help="Show a progress bar over each epoch's minibatches, on stderr (True/False); each epoch's losses are printed on one line either way. Default = False")
 
     parser.add_argument("--adversarial", type=str, default=None, help=f"Use adversarial training (True/False). Default = {PIANO_DEFAULTS['adversarial']} (scVI mode: {SCVI_DEFAULTS['adversarial']}, which has no adversary)")
     parser.add_argument("--deterministic", type=str, default='False', help="Use deterministic training (True/False). Default = False.")
     parser.add_argument("--compile_model", type=str, default=None, help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True (False with --exact True)")
 
     # Validation parameters
-    parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking (which needs it); with --mode scvi also the scVI batch (without it, all cells are one batch)")
+    parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking (which needs it), and the model's batch: with --mode piano the first categorical covariate (listing it in --categorical_covariate_keys too is fine), with --mode scvi the scVI batch (without it, all cells are one batch)")
     parser.add_argument("--geneset_path", type=str, default=None, help="Path to a gene set (one gene per line, no header) to select genes from instead of the whole transcriptome: the whole set by default, or --n_top_genes HVGs within it")
     parser.add_argument("--umap_labels", nargs='*', type=str, help="Colors for UMAPs")
 
