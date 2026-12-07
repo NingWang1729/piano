@@ -47,12 +47,12 @@ from piano.utils.covariates import encode_categorical_covariates, encode_categor
 from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch, _read_stored_obs, _check_backed_view_keeps_cells
 from piano.core.config import (
     LOSS_KEYS, Config, build_config, canonical_memory_mode, check_layer_memory_mode,
-    check_sparse_continuous_covariate_keys, warn_creation_notes,
+    check_sparse_continuous_covariate_keys, variant_name, warn_creation_notes,
 )
 # Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
 from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: F401
 from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics
-from piano.utils.training_plans import PianoTrainingPlan, ScviTrainingPlan
+from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
 from piano.utils.preprocessing import _check_adata_has_layer, _get_counts_matrix
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
@@ -311,19 +311,25 @@ def build_etude_scvi(spec):
 
 
 class ModePreset(NamedTuple):
-    """
-    What a mode trains: build_model(spec) returns a new model, its initial weights drawn from torch's current RNG, and
-    training_plan trains it (a class of piano.utils.training_plans, which holds no state).
-    """
+    """What a mode builds: build_model(spec) returns a new model, its initial weights drawn from torch's current RNG."""
     build_model: Callable[[ModelSpec], torch.nn.Module]
-    training_plan: type
 
 
 # Each mode's preset, by the canonical mode name. A Composer stores only that name (Composer.mode) and looks its preset up
-# when it builds or trains the model, so a Composer pickle holds no factory or plan (see _COMPOSER_PICKLE_GLOBALS)
+# when it builds the model, so a Composer pickle holds no factory (see _COMPOSER_PICKLE_GLOBALS)
 MODE_PRESETS = {
-    'piano': ModePreset(build_model=build_etude, training_plan=PianoTrainingPlan),
-    'scvi': ModePreset(build_model=build_etude_scvi, training_plan=ScviTrainingPlan),
+    'piano': ModePreset(build_model=build_etude),
+    'scvi': ModePreset(build_model=build_etude_scvi),
+}
+
+# Each variant's training plan (a class of piano.utils.training_plans, which holds no state), by variant name
+# (piano.core.config.variant_name). A Composer looks its plan up from its settings when it trains, so a Composer pickle
+# holds no plan
+TRAINING_PLANS = {
+    'piano-ksi-psi': PianoTrainingPlan,
+    'piano-mu-theta': PianoTrainingPlan,
+    'scvi': ScviTrainingPlan,
+    'scvi-exact': ExactScviTrainingPlan,
 }
 
 
@@ -535,8 +541,8 @@ class Composer():
         self.set_determinism()
 
     def _get_training_plan(self):
-        """The training plan of the Composer's mode (MODE_PRESETS), looked up rather than stored, so pickles hold none."""
-        return MODE_PRESETS[self.mode].training_plan
+        """The training plan of the Composer's variant (TRAINING_PLANS), looked up rather than stored."""
+        return TRAINING_PLANS[variant_name(self._config.model)]
 
     @staticmethod
     def _get_adata_list(adata):
@@ -1097,7 +1103,7 @@ class Composer():
         checkpoint_epochs to score. Run at creation, at every change of settings while the AnnDatas are held, and when
         training starts.
         """
-        plan = MODE_PRESETS[config.model.mode].training_plan
+        plan = TRAINING_PLANS[variant_name(config.model)]
         training, drop_last = config.training, config.data.drop_last
         n_cells = sum(adata.n_obs for adata in self.adata)
         self._check_epoch_has_batches(config, n_cells)
@@ -1116,7 +1122,7 @@ class Composer():
         """
         data, batch_size, train_size = config.data, config.training.batch_size, config.training.train_size
         # The cells an epoch draws from: in scVI mode only the training cells of scVI's split
-        n_cells = MODE_PRESETS[config.model.mode].training_plan.count_training_cells(
+        n_cells = TRAINING_PLANS[variant_name(config.model)].count_training_cells(
             n_cells, train_size, batch_size, data.drop_last)
         class_sizes = None
         if data.samples_per_class is not None:
@@ -2290,8 +2296,8 @@ class Composer():
     # scVI mode training
     # ======================
     def _train_scvi(self):
-        """Train in scVI mode (ScviTrainingPlan._train_epochs): called by ScviTrainingPlan.train, inside its random state and backend settings."""
-        return ScviTrainingPlan._train_epochs(self)
+        """Train in scVI mode (the plan's _train_epochs): called by the plan's train, inside its training_context."""
+        return self._get_training_plan()._train_epochs(self)
 
     def _record_history(self, metrics):
         """Append an epoch's metrics (name: value) to self.history, which holds a list of per-epoch values per name."""
@@ -2344,8 +2350,8 @@ class Composer():
         )
 
     def _scvi_optimizer(self):
-        """scVI's optimizer for the model (ScviTrainingPlan._build_optimizer)."""
-        return ScviTrainingPlan._build_optimizer(self)
+        """scVI's optimizer for the model (the plan's _build_optimizer)."""
+        return self._get_training_plan()._build_optimizer(self)
 
     def _train_scvi_epoch(self, train_step, optimizer, train_loader, kld_weight, epoch_idx):
         """

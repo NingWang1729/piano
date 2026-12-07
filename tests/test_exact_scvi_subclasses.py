@@ -63,6 +63,11 @@ def exact_module_class():
     return ExactEtudeSCVI
 
 
+def exact_plan_class():
+    from piano.utils.training_plans import ExactScviTrainingPlan
+    return ExactScviTrainingPlan
+
+
 def make_module(module_class, n_batch, distribution='nb', dispersion='gene-batch', seed=0):
     """A module of the small network, its initial weights drawn from the given seed."""
     torch.manual_seed(seed)
@@ -100,6 +105,12 @@ def make_composer(tmp_path, exact, **kwargs):
     pianist.prepare_data()
     pianist.prepare_model()
     return pianist
+
+
+def backend_settings():
+    """The process-wide torch settings the exact training sets to scvi-tools' (cuDNN flags, deterministic algorithms)."""
+    return (torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark,
+            torch.are_deterministic_algorithms_enabled())
 
 
 # ---------------------------------------------------------------------------
@@ -171,6 +182,52 @@ def test_scvi_model_class_builds_the_module_of_its_mode(monkeypatch, exact):
     model = piano.model.SCVI(make_adata(), batch_key='batch', exact=exact, compile_model=False, n_hidden=16,
                              n_latent=4, n_layers=2)
     assert type(model._composer.model) is (exact_class if exact else EtudeSCVI)
+
+
+@pytest.mark.parametrize('exact', [False, True])
+def test_only_exact_composers_train_with_the_exact_plan(tmp_path, monkeypatch, exact):
+    # The exact plan's two hooks are wrapped to record their calls (and do what they did): exact training calls each
+    # once, fast training neither
+    plan = exact_plan_class()
+    calls = {'training_context': 0, 'loaders': 0}
+
+    def recording(name):
+        original = getattr(plan, name)
+
+        # A plain function: it forwards whatever the caller passes, for class or instance hooks
+        def hook(*args, **kwargs):
+            calls[name] += 1
+            return original(*args, **kwargs)
+        return hook
+
+    for name in calls:
+        monkeypatch.setattr(plan, name, recording(name))
+    pianist = make_composer(tmp_path, exact)
+    pianist.train()
+    expected = int(exact)
+    assert calls == {'training_context': expected, 'loaders': expected}
+    assert len(pianist.history['train_loss']) == 1
+
+
+# Coverage only (passes before the exact training plan was a subclass)
+def test_fast_training_leaves_the_backend_settings_alone(tmp_path, monkeypatch):
+    # Every training step of fast scVI mode sees the settings of the Composer's deterministic option, not the cuDNN
+    # settings of scvi-tools that exact training sets. With deterministic=False the Composer leaves cudnn.benchmark
+    # alone, so a step inside scvi-tools' settings would see benchmark on (the autouse fixture restores it)
+    pianist = make_composer(tmp_path, exact=False, deterministic=False)
+    torch.backends.cudnn.benchmark = False
+    pianist.set_determinism()
+    expected = backend_settings()
+    seen = []
+    training_step = EtudeSCVI.training_step
+
+    def recording_training_step(self, *args, **kwargs):
+        seen.append(backend_settings())
+        return training_step(self, *args, **kwargs)
+
+    monkeypatch.setattr(EtudeSCVI, 'training_step', recording_training_step)
+    pianist.train()
+    assert seen and all(settings == expected for settings in seen)
 
 
 def test_exact_composer_loads_with_the_exact_module(tmp_path):

@@ -15,8 +15,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Training plans: how a Composer trains its model, one class per recipe, chosen by the Composer's mode (MODE_PRESETS in
-piano.utils.composer). A plan provides
+Training plans: how a Composer trains its model, one class per recipe, chosen by the Composer's variant (TRAINING_PLANS
+in piano.utils.composer). A plan provides
 
 - count_training_cells(n_cells, train_size, batch_size, drop_last): how many of the n_cells training cells an epoch
   draws from;
@@ -28,10 +28,11 @@ piano.utils.composer). A plan provides
 - train(composer, early_stopping_metric): train the Composer's model (called by Composer.train).
 
 The mode's defaults and the checks of setting values alone are piano.core.config's. Plans hold no state: their methods
-are static and read the Composer's settings and data, which the Composer keeps. So a Composer stores only its mode,
-from which it looks its plan up, and a Composer pickle holds no plan: pickles stay small and need no new unpickling
-allowlist entry. Data and inference rules (the categorical covariates, the encoding of
-categories, inference) stay in the Composer, and inference never calls a plan.
+are static or class methods and read the Composer's settings and data, which the Composer keeps. So a Composer looks
+its plan up from its settings (TRAINING_PLANS), and a Composer pickle holds no plan: pickles stay small and need no new
+unpickling allowlist entry. Class methods call the plan's other methods through cls, so a subclass's override runs
+(ExactScviTrainingPlan overrides the hooks training_context and loaders). Data and inference rules (the categorical
+covariates, the encoding of categories, inference) stay in the Composer, and inference never calls a plan.
 The plans call the Composer's helpers (checkpoints, loaders, printing) through the Composer instance, also those whose
 bodies are here (composer._initialize_training(), composer._get_warmup(), composer._train_scvi(),
 composer._scvi_optimizer()): callers and tests replace or patch these Composer attributes, so the round trip must stay.
@@ -41,7 +42,7 @@ The plans' private helpers back those thin Composer methods and are not part of 
 import copy
 import math
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import torch
 from torch.cuda import nvtx
@@ -218,9 +219,9 @@ class ScviTrainingPlan:
     """
     scVI's training, as scvi-tools' SCVI.train: scVI's split into training and validation cells, the KL weight of each
     epoch, Adam with scVI's epsilon, the validation ELBO, scVI's early stopping, the last epoch's weights and the history
-    of each epoch's metrics. In exact scVI mode, training goes on from the random state of building the model and runs with
-    scvi-tools' backend settings, bit-identically to scvi-tools. _train_epochs and _build_optimizer back the Composer's
-    thin methods _train_scvi and _scvi_optimizer; they and the other private helpers are not part of the contract.
+    of each epoch's metrics. The hooks training_context and loaders are where exact scVI mode (ExactScviTrainingPlan)
+    differs. _train_epochs and _build_optimizer back the Composer's thin methods _train_scvi and _scvi_optimizer; they
+    and the other private helpers are not part of the contract.
     """
 
     @staticmethod
@@ -228,8 +229,8 @@ class ScviTrainingPlan:
         """The training cells of scVI's split."""
         return scvi_split_sizes(n_cells, train_size, batch_size, drop_last)[0]
 
-    @staticmethod
-    def check_last_training_batch(n_cells, train_size, batch_size, drop_last):
+    @classmethod
+    def check_last_training_batch(cls, n_cells, train_size, batch_size, drop_last):
         """
         Raise if, without drop_last, the last training minibatch of scVI's split holds 1 cell, which batch normalization
         cannot train on (scvi-tools fails in its first training step there). Only an explicit train_size can leave one:
@@ -238,16 +239,16 @@ class ScviTrainingPlan:
         n_train = scvi_split_sizes(n_cells, train_size, batch_size, drop_last)[0]
         if not drop_last and n_train % batch_size == 1:
             raise ValueError(
-                f"{ScviTrainingPlan._describe_train_size(train_size)} of {n_cells} cells gives {n_train} training "
+                f"{cls._describe_train_size(train_size)} of {n_cells} cells gives {n_train} training "
                 f"cells, whose last minibatch of batch_size={batch_size} holds 1 cell, which batch normalization "
                 "cannot train on: change train_size or batch_size (or set drop_last=True)"
             )
 
-    @staticmethod
-    def check_validation_cells(n_cells, train_size, batch_size, drop_last, early_stopping, checkpoint_epochs):
+    @classmethod
+    def check_validation_cells(cls, n_cells, train_size, batch_size, drop_last, early_stopping, checkpoint_epochs):
         """Raise if early stopping or checkpoint_epochs in scVI mode would have no validation cells to score."""
         has_validation_cells = scvi_split_sizes(n_cells, train_size, batch_size, drop_last)[1] > 0
-        split = f"scVI's split of {n_cells} cells with {ScviTrainingPlan._describe_train_size(train_size)}"
+        split = f"scVI's split of {n_cells} cells with {cls._describe_train_size(train_size)}"
         if early_stopping and not has_validation_cells:
             raise ValueError(
                 f"early_stopping in scVI mode scores the validation cells, but {split} leaves none: set "
@@ -267,24 +268,24 @@ class ScviTrainingPlan:
             return f"train_size=None ({SCVI_TRAIN_FRACTION:.0%})"
         return f"train_size={train_size}"
 
-    @staticmethod
-    def train(composer, early_stopping_metric):
-        """
-        Train in scVI mode (Composer.train), in exact scVI mode from the random state of building the model and with
-        scvi-tools' backend settings.
-        """
+    @classmethod
+    def train(cls, composer, early_stopping_metric):
+        """Train in scVI mode (Composer.train), inside the plan's training_context."""
         if early_stopping_metric != 'ref':
             raise ValueError(
                 "early_stopping_metric cannot be chosen in scVI mode, whose early stopping monitors the validation ELBO, "
                 "as scVI's: leave it at its default"
             )
-        # Before _exact_random_state below, which starts from the random state of building the model
+        # Before training_context, which can start from the random state of building the model
         composer._prepare_for_training()
         # Through the Composer instance, which callers may patch (see the module docstring)
-        if composer.exact:
-            with ScviTrainingPlan._exact_random_state(composer), composer._scvi_tools_backend_settings():
-                return composer._train_scvi()
-        return composer._train_scvi()
+        with cls.training_context(composer):
+            return composer._train_scvi()
+
+    @classmethod
+    def training_context(cls, composer):
+        """The context training runs in: none here (ExactScviTrainingPlan's sets scvi-tools' random and backend state)."""
+        return nullcontext()
 
     @staticmethod
     def _format_epoch_losses(metrics, kld_weight):
@@ -295,8 +296,8 @@ class ScviTrainingPlan:
         return (f"Reconstruction: {metrics['reconstruction_loss_train']:.3f}, KL: {metrics['kl_local_train']:.3f}, "
                 f"KLD weight: {kld_weight:.6f}")
 
-    @staticmethod
-    def _train_epochs(composer):
+    @classmethod
+    def _train_epochs(cls, composer):
         """
         Train as scvi-tools' SCVI.train: on the training cells of scVI's split, with scVI's optimizer and the KL weight of
         each epoch (scvi_kl_weight), and with early_stopping, score the validation set after each epoch and stop as
@@ -307,7 +308,7 @@ class ScviTrainingPlan:
         composer.best_epoch = None  # Known only when the validation ELBO is scored
         composer.history = {}
         nvtx.range_push("Train model (scVI mode)")
-        optimizer, train_loader, validation_loader = ScviTrainingPlan._initialize_training(composer)
+        optimizer, train_loader, validation_loader = cls._initialize_training(composer)
         # dynamic=False: one compiled graph per minibatch shape (full and the last partial batch), both kept after epoch 0
         compiled_train_step = composer._compile_train_step(training_metric='loss', dynamic=False)
         kld_weight = torch.zeros((), dtype=torch.float32, device=composer.device)
@@ -319,7 +320,7 @@ class ScviTrainingPlan:
             kld_weight.fill_(scvi_kl_weight(epoch_idx, composer.n_annealing_epochs, composer.min_kld_weight, composer.max_kld_weight))
             # Through the Composer instance, which callers may patch (see the module docstring)
             metrics = composer._train_scvi_epoch(compiled_train_step, optimizer, train_loader, kld_weight, epoch_idx)
-            fields = ScviTrainingPlan._format_epoch_losses(metrics, kld_weight)
+            fields = cls._format_epoch_losses(metrics, kld_weight)
             composer._save_model_checkpoint(epoch_idx)
             if not composer.early_stopping and composer.checkpoint_epochs is None:
                 composer._record_history(metrics)
@@ -357,25 +358,8 @@ class ScviTrainingPlan:
 
         return composer.model
 
-    @staticmethod
-    @contextmanager
-    def _exact_random_state(composer):
-        """
-        Exact scVI mode: inside the with block, torch's CPU generator is in its state after building the model
-        (prepare_model) and this device's CUDA generator is seeded with random_seed, as after scvi.settings.seed and
-        scvi.model.SCVI(...): training draws (shuffling, dropout, posterior samples) then follow scvi-tools'. The caller's
-        generators are restored on exit, so training is repeatable and leaves the caller's random state unchanged.
-        """
-        cuda_devices = [torch.device(composer.device)] if torch.device(composer.device).type == 'cuda' else []
-        with torch.random.fork_rng(devices=cuda_devices):
-            torch.random.default_generator.set_state(torch.from_numpy(composer.exact_training_rng_state))
-            if cuda_devices:
-                with torch.cuda.device(cuda_devices[0]):
-                    torch.cuda.manual_seed(composer.random_seed)
-            yield
-
-    @staticmethod
-    def _initialize_training(composer):
+    @classmethod
+    def _initialize_training(cls, composer):
         """Split the cells as scVI does (train_indices, validation_indices), then build their loaders and the optimizer."""
         composer._make_checkpoint_dir()
 
@@ -383,14 +367,7 @@ class ScviTrainingPlan:
         composer.train_indices, composer.validation_indices = scvi_split(
             len(composer.train_adataset), composer.train_size, composer.batch_size, composer.drop_last,
             composer.random_seed)
-        if composer.exact:
-            # Not reseeded: training goes on from the random state of ScviTrainingPlan._exact_random_state
-            train_loader = composer._get_exact_subset_loader(composer.train_indices, shuffle=True, drop_last=composer.drop_last)
-            validation_loader = composer._get_exact_subset_loader(composer.validation_indices, shuffle=False, drop_last=False)
-        else:
-            seed_worker, dataloader_generator = composer.set_determinism()
-            train_loader = composer._get_subset_loader(composer.train_indices, composer.shuffle, composer.drop_last, seed_worker, dataloader_generator)
-            validation_loader = composer._get_subset_loader(composer.validation_indices, False, False, seed_worker, dataloader_generator)
+        train_loader, validation_loader = cls.loaders(composer, composer.train_indices, composer.validation_indices)
 
         print(
             f'Training in scVI mode on {len(composer.train_indices)} cells ({len(composer.validation_indices)} for validation) using '
@@ -403,7 +380,63 @@ class ScviTrainingPlan:
         composer._save_initial_weights()
         return optimizer, train_loader, validation_loader
 
+    @classmethod
+    def loaders(cls, composer, train_indices, validation_indices):
+        """
+        The training and validation loaders of these cells, after reseeding from the Composer's random_seed: both use
+        set_determinism's worker seeding and loader generator.
+        """
+        seed_worker, dataloader_generator = composer.set_determinism()
+        train_loader = composer._get_subset_loader(train_indices, composer.shuffle, composer.drop_last, seed_worker, dataloader_generator)
+        validation_loader = composer._get_subset_loader(validation_indices, False, False, seed_worker, dataloader_generator)
+        return train_loader, validation_loader
+
     @staticmethod
     def _build_optimizer(composer):
         """scVI's optimizer: Adam (weight decay as an L2 penalty in the gradient, not AdamW's decoupled decay), with scVI's epsilon."""
         return torch.optim.Adam(composer.model.parameters(), lr=composer.lr, eps=SCVI_ADAM_EPS, weight_decay=composer.weight_decay)
+
+
+class ExactScviTrainingPlan(ScviTrainingPlan):
+    """
+    Exact scVI mode's training, bit-identical to scvi-tools': ScviTrainingPlan's, but training goes on from the random
+    state of building the model and runs with scvi-tools' backend settings (training_context), and its loaders draw their
+    random numbers as scvi-tools' do (loaders).
+    """
+
+    @classmethod
+    @contextmanager
+    def training_context(cls, composer):
+        """
+        The context exact training runs in: the random state of building the model (_exact_random_state) and
+        scvi-tools' backend settings.
+        """
+        with cls._exact_random_state(composer), composer._scvi_tools_backend_settings():
+            yield
+
+    @classmethod
+    def loaders(cls, composer, train_indices, validation_indices):
+        """
+        The training and validation loaders of these cells, as scvi-tools' (Composer._get_exact_subset_loader). Not
+        reseeded: training goes on from the random state of training_context.
+        """
+        train_loader = composer._get_exact_subset_loader(train_indices, shuffle=True, drop_last=composer.drop_last)
+        validation_loader = composer._get_exact_subset_loader(validation_indices, shuffle=False, drop_last=False)
+        return train_loader, validation_loader
+
+    @staticmethod
+    @contextmanager
+    def _exact_random_state(composer):
+        """
+        Inside the with block, torch's CPU generator is in its state after building the model (prepare_model) and this
+        device's CUDA generator is seeded with random_seed, as after scvi.settings.seed and scvi.model.SCVI(...):
+        training draws (shuffling, dropout, posterior samples) then follow scvi-tools'. The caller's generators are
+        restored on exit, so training is repeatable and leaves the caller's random state unchanged.
+        """
+        cuda_devices = [torch.device(composer.device)] if torch.device(composer.device).type == 'cuda' else []
+        with torch.random.fork_rng(devices=cuda_devices):
+            torch.random.default_generator.set_state(torch.from_numpy(composer.exact_training_rng_state))
+            if cuda_devices:
+                with torch.cuda.device(cuda_devices[0]):
+                    torch.cuda.manual_seed(composer.random_seed)
+            yield
