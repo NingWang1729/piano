@@ -82,7 +82,142 @@ uv pip install -r python/requirements.txt # Using uv installed for ARM
 uv pip install -e .
 ```
 
-## Code Overview:
+## Quick start:
+PIANO's model classes, `piano.model.PIANO` (PIANO's own model) and `piano.model.SCVI` (scvi-tools' SCVI model, trained by PIANO), follow the API of scvi-tools' `scvi.model`. They take an AnnData of raw counts (in `adata.X` or a layer) and train on all of its genes, so select genes first:
+```python
+import piano
+
+piano.settings.seed = 0
+piano.highly_variable_genes(adata, n_top_genes=4096, layer='counts', batch_key='batch', subset=True)
+model = piano.model.PIANO(adata, layer='counts', batch_key='batch')
+model.train()
+adata.obsm['X_PIANO'] = model.get_latent_representation()
+adata.layers['corrected'] = model.get_counterfactual()  # Batch-corrected expected counts
+```
+Coming from scvi-tools or scanpy? See "Moving from scvi-tools and scanpy" below. The command line (`python -m piano`) trains the same classes, and the `Composer`, the low-level API both are built on, is described under "Advanced: the Composer (low-level API)".
+
+### Model classes (piano.model):
+`piano.model` holds the user-facing model classes, with the API of scvi-tools' `scvi.model`; `piano.models` holds the PyTorch modules they train (`Etude`, `EtudeSCVI`). `piano.model.SCVI` trains scvi-tools' SCVI model, with `setup_anndata`'s arguments in the constructor and nothing written into the AnnData:
+```python
+piano.settings.seed = 0
+model = piano.model.SCVI(adata, layer='counts', batch_key='batch', categorical_covariate_keys=['donor'])
+model.train(max_epochs=100, early_stopping=True)
+adata.obsm['X_scVI'] = model.get_latent_representation()
+```
+Its defaults are scvi-tools' (ZINB likelihood, one inverse dispersion per gene, minibatches of 128 cells, FP32 matmuls, its number of epochs, no early stopping) except the network: 3 hidden layers of 256 units and 32 latent dimensions. For larger datasets such as whole-brain integrations, `n_layers=4, n_hidden=512` is recommended. scvi-tools' own model is `n_layers=1, n_hidden=128, n_latent=10`; add `exact=True` for results bit-identical to scvi-tools (see "Exact scVI mode" below). The model is built when it is created, from `piano.settings.seed` (read at each construction; `random_seed=` wins), so `get_latent_representation()` works before training too. It writes no files unless `train(checkpoint_dir=...)` is given. `train(train_size=...)` takes scvi-tools' training fraction: None (scvi-tools' default split, 90% of the cells for training, the default) or a number in (0, 1], split as scvi-tools splits it. The docstrings of `SCVI` and `SCVI.train` list the supported arguments; the scvi-tools arguments listed there that PIANO does not support yet raise `NotImplementedError`, as do unknown `train()` keywords, and unknown constructor or `get_latent_representation()` keywords raise a `TypeError` (see "Moving from scvi-tools and scanpy" below).
+
+`piano.model.PIANO` trains PIANO's own model with the same calls, so a script for `piano.model.SCVI` that uses the keys both classes share runs by changing the class name; scVI-only arguments (`labels_key`, `size_factor_key`, `use_observed_lib_size`, `latent_distribution`, `exact`, `dispersion`, and in `train()` a `train_size` other than None and `early_stopping_monitor='elbo_validation'`) are not accepted. Its defaults are PIANO's (an adversary on the categorical covariates, NB likelihood, the same 3 x 256 network with 32 latent dimensions, TF32 matmuls; `train()` with minibatches of 512 cells, 50 epochs and PIANO's learning rate and KL schedule); `n_layers=4, n_hidden=512` is again recommended for larger datasets. `batch_key` is its first categorical covariate. Its own options keep the Composer's names (`adversarial`, `min_adv_weight`, `max_adv_weight`, `n_adv_annealing_epochs`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, `samples_per_class`), and the KL weight is set in `train(plan_kwargs={'min_kl_weight': ..., 'max_kl_weight': ...})`. `history` is None, and `get_counterfactual()` gives batch-corrected or counterfactual expected counts (`get_normalized_expression` raises, pointing to it).
+
+On both classes, `train(accelerator='cpu')` trains on the CPU even on a machine with a GPU. The training data is then held in CPU memory: `memory_mode=None` picks 'CPU', an explicit 'CPU' or 'SparseCPU' is kept, and an explicit 'GPU' or 'SparseGPU' raises a `ValueError` that names the fix (pass `memory_mode='CPU'` or `None` to the constructor).
+
+`model.save(dir_path)` and `piano.model.SCVI.load(dir_path, adata=adata)` save and load a model as in scvi-tools (`prefix`, `overwrite`, `save_anndata`), with its weights, history and training split; `train()` on a loaded model trains it for more epochs, starting from the saved weights, and a model trained on a GPU loads without one. Unlike scvi-tools, which only warns about genes in another order and does not reorder them, load raises a `ValueError` naming the difference unless the AnnData has the model's genes in the same order, and also for a missing layer or covariate column; it writes nothing into the AnnData. Saving where a save already is without `overwrite=True` saves to a new folder beside it (`<dir_path>_<date>_<time>`, named in a warning; `save` returns the folder) instead of raising (scvi-tools raises); `overwrite=True` replaces only an earlier save's files, and files that are not an earlier save's are never changed or removed. A loaded model cannot learn new categorical labels: `train()` raises a `ValueError` for them. Folders saved by scvi-tools cannot be loaded yet. Only load folders you trust: they hold a pickle. `Composer.save`/`Composer.load` keep working as before.
+
+## Moving from scvi-tools and scanpy:
+<!-- scvi-tools-migration:start -->
+A scvi-tools script moves to PIANO with three changes: `import scvi` becomes `import piano`, `scvi.settings.seed = 0` becomes `piano.settings.seed = 0`, and `setup_anndata`'s arguments (`layer`, `batch_key`, `categorical_covariate_keys`, `continuous_covariate_keys`) move into the model's constructor, since PIANO has no `setup_anndata`. The examples below leave out their imports.
+
+This scvi-tools script:
+```python
+# scvi-tools
+scvi.settings.seed = 0
+scvi.model.SCVI.setup_anndata(adata, layer='counts', batch_key='batch')
+model = scvi.model.SCVI(adata, n_layers=4, n_hidden=512, n_latent=32, gene_likelihood='zinb')
+model.train(max_epochs=2048, batch_size=128, early_stopping=True)
+adata.obsm['X_scVI'] = model.get_latent_representation()
+```
+trains PIANO's own model by changing the class (and the name of the latent representation):
+```python
+# piano.model.PIANO
+piano.settings.seed = 0
+model = piano.model.PIANO(adata, layer='counts', batch_key='batch',
+                          n_layers=4, n_hidden=512, n_latent=32, gene_likelihood='zinb')
+model.train(max_epochs=2048, batch_size=128, early_stopping=True)
+adata.obsm['X_PIANO'] = model.get_latent_representation()
+```
+or scvi-tools' own SCVI model, trained by PIANO:
+```python
+# piano.model.SCVI
+piano.settings.seed = 0
+model = piano.model.SCVI(adata, layer='counts', batch_key='batch',
+                         n_layers=4, n_hidden=512, n_latent=32, gene_likelihood='zinb')
+model.train(max_epochs=2048, batch_size=128, early_stopping=True)
+adata.obsm['X_scVI'] = model.get_latent_representation()
+```
+
+### What `exact` does:
+`piano.model.SCVI` trains in one of two ways. With `exact=True`, training is bit-identical to scvi-tools 1.4.2 and faster than scvi-tools: the same initial weights, training and validation cells, per-epoch `history`, early-stopping epoch and latent representation, to the last bit, given the same torch version, hardware (the CPU, or the same GPU model with the same CUDA libraries and `CUBLAS_WORKSPACE_CONFIG`), number of CPU threads and settings. It trains uncompiled with FP32 matrix products, needs one AnnData, a label for every cell in `batch_key` and `categorical_covariate_keys`, and counts below 65536, and holds for the first `train()` of a model (see "Exact scVI mode" below for the details). The default `exact=False` gives equivalent results, not identical numbers, and is substantially faster: it compiles the training step with torch.compile and, on a GPU, keeps the training data on the GPU.
+
+### Parameters and defaults:
+Both classes default to a network of 3 hidden layers of 256 units, a 3 x 256 network (`n_layers=3, n_hidden=256`), with 32 latent dimensions (`n_latent=32`); scvi-tools' default is `n_layers=1, n_hidden=128, n_latent=10`. For large datasets, such as whole-brain data, a 4 x 512 network (`n_layers=4, n_hidden=512`) is recommended, as in the examples above.
+
+`piano.model.SCVI`'s other defaults are scvi-tools': the ZINB likelihood, one inverse dispersion per gene (`dispersion='gene'`), encoder dropout 0.1, minibatches of 128 cells (`batch_size=128`), Adam with lr 1e-3 and weight_decay 1e-6, scvi-tools' number of epochs (400 up to 20,000 cells, then fewer in proportion), a KL weight that rises to 1.0 over 400 epochs, 90% of the cells for training and 10% for validation (`train_size=None`), FP32 matrix products and no early stopping. With `early_stopping=True` it stops on the validation ELBO with patience 45 (`early_stopping_patience=45`) and min_delta 0 (`early_stopping_min_delta=0.0`), the same as scvi-tools, and keeps the last epoch's weights.
+
+`piano.model.PIANO` keeps PIANO's defaults: an adversary on the categorical covariates (`batch_key` first) with a constant weight 0.5 (`min_adv_weight=0.5, max_adv_weight=0.5`), the NB likelihood, TF32 matrix products on Ampere and newer GPUs, and in `train()` batch_size 512 and max_epochs 50, AdamW with lr 2e-4 and no weight decay, and no early stopping. Its KL weight rises to 1.0 over 400 epochs, as in scvi-tools (`plan_kwargs={'max_kl_weight': 1.0, 'n_epochs_kl_warmup': 400}`), so it rises to 0.125 by the end of the default 50 epochs. When `min_adv_weight` is below `max_adv_weight`, the adversary weight warms up over its own n_adv_annealing_epochs 200 (a constructor keyword), whatever the KL schedule.
+
+What the classes take, by scvi-tools argument or method ("raises" means a `NotImplementedError` naming what to use, unless stated otherwise; an unknown constructor or `get_latent_representation()` keyword is a `TypeError`, and an unknown `train()` keyword raises):
+
+| scvi-tools | `piano.model.SCVI` | `piano.model.PIANO` |
+|---|---|---|
+| `setup_anndata(layer, batch_key, categorical_covariate_keys, continuous_covariate_keys)` | constructor keywords | constructor keywords; `batch_key` is the first categorical covariate |
+| `labels_key` | accepted, no effect (warns) | not accepted |
+| `size_factor_key` | only None (raises) | not accepted |
+| `n_hidden`, `n_latent`, `n_layers`, `dropout_rate` | yes | yes |
+| `dispersion` | 'gene' (default) or 'gene-batch'; 'gene-label' and 'gene-cell' raise | `ValueError` (use `piano.model.SCVI`) |
+| `gene_likelihood` | 'zinb' (default) or 'nb'; 'poisson' and 'normal' raise | 'nb' (default) or 'zinb' |
+| `use_observed_lib_size`, `latent_distribution` | only True and 'normal' ('ln' raises) | not accepted |
+| PIANO's own keywords | `exact`, `memory_mode`, `num_workers`, `compile_model`, `matmul_precision`, `deterministic`, `random_seed` | the same but `exact`, plus `adversarial`, `min_adv_weight`, `max_adv_weight`, `n_adv_annealing_epochs`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, `samples_per_class` |
+| `train(max_epochs, batch_size, early_stopping)` | yes | yes (PIANO's defaults) |
+| `train(accelerator, devices)` | 'auto', 'gpu', 'cuda' or 'cpu'; one device: 'auto', 1 or `[i]` (several raise) | the same |
+| `train(plan_kwargs=...)` | `lr`, `weight_decay`, `n_epochs_kl_warmup`, `max_kl_weight`, `min_kl_weight`; other keys raise | the same |
+| `train(early_stopping_patience, early_stopping_min_delta, early_stopping_monitor, enable_progress_bar)` | yes; the monitor only 'elbo_validation' | yes; the monitor only 'ref', the training loss |
+| `train(train_size)` | None (scvi-tools' default split) or a number in (0, 1], as scvi-tools; other values raise a `ValueError` (see below) | only None (no validation cells) |
+| `train(validation_size, shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config, datamodule, trainer_config)` | only their defaults (others raise); other trainer keywords raise | the same |
+| PIANO's own `train()` keywords | `checkpoint_dir`, `checkpoint_epochs` (files only when given), `show_minibatch_progress` | the same |
+| `get_latent_representation(adata, indices, give_mean, batch_size)` | yes; `return_dist` only False, `dataloader` only None | the same |
+| `history`, `is_trained`, `adata`, `device`, `train_indices`, `validation_indices` | yes | yes; `history`, `train_indices` and `validation_indices` are None |
+| `save`, `load` | yes (see below); folders saved by scvi-tools raise | the same |
+| `get_normalized_expression` | not yet | raises, pointing to `get_counterfactual` |
+| `get_counterfactual` (PIANO's own) | no | batch-corrected or counterfactual expected counts |
+| other methods (e.g. `differential_expression`, `get_elbo`, `to_device`) | not available | not available |
+
+To get scvi-tools' own results, pass scvi-tools' network and keep its other defaults: `piano.model.SCVI(adata, ..., n_layers=1, n_hidden=128, n_latent=10, exact=True)` with the same `piano.settings.seed` and `train()` arguments as the scvi-tools run gives bit-identical results, and without `exact=True` equivalent ones.
+
+### Behavioral differences:
+- Nothing is written into the AnnData: there is no `setup_anndata`, and the constructor, `train()` and `load()` add no fields to it. `model.adata` is the AnnData as given. A list of AnnDatas with the same genes in the same order also works (not with `exact=True`).
+- Gene selection: the model classes, like scvi-tools, train on all genes they are given. `piano.highly_variable_genes` replaces `scanpy.pp.highly_variable_genes` on raw counts for the 'seurat_v3' and 'seurat_v3_paper' flavors (others raise): it takes scanpy's arguments for them (`n_top_genes`, `layer`, `batch_key`, `span`, `subset`, `inplace`, `check_values`), writes the same columns and `uns['hvg']`, and also takes several AnnDatas, or backed ones. The Composer's own gene selection arguments (`n_top_genes`, `geneset_path`, `hvg_batch_key`, `flavor`) were removed: passing any raises a `ValueError`; call `piano.highly_variable_genes` before creating the model.
+- Seeding: `piano.settings.seed` (default 0) is read each time a model is created, and `random_seed=` overrides it. Unlike `scvi.settings.seed`, setting it seeds nothing at once, and creating or training a model leaves the global random generators of Python, numpy and torch as they were, and those of CUDA once CUDA is in use. Before CUDA has started, torch keeps the model's CUDA seed waiting and applies it when CUDA starts. A model's training randomness is fixed when it is created, so changing the seed afterwards does not change it. A second `train()` trains the model for more epochs, starting from the current weights, with a fresh optimizer and the KL warm-up started again, and extends `history`, as in scvi-tools, but starts again from the model's random state, so it is not bit-identical to scvi-tools' second call, even with `exact=True`.
+- Category encoding: by default, the categories of `batch_key` and `categorical_covariate_keys` are numbered in the order of their labels sorted as text, counting only labels that cells have; with `exact=True` they are numbered as scvi-tools does, in pandas' category order. Cells with the value 'Unknown' or a missing value have no label: their covariate is all zeros (scvi-tools treats 'Unknown' as a category), with a warning for missing values; `exact=True` needs a label for every cell. Cells of a category not seen in training are encoded the same way in `get_latent_representation`, with a warning.
+- Early stopping in `piano.model.PIANO`: with the same `train()` call, PIANO's early stopping watches the training loss (it holds no cells out for validation), stops after patience 5 (`early_stopping_patience=5`) epochs whose loss falls by less than min_delta 1.0 (`early_stopping_min_delta=1.0`) since the last improvement. Pass `early_stopping_patience` and `early_stopping_min_delta` to change them. PIANO also drops the last incomplete minibatch of each epoch, so data with fewer cells than `batch_size` raise a `ValueError`.
+- Training split: `piano.model.SCVI.train(train_size=...)` takes None (scvi-tools' default split) or a number in (0, 1], and keeps as many cells for training as scvi-tools does. `piano.model.SCVI` is stricter: 0, booleans and strings raise a `ValueError` (scvi-tools reads 0 and False as None, True as 1.0 and '0.8' as 0.8); an explicit fraction whose split leaves a last training minibatch of 1 cell also raises one, before training starts (scvi-tools fails in its first training step). `train_size=1.0` leaves no validation cells, so with `early_stopping=True` or `checkpoint_epochs` it raises a `ValueError`. `validation_size` takes only None: the cells not used for training validate. `piano.model.PIANO` has no split: it trains on all cells, so its `train_size` takes only None.
+- Final weights: `piano.model.PIANO` ends every `train()` on the weights of its epoch with the lowest training loss, with or without early stopping, which can be an earlier epoch than the last; `piano.model.SCVI`, like scvi-tools, keeps the last epoch's weights.
+- Before training, `get_latent_representation()` works from the initial weights (scvi-tools refuses an untrained model). `give_mean=False` returns one draw from each cell's posterior, from torch's global generator.
+- Devices: the model stays on the CPU until `train()`. `accelerator='auto'` without a GPU uses the CPU with a warning, and `accelerator='gpu'` without one raises a `ValueError`. An integer `devices` is a number of devices, as in scvi-tools: only 1 is supported; pick a GPU with `devices=[i]`.
+- Files and output: no files are written unless `train(checkpoint_dir=...)` is given. Training prints one line per epoch to stdout instead of scvi-tools' progress bar: `Epoch n/N:` (counted from 1 in each `train()` call; fewer lines than N mean early stopping), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL parts, and the validation ELBO on epochs that score it, i.e. with early stopping or `checkpoint_epochs`; `piano.model.PIANO`: its total, ELBO, reconstruction, KL, adversary and unweighted losses), the KL (and adversary) weight and the epoch's time in seconds. `train(show_minibatch_progress=True)` adds a progress bar over each epoch's minibatches, on stderr, and `enable_progress_bar=False` turns off all training output.
+- In memory, PIANO stores integer counts as 16-bit integers: counts above 65535 are clipped, with a warning.
+- Saving and loading: `load` needs the model's genes in the same order (scvi-tools only warns), saving over an earlier save without `overwrite=True` writes a new folder beside it (scvi-tools raises), and folders saved by scvi-tools cannot be loaded yet; the full rules are under "Model classes (piano.model)" above.
+- Errors: scvi-tools options PIANO does not have yet raise a `NotImplementedError` naming what to use, as do unknown `train()` keywords; unknown constructor or `get_latent_representation()` keywords raise a `TypeError`.
+<!-- scvi-tools-migration:end -->
+
+## Command line:
+`python -m piano` and the example script run_piano_integration.py take the same flags (`--help` lists them):
+```
+python -m piano \
+  --version 0.0_piano_integration \
+  --adata_train_list /path/to/adata.h5ad \
+  --outdir ../results \
+  --categorical_covariate_keys your covariates here \
+  --batch_key your_primary_hvg_batch_key_here \
+  --umap_labels your umap labels here
+```
+You can add additional command line arguments using argparse or modifying directly in the script to customize the parameters used for training.
+The scripts train through the model classes: `piano.model.PIANO` with `--mode piano` (the default) and `piano.model.SCVI` with `--mode scvi`, mapping the flags onto the class's constructor and `train()` keywords (`--latent_size` is `n_latent`, `--distribution` is `gene_likelihood`, `--patience` and `--min_delta` are the early stopping keywords, `--lr`, `--weight_decay`, `--max_kld_weight` and `--n_annealing_epochs` go to `plan_kwargs`). Settings not given take the scripts' own mode defaults, the Composer's (`--help` lists both modes); in scVI mode these differ from `piano.model.SCVI`'s: the NB likelihood, one inverse dispersion per gene and batch, minibatches of 512 cells and TF32 matrix products (FP32 with `--exact True`). In PIANO mode `--batch_key` is the model's first categorical covariate, as in `piano.model.PIANO` (also listing it in `--categorical_covariate_keys` is fine); PIANO-only flags (the adversary, `--parameterization`, `--stratify_column`, `--samples_per_class`) given away from their defaults in scVI mode are a usage error (`--parameterization` is compared in any case, and `--adversarial False`, which asks for no adversary, is allowed). Each epoch prints one line of losses, as the model classes' `train()` does; `--show_minibatch_progress True` adds a progress bar over each epoch's minibatches. Without a GPU, a GPU `--memory_mode` (the default 'GPU', or 'SparseGPU') falls back to its CPU counterpart, with one warning naming the `--memory_mode` to pass. The run folder, `<outdir>/piano/piano_v<version>/`, holds the trained model in `model/` (load it with the mode's class, e.g. `piano.model.PIANO.load(path, adata=adata)`), the Composer in `pianist.pkl` (for `Composer.load`; its `outdir` is the run's `checkpoints/` folder, so training it further writes to `checkpoints/checkpoints/`), the checkpoints in `checkpoints/`, and the latents, plots and benchmarking results.
+Genes are selected by the scripts with `--n_top_genes` and `--geneset_path` (the model classes and the Composer train on all genes they are given): by default, 4096 highly variable genes are selected (with `--batch_key` as batches), or the whole gene set when `--geneset_path` is given; with `--geneset_path`, `--n_top_genes N` selects N highly variable genes ranked within the gene set, and `--n_top_genes -1` uses all genes of the first training file (or the whole gene set); every training file must have the selected genes.
+`--mode scvi` trains in scVI mode (see "scVI mode" below), with the batch column given by `--batch_key` (then not listed in `--categorical_covariate_keys`), or all cells as one batch without `--batch_key`; `--scib_benchmarking` needs `--batch_key` in both modes; `--mode scvi --exact True` trains in exact scVI mode. `--plot_counterfactual` is not available in scVI mode. The scripts pass `--deterministic False` by default, so for exact runs on a GPU set `CUBLAS_WORKSPACE_CONFIG` as in the scvi-tools run you compare with (or pass `--deterministic True`). `--mode scvi --n_layers 1 --n_hidden 128 --latent_size 10 --batch_size 128 --distribution zinb --n_top_genes -1` matches scvi-tools' defaults (its ZINB likelihood, on the genes it is given) except the dispersion: the scripts keep one inverse dispersion per gene and batch (scvi-tools' `dispersion='gene-batch'`), where scvi-tools defaults to one per gene (the Composer's `dispersion='gene'`). Add `--exact True` (with one training file) for results bit-identical to scvi-tools run with `dispersion='gene-batch'`.
+Gene selection: the scripts select genes as a pipeline step before training, in both modes: by default 4096 highly variable genes (Seurat v3 on the raw counts of all training files, with `--batch_key` as batches). The model classes and the Composer instead train on all genes they are given, in both modes, as scvi-tools does. Pass `--n_top_genes -1` to keep every gene, e.g. when the genes are already selected, for a targeted panel, or to reproduce scvi-tools; pass `--geneset_path` for a curated gene list, optionally with `--n_top_genes N` to select N highly variable genes within it.
+
+## Advanced: the Composer (low-level API):
+`piano.Composer` is the engine under the model classes: one object that holds the data, the model and the training settings of either mode (`mode='piano'` or `mode='scvi'`). It stays fully supported (nothing about it is deprecated), for settings the model classes do not take, such as `decoder_dropout_rate`, `unlabeled` or `copy_adata`, and for existing scripts. Its arguments keep their own names (e.g. `latent_size` for `n_latent`, `distribution` for `gene_likelihood`, `max_kld_weight` and `n_annealing_epochs` for `plan_kwargs`' `max_kl_weight` and `n_epochs_kl_warmup`), which the rest of this section uses; what it says about PIANO's training applies to `piano.model.PIANO` too. Unlike the model classes, the Composer writes checkpoint files to `outdir` (default './results/'; None writes none) and seeds the global random generators with `random_seed`.
+
 PIANO is both an integration method and a generative model. Along with obtaining a latent space for scRNAseq raw counts data, PIANO is able to perform "batch" correction on the gene expression data itself. These can be obtained via the get_latent_representation() and get_counterfactual() functions. Moreover, the get_counterfactual() function also supports predicting how gene expression may be influenced by categorical and/or continuous covariates. The default functionality of the  get_counterfactual() function is to perform batch-correction by setting the covariates = "marginal", but specific combinations can be specified using a dictionary mapping covariates to their intended values (e.g., changing a categorical species covariate from mouse to human or changing a z-scored continuous covariate such as ag: {'species': 'Human', 'age': 1.5 }).
 
 The most important integration parameters are the weights that dictate the strength of the integration. For adjusting the strength of batch correction, the min_adv_weight and max_adv_weight are available for fine-tuning when adversarial mode is set to True. Both default to 0.5, a constant adversary weight: a stronger adversary mixes batches more but can cost label-transfer accuracy in the largest cell types, and warming it up from 0 makes little difference. On small, balanced atlases a weight of 1 can do better, so raise it if your batches stay apart. The KL Divergence weight can similarly be adjusted with min_kld_weight and max_kld_weight; it is annealed linearly from min_kld_weight to max_kld_weight (default 1.0, as in scVI) over n_annealing_epochs (default 400, as in scVI, whatever max_epochs is; None also gives the default; pass n_annealing_epochs=max_epochs to anneal over the whole run) and then held at max_kld_weight, so training for fewer than 400 epochs ends below it (e.g. 0.25 after 100 epochs, and 0.125 after the default 50). With both left at their defaults and min_kld_weight 0, this is the same weight up to 200 epochs as the earlier default of 0.5 over 200 epochs, and longer runs keep raising it to 1.0; with a nonzero min_kld_weight, or with only one of the two changed from its default, the weights differ from before (e.g. n_annealing_epochs=max_epochs now anneals to 1.0, and an explicit max_kld_weight rises at half the earlier slope). Pass max_kld_weight=0.5, n_annealing_epochs=200 for the earlier schedule, holding the weight at 0.5 from epoch 200. The adversary weight, when min_adv_weight is below max_adv_weight, is warmed up over n_adv_annealing_epochs (default 200, likewise fixed; PIANO mode only). With the default posterior-mean latents, the KL weight changes the integration little up to 0.5, while a weight of 1 mixes batches markedly less. With latents drawn from the posterior, a higher KL weight gives much more batch correction but is more likely to over-correct, so a lower weight can still help if the latent space experiences over-correction, such as smaller, noisier datasets, or datasets with few genes (e.g., spatial transcriptomic atlases); these cases were not benchmarked. Alternatively, you can use stronger weights and perform a hierarchical integration, subsetting the data at each level of the integration to avoid losing biological conservation.
@@ -97,38 +232,7 @@ dropout_rate (default 0.1) is the dropout of the encoder layers only, and decode
 
 Training and inference (train, get_latent_representation and get_counterfactual) use TF32 matmuls by default (matmul_precision='high'; 'highest' gives full FP32, and is the default in exact scVI mode). TF32 needs an Ampere or newer GPU and gives the same results as FP32 on the CPU. TF32 can train noticeably faster on GPUs when there are many genes, and changes the integration scores less than training with another seed does. The precision is set only while these methods run the model, and the caller's own setting (torch.set_float32_matmul_precision) is restored afterwards; since torch's setting is process-wide, other threads of the process see it during a call.
 
-### Model classes (piano.model):
-`piano.model` holds the user-facing model classes, with the API of scvi-tools' `scvi.model`; `piano.models` holds the PyTorch modules they train (`Etude`, `EtudeSCVI`). `piano.model.SCVI` trains scvi-tools' SCVI model, with `setup_anndata`'s arguments in the constructor and nothing written into the AnnData:
-```python
-piano.settings.seed = 0
-model = piano.model.SCVI(adata, layer='counts', batch_key='batch', categorical_covariate_keys=['donor'])
-model.train(max_epochs=100, early_stopping=True)
-adata.obsm['X_scVI'] = model.get_latent_representation()
-```
-Its defaults are scvi-tools' (ZINB likelihood, one inverse dispersion per gene, minibatches of 128 cells, FP32 matmuls, its number of epochs, no early stopping) except the network: 3 hidden layers of 256 units and 32 latent dimensions. For larger datasets such as whole-brain integrations, `n_layers=4, n_hidden=512` is recommended. scvi-tools' own model is `n_layers=1, n_hidden=128, n_latent=10`; add `exact=True` for results bit-identical to scvi-tools (see "Exact scVI mode" below). The model is built when it is created, from `piano.settings.seed` (read at each construction; `random_seed=` wins), so `get_latent_representation()` works before training too. It writes no files unless `train(checkpoint_dir=...)` is given. `train(train_size=...)` takes scvi-tools' training fraction: None (scvi-tools' default split, 90% of the cells for training, the default) or a number in (0, 1], split as scvi-tools splits it. The docstrings of `SCVI` and `SCVI.train` list the supported arguments; scvi-tools arguments that PIANO does not have raise `NotImplementedError`.
-
-`piano.model.PIANO` trains PIANO's own model with the same calls, so a script for `piano.model.SCVI` that uses the keys both classes share runs by changing the class name; scVI-only arguments (`labels_key`, `size_factor_key`, `use_observed_lib_size`, `latent_distribution`, `exact`, `dispersion`, and in `train()` a `train_size` other than None and `early_stopping_monitor='elbo_validation'`) are not accepted. Its defaults are PIANO's (an adversary on the categorical covariates, NB likelihood, the same 3 x 256 network with 32 latent dimensions, TF32 matmuls; `train()` with minibatches of 512 cells, 50 epochs and PIANO's learning rate and KL schedule); `n_layers=4, n_hidden=512` is again recommended for larger datasets. `batch_key` is its first categorical covariate. Its own options keep the Composer's names (`adversarial`, `min_adv_weight`, `max_adv_weight`, `n_adv_annealing_epochs`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, `samples_per_class`), and the KL weight is set in `train(plan_kwargs={'min_kl_weight': ..., 'max_kl_weight': ...})`. `history` is None, and `get_counterfactual()` gives batch-corrected or counterfactual expected counts (`get_normalized_expression` raises, pointing to it).
-
-On both classes, `train(accelerator='cpu')` trains on the CPU even on a machine with a GPU. The training data is then held in CPU memory: `memory_mode=None` picks 'CPU', an explicit 'CPU' or 'SparseCPU' is kept, and an explicit 'GPU' or 'SparseGPU' raises a `ValueError` that names the fix (pass `memory_mode='CPU'` or `None` to the constructor).
-
-`model.save(dir_path)` and `piano.model.SCVI.load(dir_path, adata=adata)` save and load a model as in scvi-tools (`prefix`, `overwrite`, `save_anndata`), with its weights, history and training split; `train()` on a loaded model trains it for more epochs, starting from the saved weights, and a model trained on a GPU loads without one. Unlike scvi-tools, which only warns about genes in another order and does not reorder them, load raises a `ValueError` unless the AnnData has the model's genes in the same order, and also for a missing covariate column; it writes nothing into the AnnData. Saving where a save already is without `overwrite=True` saves to a new folder beside it (`<dir_path>_<date>_<time>`, named in a warning; `save` returns the folder) instead of raising; files that are not an earlier save's are never changed or removed. A loaded model cannot learn new categorical labels: `train()` raises a `ValueError` for them. Folders saved by scvi-tools cannot be loaded yet. Only load folders you trust: they hold a pickle. `Composer.save`/`Composer.load` keep working as before.
-
-### Pipeline:
-A simple use case is provided in run_piano_integration.py  
-You can call run this script as follows:
-```
-python3 run_piano_integration.py \
-  --version 0.0_piano_integration \
-  --adata_path /path/to/adata.h5ad \
-  --outdir ../results \
-  --categorical_covariate_keys your covariates here \
-  --batch_key your_primary_hvg_batch_key_here \
-  --umap_labels your umap labels here
-```
-You can add additional command line arguments using argparse or modifying directly in the script to customize the parameters used for training.
-Genes are selected by the scripts with `--n_top_genes` and `--geneset_path` (the Composer itself trains on all genes it is given): by default, 4096 highly variable genes are selected (with `--batch_key` as batches), or the whole gene set when `--geneset_path` is given; with `--geneset_path`, `--n_top_genes N` selects N highly variable genes ranked within the gene set, and `--n_top_genes -1` uses all genes of the first training file (or the whole gene set); every training file must have the selected genes.
-`--mode scvi` trains in scVI mode (see "scVI mode" below), with the batch column given by `--batch_key` (then not listed in `--categorical_covariate_keys`), or all cells as one batch without `--batch_key`; `--scib_benchmarking` needs `--batch_key` in both modes; `--mode scvi --exact True` trains in exact scVI mode. Settings not given on the command line take the mode's defaults, as in the Composer (`--help` lists both). `--plot_counterfactual` is not available in scVI mode. The scripts pass `--deterministic False` by default, so for exact runs on a GPU set `CUBLAS_WORKSPACE_CONFIG` as in the scvi-tools run you compare with (or pass `--deterministic True`). `--mode scvi --n_layers 1 --n_hidden 128 --latent_size 10 --batch_size 128 --distribution zinb --n_top_genes -1` matches scvi-tools' defaults (its ZINB likelihood, on the genes it is given) except the dispersion: the scripts keep one inverse dispersion per gene and batch (scvi-tools' `dispersion='gene-batch'`), where scvi-tools defaults to one per gene (the Composer's `dispersion='gene'`). Add `--exact True` (with one training file) for results bit-identical to scvi-tools run with `dispersion='gene-batch'`.
-Gene selection: the scripts select genes as a pipeline step before training, in both modes: by default 4096 highly variable genes (Seurat v3 on the raw counts of all training files, with `--batch_key` as batches). The Python Composer instead trains on all genes it is given, in both modes, as scvi-tools does. Pass `--n_top_genes -1` to keep every gene, e.g. when the genes are already selected, for a targeted panel, or to reproduce scvi-tools; pass `--geneset_path` for a curated gene list, optionally with `--n_top_genes N` to select N highly variable genes within it.
+### The Composer step by step:
 The Composer class provides an easy-to-use interface for performing data integration and generative modeling.
 The PIANO pipeline works as follows:
 1. First, the model hyperparameters are specified. The most important parameters are the model size, covariates, training epochs, and KL divergence weight. 

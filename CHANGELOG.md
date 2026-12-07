@@ -5,6 +5,26 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ## [Unreleased]
 
+### Summary
+
+PIANO 0.3.0 can stand in for scvi-tools and scanpy: see "Moving from scvi-tools and scanpy" in the README, which now
+leads with the model classes. In short (the detailed entries follow):
+
+- Added: `piano.model.SCVI` and `piano.model.PIANO`, model classes with the API of scvi-tools' `scvi.model`
+  (`setup_anndata`'s arguments in the constructor, `train()`, `get_latent_representation()`, `history`, `save` and
+  `load`), where `piano.model.SCVI(exact=True)` is bit-identical to scvi-tools 1.4.2; `piano.settings.seed`;
+  `piano.highly_variable_genes` with scanpy's API; `Composer(layer=...)`, scVI mode's `dispersion='gene'` and scVI mode
+  without `batch_key`; `Composer(outdir=None)` and `Composer.configure_training()`; `n_adv_annealing_epochs`;
+  scvi-tools' `train_size` in `piano.model.SCVI.train()` and scVI mode.
+- Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
+  datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
+  200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
+  print one line of losses per epoch and also save `model/`; several printed warnings are now `warnings.warn` warnings.
+- Deprecated: nothing. The Composer, `Composer.save` and `Composer.load`, and the command line's `pianist.pkl` stay
+  supported.
+- Removed: `piano.streaming_hvg_indices` and the Composer's gene selection arguments (`n_top_genes`, `geneset_path`,
+  `hvg_batch_key`, `flavor`): select genes first with `piano.highly_variable_genes`.
+
 ### Added
 
 - `piano.highly_variable_genes` takes scanpy's `layer`, `flavor` ('seurat_v3' or 'seurat_v3_paper', in any case) and
