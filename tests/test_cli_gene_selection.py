@@ -17,6 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -189,3 +190,16 @@ def test_training_file_without_selected_genes_raises_after_gene_selection(tmp_pa
     assert f'Training file 1 lacks 10 of the {N_GENES} selected genes' in result.stderr
     assert 'or a --geneset_path of genes present in every file' in result.stderr
     assert 'Loading validation data' not in result.stdout
+
+
+def test_gene_set_warning_points_at_the_command_line_script(tmp_path):
+    # A gene of the set missing from the data: the warning points at the script's line (piano/__main__.py), not into
+    # piano's gene set helpers. One entry point: the other script is not in the piano package
+    adata_path = write_adata(tmp_path, n_genes=N_GENES)
+    args = cli_args(tmp_path, adata_path, '--memory_mode', 'CPU', '--geneset_path',
+                    write_gene_set(tmp_path, [*GENE_SET, 'not_a_gene']))
+    result = run_until_model('piano', args)
+    assert result.returncode == 0, result.stderr[-3000:]
+    warning_lines = [line for line in result.stderr.splitlines() if "are not in the data's var_names" in line]
+    assert len(warning_lines) == 1
+    assert warning_lines[0].startswith(os.path.join(REPO_ROOT, 'piano', '__main__.py') + ':')

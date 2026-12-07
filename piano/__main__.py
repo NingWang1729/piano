@@ -2,7 +2,6 @@ import argparse
 import multiprocessing
 import os
 import shutil
-import warnings
 
 os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] = 'false'
 
@@ -12,6 +11,7 @@ import pandas as pd
 import scanpy as sc
 import torch
 from piano import time_code, read_gene_set_genes, plot_umaps
+from piano._warnings import warn
 from piano.model import PIANO, SCVI
 from piano.model._files import get_save_path  # Private: the saved model's Composer pickle, copied to pianist.pkl
 from piano.utils.io import read_adata
@@ -180,9 +180,8 @@ def get_usable_memory_mode(memory_mode):
     if torch.cuda.is_available() or memory_mode.lower() not in fallbacks:
         return memory_mode
     fallback = fallbacks[memory_mode.lower()]
-    warnings.warn(f"--memory_mode {memory_mode} needs a CUDA GPU, but none is available: training with --memory_mode "
-                  f"{fallback} on the CPU instead. Pass --memory_mode {fallback} to use the CPU without this warning",
-                  UserWarning)
+    warn(f"--memory_mode {memory_mode} needs a CUDA GPU, but none is available: training with --memory_mode {fallback} "
+         f"on the CPU instead. Pass --memory_mode {fallback} to use the CPU without this warning")
     return fallback
 
 

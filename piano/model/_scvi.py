@@ -16,11 +16,10 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import warnings
-
 import numpy as np
 import pandas as pd
 
+from piano._warnings import warn
 from piano.model._base import _ComposerModel
 from piano.utils.data import count_batches
 from piano.utils.scvi_mode import scvi_kl_weight, scvi_max_epochs
@@ -93,9 +92,7 @@ class SCVI(_ComposerModel):
         self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution,
                                               gene_likelihood)
         if labels_key is not None:
-            # stacklevel=2 points the warning at the user's SCVI(...)
-            warnings.warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion",
-                          UserWarning, stacklevel=2)
+            warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion")
         super().__init__(
             adata, memory_mode, random_seed, init_args, layer=layer, batch_key=batch_key,
             categorical_covariate_keys=categorical_covariate_keys, continuous_covariate_keys=continuous_covariate_keys,

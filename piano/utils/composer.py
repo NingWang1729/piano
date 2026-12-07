@@ -25,7 +25,6 @@ import os
 import pickle
 import random
 import time
-import warnings
 from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -41,6 +40,7 @@ from torch.cuda import nvtx
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 from tqdm import tqdm
 
+from piano._warnings import warn
 from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates, get_unseen_values
@@ -623,9 +623,7 @@ class Composer():
         else:
             self.device = 'cpu'
             if self.memory_mode in CPU_FALLBACK_MEMORY_MODES:
-                # stacklevel=5 points the warning at the user's Composer(...):
-                # user -> __init__ -> _init_hardware -> _fall_back_to_cpu_memory_mode -> helper
-                self._fall_back_to_cpu_memory_mode(stacklevel=5)
+                self._fall_back_to_cpu_memory_mode()
             # Training runs on the CPU here, so compiling it needs a C++ compiler
             if self.compile_model:
                 self._check_cpp_compiler()
@@ -647,14 +645,13 @@ class Composer():
                 "write the counts layer to X, or use an in-memory memory mode"
             )
 
-    def _fall_back_to_cpu_memory_mode(self, stacklevel, warning=MEMORY_MODE_FALLBACK_WARNING):
+    def _fall_back_to_cpu_memory_mode(self, warning=MEMORY_MODE_FALLBACK_WARNING):
         """
         Without a CUDA GPU, switch a GPU memory mode to the CPU memory mode with the same data layout ('GPU' to 'CPU',
         'SparseGPU' to 'SparseCPU'), with a warning. compile_model is kept: the training step is compiled on the CPU too.
-        stacklevel is passed to warnings.warn, so the warning points at the user's call; warning is the text of the
-        warning (see _get_usable_memory_mode).
+        warning is the text of the warning (see _get_usable_memory_mode).
         """
-        self.memory_mode = self._get_usable_memory_mode(self.memory_mode, stacklevel=stacklevel, warning=warning)
+        self.memory_mode = self._get_usable_memory_mode(self.memory_mode, warning=warning)
 
     @staticmethod
     def _check_cpp_compiler():
@@ -691,35 +688,31 @@ class Composer():
         return canonical_names[memory_mode.lower()]
 
     @staticmethod
-    def _get_usable_memory_mode(memory_mode, stacklevel, warning=MEMORY_MODE_FALLBACK_WARNING):
+    def _get_usable_memory_mode(memory_mode, warning=MEMORY_MODE_FALLBACK_WARNING):
         """
         Return the memory mode to use on this machine for a canonical memory mode. Without a CUDA GPU, a GPU memory mode
         falls back to the CPU memory mode with the same data layout ('GPU' to 'CPU', 'SparseGPU' to 'SparseCPU'), with a
-        warning; otherwise the memory mode is returned unchanged. stacklevel is passed to warnings.warn, so the warning
-        points at the user's call. warning is the text of the warning, with {memory_mode} and {fallback_memory_mode} filled
-        in; the default suits a memory_mode argument the user passed.
+        warning; otherwise the memory mode is returned unchanged. warning is the text of the warning, with {memory_mode}
+        and {fallback_memory_mode} filled in; the default suits a memory_mode argument the user passed.
         """
         if torch.cuda.is_available() or memory_mode not in CPU_FALLBACK_MEMORY_MODES:
             return memory_mode
         fallback_memory_mode = CPU_FALLBACK_MEMORY_MODES[memory_mode]
-        warnings.warn(
-            warning.format(memory_mode=memory_mode, fallback_memory_mode=fallback_memory_mode), stacklevel=stacklevel)
+        warn(warning.format(memory_mode=memory_mode, fallback_memory_mode=fallback_memory_mode))
         return fallback_memory_mode
 
     @staticmethod
-    def _get_usable_device(device, stacklevel):
+    def _get_usable_device(device):
         """
         Return the device to use on this machine, as a string such as 'cpu', 'cuda' or 'cuda:1' (str(torch.device(device))).
         None gives 'cuda' when a CUDA GPU is available and 'cpu' otherwise. Without a CUDA GPU, a CUDA device falls back to
-        the CPU with a warning. stacklevel is passed to warnings.warn, so the warning points at the user's call.
+        the CPU with a warning.
         """
         if device is None:
             return 'cuda' if torch.cuda.is_available() else 'cpu'
         device = torch.device(device)
         if device.type == 'cuda' and not torch.cuda.is_available():
-            warnings.warn(
-                f"device='{device}' needs a CUDA GPU, but none is available: using device='cpu' instead.",
-                stacklevel=stacklevel)
+            warn(f"device='{device}' needs a CUDA GPU, but none is available: using device='cpu' instead.")
             return 'cpu'
         return str(device)
 
@@ -939,12 +932,9 @@ class Composer():
         for column in self.categorical_covariate_keys:
             n_missing = int(adata.obs[column].isna().sum())
             if n_missing > 0:
-                # stacklevel=4 points the warning at the user's call: user -> Composer(...) -> _init_data_config -> this
-                # method for training data, user -> get_* -> _get_adataset -> this method for query data
-                warnings.warn(
+                warn(
                     f"adata {index}.obs['{column}'] has {n_missing} missing values, encoded as unlabeled "
-                    f"('{self.unlabeled}'): fill them with '{self.unlabeled}' to silence this",
-                    UserWarning, stacklevel=4,
+                    f"('{self.unlabeled}'): fill them with '{self.unlabeled}' to silence this"
                 )
 
     @staticmethod
@@ -1073,12 +1063,11 @@ class Composer():
             if issubclass(value_type, numbers.Real) and not issubclass(value_type, numbers.Integral)
         ]
         if int_examples and float_examples:
-            warnings.warn(
+            warn(
                 f"adata {index}.obs['{column}'] is a categorical covariate that mixes int and float values (e.g. "
                 f"{int_examples[0]!r} and {float_examples[0]!r}): equal values such as 1 and 1.0 share one category, "
                 "labelled as the value seen first; convert the column to one type (e.g. all int, or all str) to make the "
-                "labels explicit",
-                UserWarning, stacklevel=2,
+                "labels explicit"
             )
 
     @staticmethod
@@ -1095,11 +1084,10 @@ class Composer():
             return
         distinct = np.unique(values.dropna().to_numpy(dtype=np.float64))
         if (distinct != np.floor(distinct)).any():
-            warnings.warn(
+            warn(
                 f"adata {index}.obs['{column}'] is used as a categorical covariate but holds {len(distinct)} distinct float "
                 "values that are not all whole numbers, each used as its own category: if it measures a quantity, pass it "
-                "in continuous_covariate_keys instead",
-                UserWarning, stacklevel=2,
+                "in continuous_covariate_keys instead"
             )
 
     @staticmethod
@@ -1192,13 +1180,11 @@ class Composer():
         if not masked:
             return
         which = f'AnnData {masked[0]} has' if len(masked) == 1 else f'AnnDatas {masked} have'
-        # Levels: this method, __init__, the user's call
-        warnings.warn(
+        warn(
             f"Training {which} a boolean var['highly_variable'] column with False values, but the Composer trains on all "
             f"{self.adata[0].n_vars} genes of the AnnDatas it is given: to train on the highly variable genes only, subset "
             "first, e.g. adata = adata[:, adata.var['highly_variable']].copy() (for a backed AnnData, the view "
-            "adata[:, adata.var['highly_variable']])",
-            UserWarning, stacklevel=3,
+            "adata[:, adata.var['highly_variable']])"
         )
 
     @staticmethod
@@ -1285,9 +1271,8 @@ class Composer():
         loss, but its hidden layers would still run in every training step.
         """
         if self.model_kwargs['adversarial'] and not self.categorical_covariate_keys:
-            # stacklevel=3 points the warning at the user's Composer(...): user -> __init__ -> this
-            warnings.warn("adversarial=True has no effect without categorical_covariate_keys, so adversarial training is "
-                          "turned off", UserWarning, stacklevel=3)
+            warn("adversarial=True has no effect without categorical_covariate_keys, so adversarial training is "
+                 "turned off")
             self.model_kwargs['adversarial'] = False
 
     def _init_training_config(self, params):
@@ -1304,7 +1289,7 @@ class Composer():
             for index, adata in enumerate(self.adata):
                 self._check_stratify_column(adata, index)
         if self.stratify_column is not None and self.samples_per_class is None:
-            warnings.warn(f"stratify_column '{self.stratify_column}' is set but samples_per_class is None, so training uses all cells without stratification")
+            warn(f"stratify_column '{self.stratify_column}' is set but samples_per_class is None, so training uses all cells without stratification")
         self.max_epochs = params['max_epochs']
         self._check_max_epochs(self.max_epochs)
 
@@ -1580,15 +1565,12 @@ class Composer():
             Only load files you trust: a pickle can run code when loaded. load refuses classes a Composer saved by save
             does not hold (pickle.UnpicklingError), but this is not a sandbox.
         """
-        # stacklevel=3 points the warning at the user's Composer.load(...): user -> load -> helper
-        device = Composer._get_usable_device(device, stacklevel=3)
+        device = Composer._get_usable_device(device)
         # Unpickle the tensors straight to the device, so a Composer pickled with its model on a GPU loads without one
         with open(path, 'rb') as f:
             pianist = _ComposerUnpickler(f, device).load()
         if not torch.cuda.is_available() and pianist.memory_mode in CPU_FALLBACK_MEMORY_MODES:
-            # stacklevel=4 points the warning at the user's Composer.load(...):
-            # user -> load -> _fall_back_to_cpu_memory_mode -> helper
-            pianist._fall_back_to_cpu_memory_mode(stacklevel=4, warning=LOAD_MEMORY_MODE_FALLBACK_WARNING)
+            pianist._fall_back_to_cpu_memory_mode(warning=LOAD_MEMORY_MODE_FALLBACK_WARNING)
             # The pickled dataset builder was made for the GPU memory mode
             pianist._set_adataset_builder()
         # Set before load_model, so that it does not warn about moving the model to another device
@@ -1617,16 +1599,15 @@ class Composer():
             from its weights, but as a fine-tune: the optimizer state, the epoch count of the KL annealing schedule and
             the random state are not saved, so the warm-up and the optimizer start again.
         """
-        # stacklevel=3 points the warning at the user's load_model(...): user -> load_model -> helper
         requested_device = device
-        device = self._get_usable_device(self.device if device is None else device, stacklevel=3)
+        device = self._get_usable_device(self.device if device is None else device)
         # Only a device the user passed gets this warning: with device empty, the model moves only when the Composer's
         # device needs a GPU that is missing, which the fallback warning already explains
         if requested_device is not None and self._canonicalize_device(device) != self._canonicalize_device(self.device):
-            warnings.warn(
+            warn(
                 f"load_model moves the model from device='{self.device}' to device='{device}'. Leave device empty to "
-                f"keep the model on the Composer's device.",
-                stacklevel=2)
+                f"keep the model on the Composer's device."
+            )
 
         self.model.load_state_dict(torch.load(model_checkpoint_path, map_location=device, weights_only=True))
         self.trained_model = True  # Loaded weights count as trained: inference does not warn about random weights
@@ -1739,10 +1720,10 @@ class Composer():
 
         adataset = self._get_adataset(adata, memory_mode, checked=True)
         adata_loader = DataLoader(
-            adataset, batch_size=None, num_workers=self._get_num_workers(memory_mode, stacklevel=3),
+            adataset, batch_size=None, num_workers=self._get_num_workers(memory_mode),
             sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
         )
-        # Only the model's passes run matmuls; the checks and warnings above keep pointing at the user's call
+        # Only the model's passes run matmuls
         # Exact scVI mode also with scvi-tools' cuDNN settings, as its inference runs after training
         backend_settings = self._scvi_tools_backend_settings() if self.exact else nullcontext()
         with self._matmul_precision_scope(), backend_settings:
@@ -1762,8 +1743,7 @@ class Composer():
         """
         if memory_mode is None:
             return self.memory_mode
-        # stacklevel=4 points the fallback warning at the user's call: user -> get_* -> this method -> helper
-        return self._get_usable_memory_mode(self._canonical_memory_mode(memory_mode), stacklevel=4)
+        return self._get_usable_memory_mode(self._canonical_memory_mode(memory_mode))
 
     def _check_model_is_ready(self):
         """
@@ -1786,12 +1766,11 @@ class Composer():
         initial random weights saved with save_initial_weights or checkpoint_every_n_epochs).
         """
         if not self.trained_model:
-            # stacklevel=3 points the warning at the user's call: user -> get_* -> this method
-            warnings.warn(
+            warn(
                 "This Composer's model was neither trained nor loaded, so its output comes from random weights: train it "
                 "with train() (or run_pipeline()), or load trained weights with load_model(model_checkpoint_path) or "
-                "Composer.load(path, model_checkpoint_path=...)",
-                stacklevel=3)
+                "Composer.load(path, model_checkpoint_path=...)"
+            )
 
     @staticmethod
     def _check_mc_samples(mc_samples):
@@ -1835,10 +1814,7 @@ class Composer():
     def _warn_unseen_sparse_categories(self, unseen, consequence):
         """Warn once per column of unseen (from _get_unseen_sparse_categories); consequence says what this means for the caller."""
         for column, unseen_values in unseen.items():
-            warnings.warn(
-                f"adata.obs {self._format_unseen_values(column, unseen_values)}: {consequence}",
-                UserWarning, stacklevel=3,
-            )
+            warn(f"adata.obs {self._format_unseen_values(column, unseen_values)}: {consequence}")
 
     def _categorical_argument(self, column):
         """The Composer argument a categorical covariate column comes from: batch_key in scVI mode for the batch."""
@@ -1876,10 +1852,9 @@ class Composer():
     def _warn_unseen_categorical_values(self, unseen, consequence):
         """Warn once per column of unseen (from _get_unseen_categorical_values); consequence says what this means."""
         for column, unseen_values in unseen.items():
-            warnings.warn(
+            warn(
                 f"adata.obs {self._format_unseen_values(column, unseen_values, self._categorical_argument(column))}: "
-                f"{consequence}",
-                UserWarning, stacklevel=3,
+                f"{consequence}"
             )
 
     def _check_unseen_categorical_values_not_used(self, unseen, covariates):
@@ -2016,7 +1991,7 @@ class Composer():
 
         adataset = self._get_adataset(adata, memory_mode, checked=True)
         adata_loader = DataLoader(
-            adataset, batch_size=None, num_workers=self._get_num_workers(memory_mode, stacklevel=3),
+            adataset, batch_size=None, num_workers=self._get_num_workers(memory_mode),
             sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
         )
         mask, counterfactuals = None, None  # Get reconstruction if covariates set to None
@@ -2024,7 +1999,7 @@ class Composer():
             mask, counterfactuals = self.categorical_mask, self.counterfactual_covariates
         elif isinstance(covariates, dict):
             mask, counterfactuals = self._encode_counterfactual_covariates(covariates)
-        # Only the model's passes run matmuls; the checks and warnings above keep pointing at the user's call
+        # Only the model's passes run matmuls
         with self._matmul_precision_scope():
             counterfactual_counts = self.model.get_counterfactuals(
                 adata_loader, mask=mask, counterfactuals=counterfactuals, mc_samples=mc_samples,
@@ -2268,7 +2243,7 @@ class Composer():
             os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'
             print("Note: deterministic=True sets the environment variable CUBLAS_WORKSPACE_CONFIG=':4096:8', which deterministic GPU training needs (set it yourself to choose another value)", flush=True)
             if torch.cuda.is_initialized():
-                warnings.warn("CUDA is already in use in this process: if it already ran GPU matrix products, deterministic GPU training fails; set CUBLAS_WORKSPACE_CONFIG=':4096:8' before starting Python, or use deterministic=False")
+                warn("CUDA is already in use in this process: if it already ran GPU matrix products, deterministic GPU training fails; set CUBLAS_WORKSPACE_CONFIG=':4096:8' before starting Python, or use deterministic=False")
 
         # Use deterministic algorithms
         torch.backends.cudnn.deterministic = True
@@ -2524,11 +2499,10 @@ class Composer():
         given = {name: value for name, value in locals().items() if name != 'self' and value is not _NOT_GIVEN}
         self._check_training_settings_have_values(given)
         self._check_has_training_adatas_for(given)
-        # stacklevel=3 points a fallback warning at the user's configure_training(...): user -> configure_training -> helper
         if 'memory_mode' in given:
-            given['memory_mode'] = self._get_usable_memory_mode(self._canonical_memory_mode(given['memory_mode']), stacklevel=3)
+            given['memory_mode'] = self._get_usable_memory_mode(self._canonical_memory_mode(given['memory_mode']))
         if 'device' in given:
-            given['device'] = self._get_usable_device(given['device'], stacklevel=3)
+            given['device'] = self._get_usable_device(given['device'])
         # The merged settings: the current values, updated by those given
         settings = {**{name: getattr(self, name) for name in CONFIGURABLE_TRAINING_SETTINGS}, **given}
 
@@ -2894,7 +2868,7 @@ class Composer():
         # Counted in epochs trained (1-based), as model_epochs=<N>.pt and best_epoch are
         print(f'Model of the last epoch, after {epoch_idx + 1} epochs, saved to {self.checkpoint_path}/model_last.pt', flush=True)
 
-    def _warn_unsaved_checkpoint_epochs(self, n_epochs_trained, stacklevel):
+    def _warn_unsaved_checkpoint_epochs(self, n_epochs_trained):
         """
         Warn about the checkpoint_epochs that training did not reach, so had no weights to save: training stopped early,
         or max_epochs was lowered by setting the attribute directly (configure_training refuses that).
@@ -2908,10 +2882,9 @@ class Composer():
             reason = f"training stopped after {n_epochs_trained} epochs (early stopping)"
         else:
             reason = f"training ran only max_epochs={self.max_epochs} epochs"
-        warnings.warn(
+        warn(
             f"checkpoint_epochs {unsaved} were not saved: {reason}. The last epoch's weights are in "
-            f"{self.checkpoint_path}/model_last.pt",
-            UserWarning, stacklevel=stacklevel,
+            f"{self.checkpoint_path}/model_last.pt"
         )
 
     def _save_best_model(self, best_model_weights):
@@ -2924,12 +2897,9 @@ class Composer():
         # Only in scVI mode, when the validation ELBO was not finite in any epoch (in PIANO mode no finite loss raises in
         # _save_trained_model first). Training itself worked and its model is saved, so warn rather than fail the run
         if best_model_weights is None:
-            warnings.warn(
+            warn(
                 "model_best.pt was not saved: the validation ELBO was not finite (NaN or infinite) in any epoch, so there "
-                f"is no best epoch (best_epoch stays None). The last epoch's weights are in {self.checkpoint_path}/model_last.pt",
-                # stacklevel=6 points the warning at the user's train(): user -> Composer.train -> ScviTrainingPlan.train ->
-                # Composer._train_scvi -> ScviTrainingPlan._train_epochs -> this
-                UserWarning, stacklevel=6,
+                f"is no best epoch (best_epoch stays None). The last epoch's weights are in {self.checkpoint_path}/model_last.pt"
             )
             return
         torch.save(best_model_weights, f'{self.checkpoint_path}/model_best.pt')
@@ -3025,9 +2995,8 @@ class Composer():
                 adata = ad.AnnData(X=_get_counts_matrix(adata, self.layer), obs=adata.obs, var=adata.var)
             if not (len(adata.var_names) == len(self.var_names) and (adata.var_names == self.var_names).all()):
                 # _adataset_builder copies X (the query's layer, if any), so passing in a subset view is necessary and sufficient
-                # stacklevel=3 points the warning at the user's call: user -> get_* -> this method
-                warnings.warn("adata has other genes than the model's, or another order: only the model's genes "
-                              "(var_names), in its order, are used", stacklevel=3)
+                warn("adata has other genes than the model's, or another order: only the model's genes "
+                     "(var_names), in its order, are used")
                 adata = adata[:, self.var_names]
             adataset = self._adataset_builder(adata, stratify_column=None)
         else:
@@ -3120,7 +3089,7 @@ class Composer():
             return ConcatAnnDataset(train_adatasets)
         return train_adatasets[0]
 
-    def _get_num_workers(self, memory_mode: Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'], stacklevel: int) -> int:
+    def _get_num_workers(self, memory_mode: Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed']) -> int:
         """
         Get the number of DataLoader workers for an inference loader over a dataset in memory_mode.
 
@@ -3128,15 +3097,13 @@ class Composer():
         not changed, so later queries in a CPU memory mode still use the workers.
 
         :param memory_mode: The memory mode the dataset actually uses (after any CPU fallback).
-        :param stacklevel: Passed to warnings.warn, so the warning points at the user's call.
         :return: 0 in a GPU memory mode, otherwise the Composer's num_workers.
         """
         # GPU and SparseGPU datasets hold CUDA tensors, which forked worker processes cannot use
         if memory_mode in ('GPU', 'SparseGPU') and self.num_workers > 0:
-            warnings.warn(
+            warn(
                 f"memory_mode='{memory_mode}' holds the data on the GPU, which worker processes cannot use: using "
-                f"num_workers=0 for this call instead of num_workers={self.num_workers}",
-                UserWarning, stacklevel=stacklevel,
+                f"num_workers=0 for this call instead of num_workers={self.num_workers}"
             )
             return 0
         return self.num_workers

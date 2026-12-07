@@ -204,6 +204,11 @@ leads with the model classes. In short (the detailed entries follow):
   `n_top_genes` or `hvg_batch_key` to the Composer; the genes they select are unchanged. A training file without all
   the selected genes raises a `ValueError` right after gene selection (before, it was subset to the selected genes it
   had, and the Composer raised a `ValueError` later, when training started).
+- Warnings point at the line of your code that led to them, also through `piano.model.SCVI` and `piano.model.PIANO`
+  (before, some pointed into piano's own files); under the command-line scripts, at the script's line. Backed mode's
+  warning about clipped counts, raised as the data loader reads a batch, still points at piano's dataset. The warnings
+  now carry the module of your code, so a filter by `module='piano'` no longer matches them: filter by message or
+  category instead.
 
 ### Removed
 

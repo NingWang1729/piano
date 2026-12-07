@@ -36,6 +36,7 @@ from pathlib import Path
 from torch.cuda import nvtx
 from torch.utils.data import Sampler
 
+from piano._warnings import warn
 from piano.utils.covariates import categorical_labels, encode_categorical_covariates, encode_sparse_continuous_covariates, encode_continuous_covariates
 
 
@@ -209,7 +210,7 @@ def _clip_to_uint16(values):
 def _warn_about_clipping(n_clipped):
     """Report how many counts _clip_to_uint16 clipped."""
     if n_clipped > 0:
-        warnings.warn(f"{n_clipped} counts in adata.X are above {UINT16_MAX}, the largest uint16 value; clipping them to {UINT16_MAX}")
+        warn(f"{n_clipped} counts in adata.X are above {UINT16_MAX}, the largest uint16 value; clipping them to {UINT16_MAX}")
 
 def _notice_float32_storage(n_non_integer):
     """Tell the user non-integer counts are stored as float32, which takes twice the memory of uint16."""
@@ -516,6 +517,8 @@ class BackedAnnDataset(AnnDataset):
 
 def _warn_backed_counts_clipped(filename):
     """Warn that backed mode clips counts above 65535 read from this file."""
+    # Not piano's warn: raised in __getitem__ under the DataLoader (maybe in a worker process), where the first frame
+    # outside piano is torch's, not the user's; this points at piano's __getitem__ instead
     warnings.warn(
         f"{filename} has counts above {UINT16_MAX}, the largest uint16 value; backed mode clips them to {UINT16_MAX} as it "
         "reads them, as the in-memory memory modes store integer counts. Further clipping in this dataset is not reported",
