@@ -214,7 +214,8 @@ _NOT_GIVEN = _NotGiven()
 # The training settings configure_training sets, each a Composer attribute of the same name
 CONFIGURABLE_TRAINING_SETTINGS = (
     'max_epochs', 'batch_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight', 'n_annealing_epochs',
-    'early_stopping', 'patience', 'min_delta', 'memory_mode', 'device', 'outdir', 'checkpoint_epochs',
+    'n_adv_annealing_epochs', 'early_stopping', 'patience', 'min_delta', 'memory_mode', 'device', 'outdir',
+    'checkpoint_epochs',
 )
 # Those for which None is a value: outdir=None writes no files, checkpoint_epochs=None saves no epoch checkpoints
 NONE_ACCEPTING_TRAINING_SETTINGS = ('outdir', 'checkpoint_epochs')
@@ -337,7 +338,8 @@ MODE_PRESETS = {
 
 
 # Defaults of the Composer attributes added since piano 0.2.x, which __setstate__ fills in for Composers pickled before
-# they existed. This is the mechanism for new attributes: add each with the value that keeps an older Composer's behaviour
+# they existed. This is the mechanism for new attributes: add each with the value that keeps an older Composer's behaviour.
+# An attribute whose old behaviour depends on other attributes (n_adv_annealing_epochs) is derived in __setstate__ instead
 NEW_ATTRIBUTE_DEFAULTS = {
     'layer': None,  # Counts from X
     '_holds_own_training_adatas': False,  # Pickled Composers hold no training AnnDatas
@@ -446,10 +448,13 @@ class Composer():
         ## Beta annealing
         batch_size: int = None,  # 512 cells per training mini-batch, also in scVI mode (with fewer cells per epoch, lower it or set drop_last=False)
         min_kld_weight: float = 0.00,
-        max_kld_weight: float = None,  # 0.5, annealed linearly from min_kld_weight over n_annealing_epochs, then held; scVI: 1.0
+        max_kld_weight: float = None,  # 1.0, annealed linearly from min_kld_weight over n_annealing_epochs, then held; scVI: 1.0 too
         min_adv_weight: float = 0.50,  # Equal to max_adv_weight: a constant adversary weight, no warm-up
         max_adv_weight: float = 0.50,
-        n_annealing_epochs: int = None,  # 200, fixed so training longer or shorter keeps the schedule; scVI: 400
+        n_annealing_epochs: int = None,  # 400 (KL weight only), fixed so training longer or shorter keeps the schedule; scVI: 400 too
+        # The adversary weight's warm-up from min_adv_weight to max_adv_weight (PIANO mode only); scVI mode has no adversary,
+        # so a value other than None raises there
+        n_adv_annealing_epochs: int = None,  # 200, fixed as n_annealing_epochs
         ## Hyperparameters
         lr: float = None,  # 2e-4 (the README says when to try 1e-3); scVI: 1e-3
         weight_decay: float = None,  # 0.0; scVI: 1e-6
@@ -1289,7 +1294,10 @@ class Composer():
         self.min_adv_weight = params['min_adv_weight']
         self.max_adv_weight = params['max_adv_weight']
         self.n_annealing_epochs = params['n_annealing_epochs']
-        self._check_n_annealing_epochs(self.n_annealing_epochs)
+        self._check_annealing_epochs('n_annealing_epochs', self.n_annealing_epochs)
+        # None in scVI mode, which has no adversary
+        self.n_adv_annealing_epochs = params['n_adv_annealing_epochs']
+        self._get_training_plan().check_n_adv_annealing_epochs(self.n_adv_annealing_epochs)
 
         # Hyperparameters
         self.lr = params['lr']
@@ -1414,12 +1422,13 @@ class Composer():
         return [int(epoch) for epoch in checkpoint_epochs]
 
     @staticmethod
-    def _check_n_annealing_epochs(n_annealing_epochs):
+    def _check_annealing_epochs(name, n_epochs):
         """
-        Raise an error for a negative number of annealing epochs; 0 means no annealing (maximum weights from the start).
+        Raise an error for a negative number of annealing epochs, given as the setting name; 0 means no annealing (maximum
+        weight from the start).
         """
-        if n_annealing_epochs < 0:
-            raise ValueError(f"n_annealing_epochs must be 0 (no annealing) or more, not {n_annealing_epochs}")
+        if n_epochs < 0:
+            raise ValueError(f"{name} must be 0 (no annealing) or more, not {n_epochs}")
 
     def _canonicalize_early_stopping_metric(self, early_stopping_metric):
         """
@@ -1484,6 +1493,9 @@ class Composer():
     def __setstate__(self, state):
         # Composers pickled by older versions lack the attributes added since: they get the defaults that keep their behaviour
         self.__dict__.update({**NEW_ATTRIBUTE_DEFAULTS, **state})
+        # Before n_adv_annealing_epochs existed, PIANO mode's adversary warmed up over n_annealing_epochs; scVI mode has none
+        if 'n_adv_annealing_epochs' not in state:
+            self.n_adv_annealing_epochs = self.n_annealing_epochs if self.mode == 'piano' else None
 
     def __getstate__(self):
         state = self._state_without_data()
@@ -2398,9 +2410,9 @@ class Composer():
 
     def configure_training(
         self, *, max_epochs=_NOT_GIVEN, batch_size=_NOT_GIVEN, lr=_NOT_GIVEN, weight_decay=_NOT_GIVEN,
-        min_kld_weight=_NOT_GIVEN, max_kld_weight=_NOT_GIVEN, n_annealing_epochs=_NOT_GIVEN, early_stopping=_NOT_GIVEN,
-        patience=_NOT_GIVEN, min_delta=_NOT_GIVEN, memory_mode=_NOT_GIVEN, device=_NOT_GIVEN, outdir=_NOT_GIVEN,
-        checkpoint_epochs=_NOT_GIVEN,
+        min_kld_weight=_NOT_GIVEN, max_kld_weight=_NOT_GIVEN, n_annealing_epochs=_NOT_GIVEN,
+        n_adv_annealing_epochs=_NOT_GIVEN, early_stopping=_NOT_GIVEN, patience=_NOT_GIVEN, min_delta=_NOT_GIVEN,
+        memory_mode=_NOT_GIVEN, device=_NOT_GIVEN, outdir=_NOT_GIVEN, checkpoint_epochs=_NOT_GIVEN,
     ):
         """
         Change training settings after the Composer was created. Each has the meaning of the Composer argument of the
@@ -2410,11 +2422,12 @@ class Composer():
           files) and checkpoint_epochs (no epoch checkpoints); for the others it raises a ValueError. No setting returns
           to its default, and scVI mode's number of epochs is not recomputed for the training cells.
         - Each setting is checked as at creation, with the creation error messages, together with the current values of
-          the others: e.g. checkpoint_epochs against max_epochs and outdir, batch_size against the number of cells and
-          drop_last, scVI mode's validation cells for early_stopping and checkpoint_epochs, memory_mode against the
-          training AnnDatas, layer, num_workers and sparse continuous covariates. batch_size, early_stopping,
-          checkpoint_epochs and memory_mode are checked against the training AnnDatas, so on a Composer without them
-          (loaded by Composer.load, or a copy) they raise a ValueError.
+          the others: e.g. checkpoint_epochs against max_epochs and outdir, n_adv_annealing_epochs against the mode
+          (scVI mode has no adversary), batch_size against the number of cells and drop_last, scVI mode's validation
+          cells for early_stopping and checkpoint_epochs, memory_mode against the training AnnDatas, layer, num_workers
+          and sparse continuous covariates. batch_size, early_stopping, checkpoint_epochs and memory_mode are checked
+          against the training AnnDatas, so on a Composer without them (loaded by Composer.load, or a copy) they raise
+          a ValueError.
         - Everything is checked before anything changes, so a call that raises leaves the Composer as it was.
         - memory_mode is taken in any case and, without a CUDA GPU, a GPU memory mode falls back to the CPU one with a
           warning, as at creation. It cannot change after prepare_data() (which built the training data in the old memory
@@ -2493,7 +2506,9 @@ class Composer():
         checks are not run again.
         """
         self._check_max_epochs(settings['max_epochs'])
-        self._check_n_annealing_epochs(settings['n_annealing_epochs'])
+        self._check_annealing_epochs('n_annealing_epochs', settings['n_annealing_epochs'])
+        # scVI mode keeps None, so only a value given raises there
+        self._get_training_plan().check_n_adv_annealing_epochs(settings['n_adv_annealing_epochs'])
         self._check_cuda_device_exists(settings['device'])
         self._check_checkpoint_options_have_outdir(
             settings['outdir'], self.save_initial_weights, self.checkpoint_every_n_epochs, settings['checkpoint_epochs'])

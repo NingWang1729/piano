@@ -31,15 +31,29 @@ All notable changes to PIANO are listed here, newest first, in the style of
   `checkpoint_every_n_epochs` and `checkpoint_epochs` raise a `ValueError` with `outdir=None` when the Composer is
   created. Before, `outdir=None` wrote the files to a folder named `None`.
 - `Composer.configure_training(...)` changes training settings after creation: `max_epochs`, `batch_size`, `lr`,
-  `weight_decay`, `min_kld_weight`, `max_kld_weight`, `n_annealing_epochs`, `early_stopping`, `patience`, `min_delta`,
-  `memory_mode`, `device`, `outdir` and `checkpoint_epochs` (keyword-only). Settings left out keep their values; None
-  raises except for `outdir` and `checkpoint_epochs`. Every creation check runs again on the merged settings, with the
-  creation messages, and a call that raises changes nothing. `memory_mode` cannot change after `prepare_data()` (nor to
-  or from 'backed' after `initialize_features()`); a new `device` moves a built model, a CUDA index the machine lacks
-  raises a `ValueError`, and with `compile_model` a move to the CPU runs the creation check for a C++ compiler. No random
-  state changes.
+  `weight_decay`, `min_kld_weight`, `max_kld_weight`, `n_annealing_epochs`, `n_adv_annealing_epochs`,
+  `early_stopping`, `patience`, `min_delta`, `memory_mode`, `device`, `outdir` and `checkpoint_epochs` (keyword-only).
+  Settings left out keep their values; None raises except for `outdir` and `checkpoint_epochs`. Every creation check
+  runs again on the merged settings, with the creation messages, and a call that raises changes nothing.
+  `memory_mode` cannot change after `prepare_data()` (nor to or from 'backed' after `initialize_features()`); a new
+  `device` moves a built model, a CUDA index the machine lacks raises a `ValueError`, and with `compile_model` a move to
+  the CPU runs the creation check for a C++ compiler. No random state changes.
+- `Composer(n_adv_annealing_epochs=...)` (command line: `--n_adv_annealing_epochs`), also in `configure_training`:
+  the number of epochs over which PIANO mode's adversary weight warms up from `min_adv_weight` to `max_adv_weight`
+  (default 200, the earlier length; 0 or more). Before, the adversary warmed up over `n_annealing_epochs`. scVI mode has
+  no adversary, so a value other than None raises a `ValueError` there.
 
 ### Changed
+
+- PIANO mode's KL schedule is scVI's: `max_kld_weight` defaults to 1.0 (was 0.5) and `n_annealing_epochs` to 400 (was
+  200), in the Composer and the command-line scripts. With both left at their defaults and `min_kld_weight` 0 (its
+  default), the slope is the same, so training up to 200 epochs, including the default 50, is unchanged; runs past 200
+  epochs keep raising the KL weight to 1.0 instead of holding it at 0.5. With a nonzero `min_kld_weight`, or with only
+  one of the two changed from its default, the weights change: e.g. `n_annealing_epochs=max_epochs` now anneals to
+  1.0, and an explicit `max_kld_weight` rises at half the earlier slope. Pass `max_kld_weight=0.5,
+  n_annealing_epochs=200` for the earlier schedule.
+  `n_annealing_epochs` no longer sets the adversary's warm-up, which keeps its 200 epochs (`n_adv_annealing_epochs`).
+  Composers saved by earlier versions keep their schedule: their adversary warms up over their `n_annealing_epochs`.
 
 - `Composer.prepare_model()` no longer prepares the training data (it called `prepare_data()`): it builds the model
   from the sizes `initialize_features()` found, calling that if needed, so `get_latent_representation()` works without
@@ -100,7 +114,8 @@ All notable changes to PIANO are listed here, newest first, in the style of
   them, even None, raises a `ValueError` when the Composer is created, naming them and the fix: select genes first with
   `piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key='batch', subset=True)`, or subset every AnnData to a
   gene list with `adata[:, genes].copy()` (for a gene set file, `genes = piano.read_gene_set_genes(adata.var_names,
-  path)`). The Composer's parameters after `exact`, from `copy_adata` on, moved position: pass them by keyword.
+  path)`). The Composer's parameters after `exact`, from `copy_adata` on, moved position, as did those after
+  `n_annealing_epochs`, where `n_adv_annealing_epochs` was added: pass them by keyword.
   Composers saved by piano 0.2 still load.
 - `n_top_genes` from `piano.utils.scvi_mode.SCVI_DEFAULTS`, which no Composer reads any more.
 

@@ -24,6 +24,8 @@ piano.utils.composer). A plan provides
 - count_training_cells(n_cells, batch_size, drop_last): how many of the n_cells training cells an epoch draws from;
 - check_validation_cells(n_cells, batch_size, drop_last, early_stopping, checkpoint_epochs): raise if these settings need
   validation cells that the plan's split of n_cells cells cannot give (at creation and in Composer.configure_training);
+- check_n_adv_annealing_epochs(n_adv_annealing_epochs): raise for an adversary warm-up length the plan cannot apply (at
+  creation and in Composer.configure_training);
 - train(composer, early_stopping_metric): train the Composer's model (called by Composer.train).
 
 Plans hold no state: their methods are static and read the Composer's settings and data, which the Composer keeps. So a
@@ -60,9 +62,12 @@ PIANO_DEFAULTS = {
     'batch_size': 512,
     'lr': 2e-4,
     'weight_decay': 0.0,
-    'max_kld_weight': 0.5,
-    # Fixed rather than max_epochs, so training longer or shorter keeps the KL (and adversary) annealing schedule
-    'n_annealing_epochs': 200,
+    # scVI's KL schedule: annealed to 1.0 over 400 epochs, fixed rather than max_epochs, so training longer or shorter
+    # keeps the schedule. Up to epoch 200 it gives the same weights as 0.5 over 200 epochs when min_kld_weight is 0
+    'max_kld_weight': 1.0,
+    'n_annealing_epochs': 400,
+    # The adversary's warm-up (when min_adv_weight is below max_adv_weight), fixed as the KL's and kept at its earlier 200
+    'n_adv_annealing_epochs': 200,
     'drop_last': True,
     'early_stopping': False,
     'min_delta': 1.0,
@@ -106,6 +111,13 @@ class PianoTrainingPlan:
                 "categorical_covariate_keys (batch_key is for mode='scvi')",
                 UserWarning, stacklevel=4,
             )
+
+    @staticmethod
+    def check_n_adv_annealing_epochs(n_adv_annealing_epochs):
+        """Raise for a negative adversary warm-up length; 0 means no warm-up (maximum adversary weight from the start)."""
+        # Imported here, as piano.utils.composer imports this module
+        from piano.utils.composer import Composer
+        Composer._check_annealing_epochs('n_adv_annealing_epochs', n_adv_annealing_epochs)
 
     @staticmethod
     def count_training_cells(n_cells, batch_size, drop_last):
@@ -153,7 +165,7 @@ class PianoTrainingPlan:
 
                 # Train one epoch
                 kld_weight_.fill_(composer._get_warmup(epoch_idx, batch_idx, n_batches, composer.min_kld_weight, composer.max_kld_weight, composer.n_annealing_epochs))
-                adv_weight_.fill_(composer._get_warmup(epoch_idx, batch_idx, n_batches, composer.min_adv_weight, composer.max_adv_weight, composer.n_annealing_epochs))
+                adv_weight_.fill_(composer._get_warmup(epoch_idx, batch_idx, n_batches, composer.min_adv_weight, composer.max_adv_weight, composer.n_adv_annealing_epochs))
                 losses_dict = compiled_train_step(composer.model, optimizer, batch, kld_weight=kld_weight_, adv_weight=adv_weight_)
 
                 # Track loss after .backward() is called for graph to be already detached
@@ -285,6 +297,7 @@ class ScviTrainingPlan:
             )
         if params['adversarial']:
             raise ValueError("scVI mode has no adversarial training: leave adversarial as None or set it to False")
+        ScviTrainingPlan.check_n_adv_annealing_epochs(params['n_adv_annealing_epochs'])
         if str(params['parameterization']).lower() != 'ksi-psi':
             raise ValueError(
                 "parameterization chooses PIANO's NB parameterization; scVI mode uses scVI's: leave parameterization at its default"
@@ -299,6 +312,14 @@ class ScviTrainingPlan:
         for key in SCVI_MODE_FIXED_SETTINGS:
             if params[key] != defaults[key].default:
                 raise ValueError(f"{key} has no meaning in scVI mode, which uses scVI's own values: leave it at its default")
+
+    @staticmethod
+    def check_n_adv_annealing_epochs(n_adv_annealing_epochs):
+        """Raise for any adversary warm-up length but None: scVI mode has no adversary."""
+        if n_adv_annealing_epochs is not None:
+            raise ValueError(
+                "scVI mode has no adversary, so no adversary warm-up: leave n_adv_annealing_epochs as None"
+            )
 
     @staticmethod
     def count_training_cells(n_cells, batch_size, drop_last):

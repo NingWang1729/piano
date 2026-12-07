@@ -40,8 +40,8 @@ CLI_ENTRY_POINTS = {
     'piano': [sys.executable, '-m', 'piano', '--help'],
     'run_piano_integration': [sys.executable, os.path.join(REPO_ROOT, 'run_piano_integration.py'), '--help'],
 }
-# The PIANO-mode defaults that both CLIs' --help must show (the network since 0.3.0, the rest since 0.2.0)
-DEFAULTS = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'max_kld_weight': 0.5, 'batch_size': 512,
+# The PIANO-mode defaults that both CLIs' --help must show (the network and max_kld_weight since 0.3.0, the rest since 0.2.0)
+DEFAULTS = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'max_kld_weight': 1.0, 'batch_size': 512,
             'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'lr': 2e-4, 'max_epochs': 50}
 # The default network of every mode since 0.3.0: 3 hidden layers of 256 units and 32 latent dimensions
 NETWORK = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32}
@@ -54,7 +54,7 @@ MODE_KWARGS = {
     'scvi': {'mode': 'scvi', 'batch_key': 'batch'},
     'exact_scvi': {'mode': 'scvi', 'exact': True, 'batch_key': 'batch', 'random_seed': 0},
 }
-N_ANNEALING_EPOCHS = 200  # Composer default; the CLIs' --n_annealing_epochs already defaulted to 200
+N_ANNEALING_EPOCHS = 400  # Composer default since 0.3.0 (scVI's); 200 before, as the CLIs' --n_annealing_epochs
 
 
 # ---------------------------------------------------------------------------
@@ -106,17 +106,17 @@ def test_saved_composer_keeps_its_network(tmp_path, mode):
         assert loaded.get_latent_representation(make_adata()).shape == (300, expected['latent_size'])
 
 
-def test_default_max_kld_weight_is_05(tmp_path):
+def test_default_max_kld_weight_is_1(tmp_path):
     # The annealing schedule itself is tested in test_training_schedule.py; here only the default maximum
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        deterministic=False, outdir=str(tmp_path))
-    # Previously 0.25
+    # Previously 0.5 (0.25 before 0.2.0)
     assert pianist.max_kld_weight == DEFAULTS['max_kld_weight']
 
 
-@pytest.mark.parametrize('max_epochs, epoch, expected', [(50, 49, 0.1225), (200, 100, 0.25), (400, 300, 0.5)])
-def test_kl_weight_reaches_its_maximum_at_epoch_200_whatever_max_epochs(tmp_path, max_epochs, epoch, expected):
-    # Previously the annealing ran over max_epochs, so 50 epochs reached the maximum and 400 epochs reached it at 400
+@pytest.mark.parametrize('max_epochs, epoch, expected', [(50, 49, 0.1225), (200, 100, 0.25), (400, 300, 0.75)])
+def test_kl_weight_reaches_its_maximum_at_epoch_400_whatever_max_epochs(tmp_path, max_epochs, epoch, expected):
+    # Before 0.2.0 the annealing ran over max_epochs, so 50 epochs reached the maximum; in 0.2.x it reached 0.5 at epoch 200
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        max_epochs=max_epochs, deterministic=False, outdir=str(tmp_path))
     assert pianist.n_annealing_epochs == N_ANNEALING_EPOCHS
@@ -125,7 +125,7 @@ def test_kl_weight_reaches_its_maximum_at_epoch_200_whatever_max_epochs(tmp_path
 
 
 def test_n_annealing_epochs_none_gives_the_default(tmp_path):
-    # None means the default schedule (200 epochs), no longer max_epochs
+    # None means the default schedule (400 epochs), no longer max_epochs
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        max_epochs=50, n_annealing_epochs=None, deterministic=False, outdir=str(tmp_path))
     assert pianist.n_annealing_epochs == N_ANNEALING_EPOCHS
@@ -158,8 +158,8 @@ def test_default_optimizer_settings(tmp_path):
 
 
 def test_default_training_runs_50_epochs_and_ends_at_kl_weight_0125(tmp_path, capsys):
-    # Previously 200 epochs, ending at KL weight 0.5; the KL annealing still runs over a fixed 200 epochs, so the last
-    # epoch's weight is about 0.5 * 50 / 200 (the weight printed is that of the epoch's last mini-batch)
+    # Previously 200 epochs, ending at KL weight 0.5; the KL annealing runs over a fixed 400 epochs, so the last
+    # epoch's weight is about 1.0 * 50 / 400 (the weight printed is that of the epoch's last mini-batch)
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        deterministic=False, outdir=str(tmp_path))
     pianist.run_pipeline()
