@@ -216,12 +216,14 @@ _NOT_GIVEN = _NotGiven()
 CONFIGURABLE_TRAINING_SETTINGS = (
     'max_epochs', 'batch_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight', 'n_annealing_epochs',
     'n_adv_annealing_epochs', 'early_stopping', 'patience', 'min_delta', 'memory_mode', 'device', 'outdir',
-    'checkpoint_epochs',
+    'checkpoint_epochs', 'train_size',
 )
-# Those for which None is a value: outdir=None writes no files, checkpoint_epochs=None saves no epoch checkpoints
-NONE_ACCEPTING_TRAINING_SETTINGS = ('outdir', 'checkpoint_epochs')
-# Those checked against the training AnnDatas: the batches and validation cells of an epoch, and the AnnDatas' memory mode
-DATA_CHECKED_TRAINING_SETTINGS = ('batch_size', 'early_stopping', 'checkpoint_epochs', 'memory_mode')
+# Those for which None is a value: outdir=None writes no files, checkpoint_epochs=None saves no epoch checkpoints,
+# train_size=None is scVI's default split
+NONE_ACCEPTING_TRAINING_SETTINGS = ('outdir', 'checkpoint_epochs', 'train_size')
+# Those checked against the training AnnDatas: the batches and validation cells of an epoch (train_size: of scVI's
+# split), and the AnnDatas' memory mode
+DATA_CHECKED_TRAINING_SETTINGS = ('batch_size', 'early_stopping', 'checkpoint_epochs', 'memory_mode', 'train_size')
 
 
 def _check_no_removed_gene_arguments(arguments):
@@ -346,6 +348,7 @@ NEW_ATTRIBUTE_DEFAULTS = {
     '_holds_own_training_adatas': False,  # Pickled Composers hold no training AnnDatas
     'dispersion': 'gene-batch',  # scVI mode's only inverse dispersion before the setting existed
     'checkpoint_epochs': None,  # No epoch checkpoints: Composers pickled by piano 0.2.0 predate the setting
+    'train_size': None,  # scVI's default split, the only one before the setting existed (PIANO mode has none)
 }
 
 
@@ -393,16 +396,17 @@ class Composer():
         # covariate values are all zeros
         unlabeled: str = 'Unknown',
 
-        # Mode: 'piano' (default) trains PIANO's model; 'scvi' trains EtudeSCVI, the model of scvi-tools 1.4.2's SCVI (NB
-        # or ZINB likelihood, from distribution; inverse dispersion from dispersion), with scVI's training (Adam, mean loss,
-        # per-epoch KL warmup, 90/10 training/validation split, optional early stopping on the validation ELBO, last epoch's
-        # weights) and, for the settings left as None below, scVI's defaults (piano.utils.scvi_mode.SCVI_DEFAULTS), which
-        # users may override. They differ from scvi-tools' in the architecture (3 hidden layers of 256 units and 32 latent
-        # dimensions instead of 1 x 128 and 10), the batch size (512 instead of 128) and the matmul precision (TF32 instead
-        # of FP32). Settings without a counterpart in scVI raise at creation unless left at their default. batch_key (scVI
-        # mode only) is the batch column: one-hot in the decoder and, with dispersion='gene-batch', choosing each cell's
-        # dispersion; None (the default) puts all cells in one batch, as scvi-tools without a batch_key, and adds no column
-        # to obs. categorical_covariate_keys are the other categorical covariates
+        # Mode: 'piano' (default) trains PIANO's model; 'scvi' trains EtudeSCVI, the model of scvi-tools 1.4.2's SCVI
+        # (NB or ZINB likelihood, from distribution; inverse dispersion from dispersion), with scVI's training (Adam,
+        # mean loss, per-epoch KL warmup, 90/10 training/validation split (train_size), optional early stopping on the
+        # validation ELBO, last epoch's weights) and, for the settings left as None below, scVI's defaults
+        # (piano.utils.scvi_mode.SCVI_DEFAULTS), which users may override. They differ from scvi-tools' in the
+        # architecture (3 hidden layers of 256 units and 32 latent dimensions instead of 1 x 128 and 10), the batch size
+        # (512 instead of 128) and the matmul precision (TF32 instead of FP32). Settings without a counterpart in scVI
+        # raise at creation unless left at their default. batch_key (scVI mode only) is the batch column: one-hot in the
+        # decoder and, with dispersion='gene-batch', choosing each cell's dispersion; None (the default) puts all cells
+        # in one batch, as scvi-tools without a batch_key, and adds no column to obs. categorical_covariate_keys are the
+        # other categorical covariates
         mode: Literal['piano', 'scvi'] = 'piano',
         batch_key: str = None,
         # scVI mode only: train bit-identically to scvi-tools 1.4.2 (README, "Exact scVI mode"): the same weights,
@@ -470,6 +474,11 @@ class Composer():
         weight_decay: float = None,  # 0.0; scVI: 1e-6
         shuffle: bool = True,
         drop_last: bool = None,  # True; scVI: False
+        # scVI mode only: the fraction of the cells scVI's split trains on, as scvi-tools' train_size. None (default) is
+        # scVI's default split: 90% of the cells and, without drop_last, a last training minibatch of 1 or 2 cells moved
+        # to the validation cells; a number in (0, 1] trains on ceil(train_size * n_cells) cells and moves none, as
+        # scvi-tools with an explicit train_size. PIANO mode trains on all cells, so only None (else a ValueError)
+        train_size: float | None = None,
         num_workers: int = 0,
         ## Early stopping
         early_stopping: bool = None,  # False: train all max_epochs, as the CLIs do (True stops after patience epochs without min_delta gain); scVI: False
@@ -1316,7 +1325,10 @@ class Composer():
         self.weight_decay = params['weight_decay']
         self.shuffle = params['shuffle']
         self.drop_last = params['drop_last']
-        self._check_epoch_has_batches(self.batch_size)
+        self.train_size = self._get_training_plan().canonicalize_train_size(params['train_size'])
+        self._check_epoch_has_batches(self.batch_size, self.train_size)
+        self._get_training_plan().check_last_training_batch(
+            sum(adata.n_obs for adata in self.adata), self.train_size, self.batch_size, self.drop_last)
         self.num_workers = params['num_workers']
         self._check_num_workers(self.num_workers, self.memory_mode)
 
@@ -1336,7 +1348,8 @@ class Composer():
         self.history = None
         # Needs early_stopping and checkpoint_epochs, which score them
         self._get_training_plan().check_validation_cells(
-            sum(adata.n_obs for adata in self.adata), self.batch_size, self.drop_last, self.early_stopping, self.checkpoint_epochs)
+            sum(adata.n_obs for adata in self.adata), self.train_size, self.batch_size, self.drop_last,
+            self.early_stopping, self.checkpoint_epochs)
 
         # Precision
         self.matmul_precision = self._canonicalize_matmul_precision(params['matmul_precision'])
@@ -1344,26 +1357,30 @@ class Composer():
         # Logging
         self.LOSS_KEYS = ('total', 'elbo', 'nll', 'kld', 'adv', 'ref')
 
-    def _check_epoch_has_batches(self, batch_size):
+    def _check_epoch_has_batches(self, batch_size, train_size):
         """
         Raise an error if a training epoch would have no batches of batch_size cells, e.g. fewer cells than batch_size
-        with drop_last=True.
+        with drop_last=True (in scVI mode, fewer training cells of the split by train_size).
 
         Training would otherwise fail with a ZeroDivisionError in the annealing schedule, or train nothing. The count
         needs only obs, so it is checked here with the training sampler's own counting, before data preparation.
         """
         # The cells an epoch draws from: in scVI mode only the training cells of scVI's split
-        n_cells = self._get_training_plan().count_training_cells(sum(adata.n_obs for adata in self.adata), batch_size, self.drop_last)
+        n_cells = self._get_training_plan().count_training_cells(
+            sum(adata.n_obs for adata in self.adata), train_size, batch_size, self.drop_last)
         class_sizes = None
         if self.samples_per_class is not None:
             # Classes are matched by name across the training AnnDatas, as in the concatenated training dataset
             labels = np.concatenate([adata.obs[self.stratify_column].to_numpy() for adata in self.adata])
             class_sizes = np.unique(labels, return_counts=True)[1]
         n_cells_per_epoch = count_cells_per_epoch(n_cells, class_sizes, self.samples_per_class)
+        # In scVI mode, a larger training fraction also gives more cells
+        fixes = ('lower batch_size, raise train_size or set drop_last=False' if self.mode == 'scvi'
+                 else 'lower batch_size or set drop_last=False')
         if count_batches(n_cells_per_epoch, batch_size, self.drop_last) == 0:
             raise ValueError(
                 f"Training would have no batches: an epoch draws {n_cells_per_epoch} cells, fewer than batch_size={batch_size} "
-                f"with drop_last={self.drop_last}: lower batch_size or set drop_last=False (or raise samples_per_class with stratified sampling)"
+                f"with drop_last={self.drop_last}: {fixes} (or raise samples_per_class with stratified sampling)"
             )
 
     @staticmethod
@@ -2474,21 +2491,24 @@ class Composer():
         min_kld_weight=_NOT_GIVEN, max_kld_weight=_NOT_GIVEN, n_annealing_epochs=_NOT_GIVEN,
         n_adv_annealing_epochs=_NOT_GIVEN, early_stopping=_NOT_GIVEN, patience=_NOT_GIVEN, min_delta=_NOT_GIVEN,
         memory_mode=_NOT_GIVEN, device=_NOT_GIVEN, outdir=_NOT_GIVEN, checkpoint_epochs=_NOT_GIVEN,
+        train_size=_NOT_GIVEN,
     ):
         """
         Change training settings after the Composer was created. Each has the meaning of the Composer argument of the
         same name; device is the device to train on, as Composer.load takes it.
 
         - Only the settings given change: one left out keeps its current value. None is a value only for outdir (no
-          files) and checkpoint_epochs (no epoch checkpoints); for the others it raises a ValueError. No setting returns
-          to its default, and scVI mode's number of epochs is not recomputed for the training cells.
+          files), checkpoint_epochs (no epoch checkpoints) and train_size (scVI's default split, the default); for the
+          others it raises a ValueError. No other setting returns to its default, and scVI mode's number of epochs is
+          not recomputed for the training cells.
         - Each setting is checked as at creation, with the creation error messages, together with the current values of
-          the others: e.g. checkpoint_epochs against max_epochs and outdir, n_adv_annealing_epochs against the mode
-          (scVI mode has no adversary), batch_size against the number of cells and drop_last, scVI mode's validation
-          cells for early_stopping and checkpoint_epochs, memory_mode against the training AnnDatas, layer, num_workers
-          and sparse continuous covariates. batch_size, early_stopping, checkpoint_epochs and memory_mode are checked
-          against the training AnnDatas, so on a Composer without them (loaded by Composer.load, or a copy) they raise
-          a ValueError.
+          the others: e.g. checkpoint_epochs against max_epochs and outdir, n_adv_annealing_epochs and train_size
+          against the mode (scVI mode has no adversary; PIANO mode has no split), batch_size against the number of cells
+          and drop_last, scVI mode's split by train_size for its minibatches and its validation cells for early_stopping
+          and checkpoint_epochs, memory_mode against the training AnnDatas, layer, num_workers and sparse continuous
+          covariates. batch_size, early_stopping, checkpoint_epochs, memory_mode and train_size are checked against the
+          training AnnDatas, so on a Composer without them (loaded by Composer.load, or a copy) they raise a
+          ValueError.
         - Everything is checked before anything changes, so a call that raises leaves the Composer as it was.
         - memory_mode is taken in any case and, without a CUDA GPU, a GPU memory mode falls back to the CPU one with a
           warning, as at creation. It cannot change after prepare_data() (which built the training data in the old memory
@@ -2512,9 +2532,11 @@ class Composer():
         # The merged settings: the current values, updated by those given
         settings = {**{name: getattr(self, name) for name in CONFIGURABLE_TRAINING_SETTINGS}, **given}
 
-        # Check everything on the merged settings before anything changes; checkpoint_epochs comes back as a list of ints
+        # Check everything on the merged settings before anything changes; checkpoint_epochs comes back as a list of
+        # ints, train_size as a float or None
         self._check_training_settings_order(settings)
         settings['checkpoint_epochs'] = self._check_checkpoint_epochs(settings['checkpoint_epochs'], settings['max_epochs'])
+        settings['train_size'] = self._get_training_plan().canonicalize_train_size(settings['train_size'])
         self._check_training_settings(settings)
         if self.adata is not None:
             self._check_training_settings_against_data(settings)
@@ -2523,7 +2545,7 @@ class Composer():
 
     @staticmethod
     def _check_training_settings_have_values(given):
-        """Raise if a setting given to configure_training is None but needs a value (all but outdir and checkpoint_epochs)."""
+        """Raise if a setting given to configure_training is None but needs a value (all but NONE_ACCEPTING_TRAINING_SETTINGS)."""
         for name, value in given.items():
             if value is None and name not in NONE_ACCEPTING_TRAINING_SETTINGS:
                 raise ValueError(
@@ -2582,9 +2604,12 @@ class Composer():
 
     def _check_training_settings_against_data(self, settings):
         """Run the creation checks that read the merged settings of configure_training and the training AnnDatas."""
-        self._check_epoch_has_batches(settings['batch_size'])
+        n_cells = sum(adata.n_obs for adata in self.adata)
+        self._check_epoch_has_batches(settings['batch_size'], settings['train_size'])
+        self._get_training_plan().check_last_training_batch(
+            n_cells, settings['train_size'], settings['batch_size'], self.drop_last)
         self._get_training_plan().check_validation_cells(
-            sum(adata.n_obs for adata in self.adata), settings['batch_size'], self.drop_last, settings['early_stopping'],
+            n_cells, settings['train_size'], settings['batch_size'], self.drop_last, settings['early_stopping'],
             settings['checkpoint_epochs'],
         )
         for index, adata in enumerate(self.adata):

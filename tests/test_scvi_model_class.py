@@ -322,8 +322,6 @@ def test_unsupported_model_options_raise_at_construction(kwargs, name):
 
 
 @pytest.mark.parametrize('kwargs, name', [
-    ({'train_size': 0.8}, 'train_size'),
-    ({'train_size': np.array([0.8])}, 'train_size'),  # Not compared with ==, which an array cannot answer
     ({'validation_size': 0.1}, 'validation_size'),
     ({'shuffle_set_split': False}, 'shuffle_set_split'),
     ({'load_sparse_tensor': True}, 'load_sparse_tensor'),
@@ -840,11 +838,116 @@ def test_second_train_call_history_has_the_rows_of_scvi_tools(tmp_path, monkeypa
 
 
 def test_train_size_of_scvi_tools_split_is_accepted(tmp_path, monkeypatch):
-    # scvi-tools' split trains on 90% of the cells whether train_size is None or 0.9
+    # Coverage: at 200 cells, scvi-tools' split trains on 180 cells whether train_size is None or 0.9 (at other cell
+    # counts they can differ: see the edge cases below)
     monkeypatch.chdir(tmp_path)
     model = make_model()
     model.train(**TRAIN, train_size=0.9)
     assert len(model.train_indices) == 180
+
+
+# ---------------------------------------------------------------------------
+# train_size: scvi-tools' training fraction, None (its default split) or a number in (0, 1]. The expected numbers of
+# training and validation cells were observed with scvi-tools 1.4.2: None trains on 90% of the cells and moves a last
+# training minibatch of 1 or 2 cells to the validation cells; a number trains on ceil(train_size * n_cells) cells
+# (float64 arithmetic) and moves none, 0.9 given explicitly included
+# ---------------------------------------------------------------------------
+def assert_split(model, n_training_cells, n_validation_cells, n_cells=N_CELLS):
+    """The model's training and validation cells: these many, disjoint, and together every cell."""
+    training_cells, validation_cells = np.asarray(model.train_indices), np.asarray(model.validation_indices)
+    assert (len(training_cells), len(validation_cells)) == (n_training_cells, n_validation_cells)
+    assert set(training_cells).isdisjoint(validation_cells)
+    assert set(training_cells) | set(validation_cells) == set(range(n_cells))
+
+
+@pytest.mark.parametrize('accelerator', ['cpu', pytest.param('gpu', marks=GPU)])
+@pytest.mark.parametrize('early_stopping', [False, True])
+def test_train_size_in_exact_mode_equals_scvi_tools(tmp_path, monkeypatch, accelerator, early_stopping):
+    # 160 training and 40 validation cells of 200; early stopping scores the validation cells every epoch
+    monkeypatch.chdir(tmp_path)
+    adata = make_adata()
+    train_kwargs = {**TRAIN, 'accelerator': accelerator, 'train_size': 0.8, 'early_stopping': early_stopping}
+    reference = train_scvi_tools(adata, {'batch_key': 'batch'}, NETWORK, {**train_kwargs, 'devices': 1})
+    model = train_piano(adata, {'batch_key': 'batch', 'exact': True, **NETWORK}, train_kwargs)
+    assert_same_as_scvi_tools(model, reference)
+    assert_split(model, 160, 40)
+    assert ('elbo_validation' in model.history) == early_stopping
+
+
+@pytest.mark.parametrize('n_cells, train_size, batch_size, expected', [
+    # Explicit 0.9 of 144 cells: 130 training cells (a last minibatch of 2), where None moves those 2 (128 / 16)
+    (144, 0.9, 128, (130, 14)),
+    (144, None, 128, (128, 16)),  # Coverage: None's split, as before
+    # np.float32(0.8) is 0.800000011920929 as a float64: 161 training cells of 200, not 160
+    (N_CELLS, np.float32(0.8), 64, (161, 39)),
+    (N_CELLS, 1.0, 64, (200, 0)),  # All cells train
+])
+def test_train_size_edge_cases_in_exact_mode_equal_scvi_tools(tmp_path, monkeypatch, n_cells, train_size, batch_size,
+                                                              expected):
+    monkeypatch.chdir(tmp_path)
+    adata = make_adata(n_cells=n_cells)
+    train_kwargs = {**TRAIN, 'batch_size': batch_size, 'train_size': train_size}
+    reference = train_scvi_tools(adata, {'batch_key': 'batch'}, NETWORK, train_kwargs)
+    model = train_piano(adata, {'batch_key': 'batch', 'exact': True, **NETWORK}, train_kwargs)
+    assert_same_as_scvi_tools(model, reference)
+    assert_split(model, *expected, n_cells=n_cells)
+    assert set(model.history) - {'kl_weight'} == TRAINING_METRICS  # No early stopping, so no validation metrics
+
+
+@pytest.mark.parametrize('train_size, expected', [(0.5, (100, 100)), (0.7, (140, 60)), (0.8, (160, 40)),
+                                                  (1, (200, 0))])
+def test_train_size_sets_the_split_in_fast_mode(tmp_path, monkeypatch, train_size, expected):
+    # Also the cheap end-to-end check: the model trains and embeds every cell
+    monkeypatch.chdir(tmp_path)
+    model = make_model()
+    model.train(**{**TRAIN, 'max_epochs': 1}, train_size=train_size)
+    assert_split(model, *expected)
+    latent = model.get_latent_representation()
+    assert latent.shape == (N_CELLS, NETWORK['n_latent']) and np.isfinite(latent).all()
+
+
+def test_each_train_call_splits_by_its_own_train_size(tmp_path, monkeypatch):
+    # train_size is per call, as in scvi-tools: the default split, then 0.8, then the default split again
+    monkeypatch.chdir(tmp_path)
+    model = make_model()
+    one_epoch = {**TRAIN, 'max_epochs': 1}
+    model.train(**one_epoch)
+    assert_split(model, 180, 20)
+    model.train(**one_epoch, train_size=0.8)
+    assert_split(model, 160, 40)
+    model.train(**one_epoch, train_size=None)
+    assert_split(model, 180, 20)
+
+
+@pytest.mark.parametrize('train_size', [True, 1.5, '0.8', np.array([0.8])])
+def test_invalid_train_size_raises_before_training(train_size):
+    # Unlike scvi-tools, which reads True as 1.0 and '0.8' as 0.8
+    model = make_model()
+    with pytest.raises(ValueError, match='train_size'):
+        model.train(**TRAIN, train_size=train_size)
+    assert not model.is_trained
+
+
+@pytest.mark.parametrize('n_cells, train_size', [(129, 0.5), (100, 0.01)])
+def test_train_size_leaving_a_one_cell_minibatch_raises_before_training(n_cells, train_size):
+    # 65 training cells (minibatches of 64 and 1) and 1 training cell: scvi-tools 1.4.2 fails in its first training
+    # step on such a split (batch normalization on one cell), so piano raises before training, naming both settings
+    # that could change
+    model = make_model(make_adata(n_cells=n_cells))
+    with pytest.raises(ValueError) as error:
+        model.train(**TRAIN, train_size=train_size)
+    assert 'train_size' in str(error.value) and 'batch_size' in str(error.value)
+    assert not model.is_trained
+
+
+@pytest.mark.parametrize('checkpointing', [False, True])
+def test_train_size_without_validation_cells_raises_before_training(tmp_path, checkpointing):
+    # train_size=1.0 leaves no validation cells, which early stopping and checkpoint_epochs score
+    kwargs = {'checkpoint_epochs': [1], 'checkpoint_dir': str(tmp_path)} if checkpointing else {'early_stopping': True}
+    model = make_model()
+    with pytest.raises(ValueError, match='train_size'):
+        model.train(**TRAIN, train_size=1.0, **kwargs)
+    assert not model.is_trained
 
 
 @GPU

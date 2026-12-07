@@ -17,6 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import contextlib
+import fractions
 
 import anndata as ad
 import numpy as np
@@ -131,7 +132,50 @@ def test_split_sizes_match_scvi(n_cells, batch_size, drop_last):
     # left out when there is no validation set)
     splitting = pytest.importorskip('scvi.dataloaders._data_splitting')
     expected = splitting.validate_data_split(n_cells, 0.9, None, batch_size, drop_last, True)
-    assert scvi_split_sizes(n_cells, batch_size, drop_last) == tuple(expected)
+    assert scvi_split_sizes(n_cells, None, batch_size, drop_last) == tuple(expected)
+
+
+# (n_cells, train_size, batch_size, drop_last, training and validation cells), observed with scvi-tools 1.4.2: None
+# trains on ceil(0.9 * n_cells) cells and, without drop_last, moves a last training minibatch of 1 or 2 cells to the
+# validation cells; a number trains on ceil(train_size * n_cells) cells, in float64 arithmetic, and moves none (0.9
+# given explicitly included)
+OBSERVED_SPLITS = [
+    (200, None, 64, False, (180, 20)),
+    (72, None, 64, False, (64, 8)),
+    (73, None, 64, False, (64, 9)),
+    (144, None, 128, False, (128, 16)),
+    (144, None, 128, True, (130, 14)),
+    (73, 0.9, 64, False, (66, 7)),
+    (144, 0.9, 128, False, (130, 14)),
+    (200, 0.9, 64, False, (180, 20)),
+    (200, 0.8, 64, False, (160, 40)),
+    (11, 0.7, 64, False, (8, 3)),
+    (129, 0.7, 128, False, (91, 38)),
+    (141, 0.8, 64, False, (113, 28)),
+    (10, 0.95, 64, False, (10, 0)),
+    (1000, 0.5, 64, False, (500, 500)),
+    (200, 1.0, 64, False, (200, 0)),
+    (200, 1, 64, False, (200, 0)),
+    # Float rounding: 0.07 * 100 = 7.000000000000001, 0.55 * 100 = 55.00000000000001, 0.7 * 90 = 62.99999999999999
+    (100, 0.07, 64, False, (8, 92)),
+    (100, 0.55, 64, False, (56, 44)),
+    (90, 0.7, 64, False, (63, 27)),
+    # np.float32(0.8) as the Composer stores it, a float64 just above 0.8
+    (200, float(np.float32(0.8)), 64, False, (161, 39)),
+    # A last training minibatch of 2 cells stays
+    (131, 0.5, 64, False, (66, 65)),
+    (82, 0.8, 64, False, (66, 16)),
+    (66, 1.0, 64, False, (66, 0)),
+    (130, 1.0, 128, False, (130, 0)),
+    # drop_last
+    (129, 0.5, 64, True, (65, 64)),
+    (161, 0.8, 64, True, (129, 32)),
+]
+
+
+@pytest.mark.parametrize('n_cells, train_size, batch_size, drop_last, expected', OBSERVED_SPLITS)
+def test_split_sizes_follow_train_size_as_observed_in_scvi_tools(n_cells, train_size, batch_size, drop_last, expected):
+    assert scvi_split_sizes(n_cells, train_size, batch_size, drop_last) == expected
 
 
 @pytest.mark.parametrize('n_annealing_epochs', [400, 5, 7])
@@ -632,3 +676,102 @@ def test_compiled_gpu_training(tmp_path):
     pianist.run_pipeline()
     latent = pianist.get_latent_representation()
     assert latent.shape == (N_CELLS, 4) and np.isfinite(latent).all()
+
+
+# ---------------------------------------------------------------------------
+# train_size: scVI's training fraction, None (scVI's default split, the default) or a number in (0, 1]
+# ---------------------------------------------------------------------------
+def make_piano_mode_composer(tmp_path, **kwargs):
+    return Composer(make_adata(), categorical_covariate_keys=['batch'], memory_mode='CPU', batch_size=64,
+                    outdir=str(tmp_path), **kwargs)
+
+
+def test_train_size_is_none_by_default(tmp_path):
+    assert make_composer(tmp_path).train_size is None
+    assert make_piano_mode_composer(tmp_path).train_size is None
+
+
+@pytest.mark.parametrize('train_size, expected', [(0.8, (160, 40)), (np.float32(0.8), (161, 39))])
+def test_trains_on_the_split_of_train_size(tmp_path, train_size, expected):
+    # np.float32(0.8) is stored as the Python float 0.800000011920929, so it trains on 161 cells, as in scvi-tools
+    pianist = make_composer(tmp_path, train_size=train_size, random_seed=3)
+    pianist.run_pipeline()
+    train, validation = pianist.train_indices, pianist.validation_indices
+    assert (len(train), len(validation)) == expected
+    assert sorted(np.concatenate([train, validation]).tolist()) == list(range(N_CELLS))
+
+
+@pytest.mark.parametrize('train_size', [1, np.int64(1), 0.8, np.float32(0.8)])
+def test_train_size_numbers_are_stored_as_floats(tmp_path, train_size):
+    pianist = make_composer(tmp_path, train_size=train_size)
+    assert type(pianist.train_size) is float and pianist.train_size == float(train_size)
+
+
+@pytest.mark.parametrize('train_size', [
+    0, 0.0, -0.1, 1.5, 2, True, False, np.bool_(True), '0.8', float('nan'), float('inf'), np.array([0.8]),
+    fractions.Fraction(4, 5),
+])
+def test_invalid_train_size_raises(tmp_path, train_size):
+    # Stricter than scvi-tools, which reads 0, 0.0 and False as its default split, True as 1.0 and '0.8' as 0.8
+    with pytest.raises(ValueError, match='train_size'):
+        make_composer(tmp_path, train_size=train_size)
+
+
+@pytest.mark.parametrize('train_size', [True, 1.5])
+def test_invalid_train_size_error_shows_the_value(tmp_path, train_size):
+    with pytest.raises(ValueError, match=rf'train_size.*{train_size}'):
+        make_composer(tmp_path, train_size=train_size)
+
+
+def test_train_size_in_piano_mode_raises(tmp_path):
+    # PIANO mode trains on all cells and holds none out for validation
+    with pytest.raises(ValueError, match=r"train_size.*mode='scvi'"):
+        make_piano_mode_composer(tmp_path, train_size=0.8)
+
+
+@pytest.mark.parametrize('kwargs', [{'early_stopping': True}, {'checkpoint_epochs': [1]}])
+def test_train_size_without_validation_cells_raises(tmp_path, kwargs):
+    # train_size=1.0 leaves no validation cells of 200, which early stopping and checkpoint_epochs score
+    with pytest.raises(ValueError, match='train_size'):
+        make_composer(tmp_path, train_size=1.0, **kwargs)
+
+
+def test_train_size_leaving_a_one_cell_minibatch_raises(tmp_path):
+    # 0.5 of 129 cells gives 65 training cells, minibatches of 64 and 1: scvi-tools 1.4.2 fails in its first training
+    # step on such a split (batch normalization on one cell), so piano raises at creation
+    with pytest.raises(ValueError) as error:
+        make_composer(tmp_path, adata=make_adata(n_cells=129), train_size=0.5, batch_size=64, drop_last=False)
+    assert 'train_size' in str(error.value) and 'batch_size' in str(error.value)
+
+
+def test_train_size_one_cell_check_lets_drop_last_drop_it(tmp_path):
+    # With drop_last=True the 1-cell minibatch is not trained on, so the same split is fine
+    pianist = make_composer(tmp_path, adata=make_adata(n_cells=129), train_size=0.5, batch_size=64, drop_last=True)
+    assert pianist.train_size == 0.5
+
+
+def test_train_size_leaving_a_two_cell_minibatch_trains(tmp_path):
+    # 0.5 of 131 cells gives 66 training cells, minibatches of 64 and 2, which train, as in scvi-tools
+    pianist = make_composer(tmp_path, adata=make_adata(n_cells=131), train_size=0.5, batch_size=64, drop_last=False)
+    pianist.run_pipeline()
+    assert (len(pianist.train_indices), len(pianist.validation_indices)) == (66, 65)
+    assert np.isfinite(pianist.get_latent_representation()).all()
+
+
+def test_no_batches_error_in_scvi_mode_names_train_size(tmp_path):
+    # The default split's 180 training cells hold no minibatch of 190 with drop_last=True, but train_size=1.0 (200
+    # training cells) would hold one, so the message names train_size among the fixes
+    with pytest.raises(ValueError, match='no batches.*train_size'):
+        make_composer(tmp_path, batch_size=190, drop_last=True)
+
+
+def test_composer_pickled_before_train_size_existed_trains_on_the_default_split(tmp_path):
+    # A Composer pickled by an older version lacks train_size: it loads as None, scVI's default split, as it trained.
+    # The state keeps its training AnnDatas (which pickles drop), so it can train
+    state = dict(make_composer(tmp_path, random_seed=3).__dict__)
+    del state['train_size']
+    state['_init_params'] = {name: value for name, value in state['_init_params'].items() if name != 'train_size'}
+    trainable = Composer.__new__(Composer)
+    trainable.__setstate__(state)
+    trainable.run_pipeline()
+    assert (len(trainable.train_indices), len(trainable.validation_indices)) == (180, 20)

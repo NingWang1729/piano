@@ -257,8 +257,9 @@ class _ComposerModel:
     _mode = None
     # The early_stopping_monitor values the subclass's early stopping can honor (scvi-tools' default first)
     _early_stopping_monitors = ()
-    # The train_size values train() accepts: None, or the share of training cells of the mode's split
-    _train_sizes = (None,)
+    # Whether the mode splits the cells into training and validation cells, so that train() takes a train_size other
+    # than None (the Composer's train_size, checked by it)
+    _has_validation_split = False
     # The model class's own attributes (those of the Composer are in its pickle) that save() keeps; subclasses add
     # theirs
     _saved_attributes = ('_history', '_memory_mode', '_default_training_settings')
@@ -338,6 +339,12 @@ class _ComposerModel:
         :param early_stopping: Stop early, with early_stopping_patience and early_stopping_min_delta as trainer keywords
             (SCVI: on the validation ELBO, patience 45 and min_delta 0.0 by default; early_stopping_monitor may only be
             'elbo_validation').
+        :param train_size: SCVI: None (default: scvi-tools' default split, 90% of the cells for training, with a last
+            training minibatch of 1 or 2 cells moved to the validation cells) or a number in (0, 1]: ceil(train_size *
+            cells) training cells, the others validate, and no minibatch moves, as scvi-tools with an explicit
+            train_size. Booleans and other values raise a ValueError, as do a last training minibatch of 1 cell and,
+            with early_stopping or checkpoint_epochs, a split without validation cells. Each call splits by its own
+            argument, so a loaded model's train() splits by this call's train_size, not the saved one. PIANO: only None.
         :param plan_kwargs: lr, weight_decay, n_epochs_kl_warmup, max_kl_weight and min_kl_weight; other keys raise
             NotImplementedError.
         :param checkpoint_dir: PIANO extension: a folder for the weights of the last epoch (model_last.pt), the final
@@ -352,8 +359,8 @@ class _ComposerModel:
             "Epoch 3/400: Loss: ..., Reconstruction: ..., KL: ..., KLD weight: ..., Time: 0.4 s"; False: no training
             output at all) and the early stopping keywords above; others raise NotImplementedError. scvi-tools'
             train_size, validation_size, shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config,
-            datamodule and trainer_config raise NotImplementedError unless left at their defaults (SCVI's train_size may
-            also be 0.9, scVI's 90/10 split of shuffled cells).
+            datamodule and trainer_config raise NotImplementedError unless left at their defaults (train_size: see
+            above).
 
         Each call trains the model for more epochs, starting from the current weights, which carry over, but with a
         fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted from epoch 0 of that call, as
@@ -376,8 +383,10 @@ class _ComposerModel:
         epoch and validation. Lines are flushed as they are written; the Composer's other notes are not shown.
         """
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
+        # A mode without a validation split takes only None; a mode with one checks train_size in configure_training
+        unsupported = {} if self._has_validation_split else {'train_size': (train_size, (None,))}
         self._check_unsupported_train_arguments({
-            'train_size': (train_size, self._train_sizes), 'validation_size': (validation_size, (None,)),
+            **unsupported, 'validation_size': (validation_size, (None,)),
             'shuffle_set_split': (shuffle_set_split, (True,)), 'load_sparse_tensor': (load_sparse_tensor, (False,)),
             'datasplitter_kwargs': (datasplitter_kwargs, (None,)), 'plan_config': (plan_config, (None,)),
             'datamodule': (datamodule, (None,)), 'trainer_config': (trainer_config, (None,)),
@@ -391,6 +400,9 @@ class _ComposerModel:
         }
         if max_epochs is not None:
             training_settings['max_epochs'] = max_epochs
+        # Every call, None included, so each call splits by its own train_size
+        if self._has_validation_split:
+            training_settings['train_size'] = train_size
         self._check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
         device = _get_device(accelerator, _get_gpu_index(devices), 'devices', devices, '[{}]', "devices='auto' or 1")
         memory_mode = self._get_training_memory_mode(accelerator, device)
