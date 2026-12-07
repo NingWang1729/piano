@@ -26,6 +26,7 @@ import numbers
 import os
 import random
 import re
+import sys
 import warnings
 
 import anndata as ad
@@ -52,10 +53,12 @@ TRAINING_SETTINGS = (
     'early_stopping', 'patience', 'min_delta',
 )
 # The Composer's private output settings that the model classes set on their Composer to control training output (the
-# folder training files go to, and the per-epoch progress bar), with the values it has between train() calls (training
-# files go in checkpoint_dir itself; train() sets the progress bar each call). The Composer class holds the defaults,
-# which a saved Composer pickle keeps, so that Composer.load on it gives a plain Composer
-MODEL_CLASS_OUTPUT_SETTINGS = {'_checkpoint_subfolder': None, '_show_progress_bar': True}
+# folder training files go to, and the minibatch progress bar), with the values the model classes give it when they
+# build or load it (training files go in checkpoint_dir itself; no bar, as train()'s default show_minibatch_progress,
+# which train() sets each call). The Composer class holds the defaults, which a saved Composer pickle keeps, so that
+# Composer.load on it gives a plain Composer. The file of the epoch lines is set only during train()
+# (_write_epoch_lines_to)
+MODEL_CLASS_OUTPUT_SETTINGS = {'_checkpoint_subfolder': None, '_show_progress_bar': False}
 # The batch size the model classes build their Composer with, a placeholder: the constructor takes no batch size. Right
 # after creation the constructor replaces it with the class's default train() batch size (unchecked, so construction
 # works on fewer cells), which an untrained save's pickle keeps, and train() always sets its own, which
@@ -69,10 +72,25 @@ PLACEHOLDER_BATCH_SIZE = 1
 def _discard_composer_prints():
     """
     Discard what is printed to stdout inside the with block: the Composer's progress notes, which the model classes keep
-    quiet (training still shows a progress bar per epoch, on stderr). Warnings are not printed, so they still show.
+    quiet (their epoch lines go to the stdout of the train() call, taken before this block; see _write_epoch_lines_to).
+    Warnings are not printed, so they still show.
     """
     with contextlib.redirect_stdout(io.StringIO()):
         yield
+
+
+@contextlib.contextmanager
+def _write_epoch_lines_to(composer, file):
+    """
+    Have composer write the model classes' line of each epoch to file (None: no lines) inside the with block. On exit,
+    also on an exception, the setting is removed from the instance, so the Composer class's default (None) shows again
+    and a file never reaches a pickle or save().
+    """
+    composer._epoch_line_file = file
+    try:
+        yield
+    finally:
+        composer.__dict__.pop('_epoch_line_file', None)
 
 
 @contextlib.contextmanager
@@ -304,7 +322,7 @@ class _ComposerModel:
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
               shuffle_set_split=True, load_sparse_tensor=False, batch_size=128, early_stopping=False,
               datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
-              checkpoint_dir=None, checkpoint_epochs=None, **trainer_kwargs):
+              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, **trainer_kwargs):
         """
         Train the model, as scvi-tools' train(). Every argument is checked before training starts.
 
@@ -327,11 +345,15 @@ class _ComposerModel:
             model_best.pt). None (default): no files at all.
         :param checkpoint_epochs: PIANO extension: numbers of trained epochs after which to save the weights; needs
             checkpoint_dir.
-        :param trainer_kwargs: enable_progress_bar (default True: a progress bar per epoch, on stderr) and the early
-            stopping keywords above; others raise NotImplementedError. scvi-tools' train_size, validation_size,
-            shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config, datamodule and trainer_config raise
-            NotImplementedError unless left at their defaults (SCVI's train_size may also be 0.9, scVI's 90/10 split
-            of shuffled cells).
+        :param show_minibatch_progress: PIANO extension: True shows a progress bar over each epoch's minibatches, on
+            stderr, labeled "Epoch n/N" as the epoch lines; False (default) shows none. True with
+            enable_progress_bar=False raises a ValueError, as does a value that is not a bool.
+        :param trainer_kwargs: enable_progress_bar (default True: training output, one line per epoch on stdout, e.g.
+            "Epoch 3/400: Loss: ..., Reconstruction: ..., KL: ..., KLD weight: ..., Time: 0.4 s"; False: no training
+            output at all) and the early stopping keywords above; others raise NotImplementedError. scvi-tools'
+            train_size, validation_size, shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config,
+            datamodule and trainer_config raise NotImplementedError unless left at their defaults (SCVI's train_size may
+            also be 0.9, scVI's 90/10 split of shuffled cells).
 
         Each call trains the model for more epochs, starting from the current weights, which carry over, but with a
         fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted from epoch 0 of that call, as
@@ -346,6 +368,12 @@ class _ComposerModel:
         load() (or the saved one; without either, train() raises a ValueError; so do labels of a categorical covariate
         it was not trained on). A save holds no training data, so the first train() after load() may use any
         accelerator, which later calls must then keep.
+        Each epoch's line shows "Epoch n/N", n counted from 1 within this call and N = max_epochs (lines that end before
+        N mean early stopping), the epoch's losses (SCVI: the training loss, its reconstruction and KL parts, and the
+        validation ELBO on epochs that score it, i.e. with early_stopping or checkpoint_epochs; PIANO: the Composer's
+        total, ELBO, reconstruction (Nll), KL (Kld), adversary (Adv) and unweighted (Ref) losses), the KL weight (PIANO:
+        and the adversary weight) and the epoch's wall-clock time in seconds, which includes compilation in the first
+        epoch and validation. Lines are flushed as they are written; the Composer's other notes are not shown.
         """
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
         self._check_unsupported_train_arguments({
@@ -354,7 +382,9 @@ class _ComposerModel:
             'datasplitter_kwargs': (datasplitter_kwargs, (None,)), 'plan_config': (plan_config, (None,)),
             'datamodule': (datamodule, (None,)), 'trainer_config': (trainer_config, (None,)),
         })
-        show_progress_bar = trainer_kwargs.pop('enable_progress_bar', True)
+        show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
+        self._check_is_bool('show_minibatch_progress', show_minibatch_progress)
+        self._check_progress_settings_agree(show_minibatch_progress, show_training_output)
         training_settings = {
             **self._default_training_settings, 'batch_size': batch_size, 'early_stopping': early_stopping,
             **self._get_plan_settings(plan_kwargs), **self._get_trainer_settings(trainer_kwargs),
@@ -373,9 +403,12 @@ class _ComposerModel:
             **training_settings, device=device, memory_mode=memory_mode, outdir=checkpoint_dir,
             checkpoint_epochs=checkpoint_epochs,
         )
-        self._composer._show_progress_bar = bool(show_progress_bar)
+        self._composer._show_progress_bar = show_minibatch_progress
+        # The caller's stdout, taken before _discard_composer_prints replaces it, so the lines reach Jupyter or a log
+        epoch_line_file = sys.stdout if show_training_output else None
         cuda_devices = _cuda_devices_to_restore(uses_cuda=torch.device(device).type == 'cuda')
-        with _discard_composer_prints(), _keep_global_random_state(cuda_devices):
+        with (_write_epoch_lines_to(self._composer, epoch_line_file), _discard_composer_prints(),
+              _keep_global_random_state(cuda_devices)):
             if not self._composer.prepared_data:
                 self._composer.prepare_data()
             self._composer.train()
@@ -450,6 +483,24 @@ class _ComposerModel:
                                           f"{', '.join(TRAINER_KWARGS_SETTINGS)}")
         return {TRAINER_KWARGS_SETTINGS[key]: value for key, value in trainer_kwargs.items()
                 if key in TRAINER_KWARGS_SETTINGS}
+
+    @staticmethod
+    def _check_is_bool(name, value):
+        """Raise if the argument name is not a bool (e.g. the string 'False', which would count as true)."""
+        if not isinstance(value, bool):
+            raise ValueError(f"{name} must be True or False, not {value!r}")
+
+    @staticmethod
+    def _check_progress_settings_agree(show_minibatch_progress, show_training_output):
+        """
+        Raise if the minibatch progress bar is asked for while enable_progress_bar (show_training_output) turns off all
+        training output: both are explicit requests (the bar is off by default), and one cannot be honored without
+        dropping the other.
+        """
+        if show_minibatch_progress and not show_training_output:
+            raise ValueError("show_minibatch_progress=True shows a progress bar, but enable_progress_bar=False turns "
+                             "off all training output: leave enable_progress_bar at True to see the bar, or "
+                             "show_minibatch_progress at False for no output")
 
     @staticmethod
     def _check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs):

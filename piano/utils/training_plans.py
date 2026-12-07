@@ -41,6 +41,7 @@ The plans' private helpers back those thin Composer methods and are not part of 
 import copy
 import inspect
 import math
+import time
 import warnings
 from contextlib import contextmanager
 
@@ -148,6 +149,7 @@ class PianoTrainingPlan:
         adv_weight_ = torch.zeros((), dtype=torch.float32, device=composer.device)
         best_epoch, best_loss, best_model_weights = 0, torch.tensor(torch.inf, dtype=torch.float32, device=composer.device), None
         for epoch_idx in range(composer.max_epochs):
+            epoch_start = time.perf_counter()
             nvtx.range_push("Reset initial epoch losses")
             for _ in epoch_losses.values():
                 _.zero_()
@@ -157,7 +159,7 @@ class PianoTrainingPlan:
             nvtx.range_push(f"Load first mini-batch")
             for batch_idx, batch in tqdm(
                 enumerate(composer.train_adata_loader),
-                desc=f"Epoch {epoch_idx}/{composer.max_epochs}: ", unit="batch",
+                desc=f"{composer._get_epoch_label(epoch_idx)}: ", unit="batch",
                 total=len(composer.train_adata_loader), disable=not composer._show_progress_bar,
             ):
                 batch = batch.to(device=composer.device, non_blocking=True) # For non-GPU memory modes
@@ -185,6 +187,8 @@ class PianoTrainingPlan:
             nvtx.range_pop()  # Clear "Train mini-batch {batch_idx + 1}"
 
             composer._print_epoch_losses(epoch_losses, kld_weight_, adv_weight_)
+            composer._write_epoch_line(epoch_idx, composer._format_epoch_losses(epoch_losses, kld_weight_, adv_weight_),
+                                       epoch_start)
             composer._save_model_checkpoint(epoch_idx)
             if epoch_losses[early_stopping_metric] < best_loss:
                 best_epoch = epoch_idx
@@ -360,6 +364,15 @@ class ScviTrainingPlan:
         return composer._train_scvi()
 
     @staticmethod
+    def _format_epoch_losses(metrics, kld_weight):
+        """
+        scVI mode's epoch losses (the training reconstruction loss and KL divergence) and KL weight, as both the
+        Composer's printed line and the model classes' line show them.
+        """
+        return (f"Reconstruction: {metrics['reconstruction_loss_train']:.3f}, KL: {metrics['kl_local_train']:.3f}, "
+                f"KLD weight: {kld_weight:.6f}")
+
+    @staticmethod
     def _train_epochs(composer):
         """
         Train as scvi-tools' SCVI.train: on the training cells of scVI's split, with scVI's optimizer and the KL weight of
@@ -379,15 +392,17 @@ class ScviTrainingPlan:
         # With checkpoint_epochs, the epoch of the lowest validation ELBO is kept for model_best.pt (no min_delta)
         lowest_validation_elbo, best_model_weights = math.inf, None
         for epoch_idx in range(composer.max_epochs):
+            epoch_start = time.perf_counter()
             kld_weight.fill_(scvi_kl_weight(epoch_idx, composer.n_annealing_epochs, composer.min_kld_weight, composer.max_kld_weight))
             # Through the Composer instance, which callers may patch (see the module docstring)
             metrics = composer._train_scvi_epoch(compiled_train_step, optimizer, train_loader, kld_weight, epoch_idx)
-            msg = (f"Epoch {epoch_idx} Reconstruction: {metrics['reconstruction_loss_train']:.3f}, "
-                   f"KL: {metrics['kl_local_train']:.3f}, KLD weight: {kld_weight:.6f}")
+            fields = ScviTrainingPlan._format_epoch_losses(metrics, kld_weight)
             composer._save_model_checkpoint(epoch_idx)
             if not composer.early_stopping and composer.checkpoint_epochs is None:
                 composer._record_history(metrics)
-                print(msg, flush=True)
+                print(f"Epoch {epoch_idx} {fields}", flush=True)
+                # The model classes' line adds the training loss, which the Composer's line leaves out
+                composer._write_epoch_line(epoch_idx, f"Loss: {metrics['train_loss']:.3f}, {fields}", epoch_start)
                 continue
 
             # Without early stopping the validation set is scored only to find the best epoch, so it must not use up the
@@ -396,7 +411,9 @@ class ScviTrainingPlan:
             metrics |= composer._scvi_validation_metrics(validation_loader, kld_weight, keep_random_state=not composer.early_stopping)
             composer._record_history(metrics)
             validation_elbo = metrics['elbo_validation']
-            print(f"{msg}, Validation ELBO: {validation_elbo:.3f}", flush=True)
+            fields += f", Validation ELBO: {validation_elbo:.3f}"
+            print(f"Epoch {epoch_idx} {fields}", flush=True)
+            composer._write_epoch_line(epoch_idx, f"Loss: {metrics['train_loss']:.3f}, {fields}", epoch_start)
             if composer.checkpoint_epochs is not None and validation_elbo < lowest_validation_elbo:
                 lowest_validation_elbo, composer.best_epoch = validation_elbo, epoch_idx + 1
                 best_model_weights = copy.deepcopy(composer.model.state_dict())

@@ -74,6 +74,15 @@ All notable changes to PIANO are listed here, newest first, in the style of
   warning, if also in `categorical_covariate_keys`); PIANO's options keep the Composer's names; the KL weight is set in
   `train(plan_kwargs=...)`; `dispersion` raises a `ValueError`; `history` is None; `get_counterfactual()` is exposed and
   `get_normalized_expression()` raises `NotImplementedError` pointing to it.
+- `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1
+  within each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction
+  and KL parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
+  `piano.model.PIANO`: the Composer's total, ELBO, reconstruction, KL, adversary and unweighted losses), the KL (and
+  adversary) weight and the epoch's time in seconds; the Composer's other notes stay quiet.
+  `train(enable_progress_bar=False)` turns off all training output. The progress bar over each epoch's minibatches is
+  off by default and shown, on stderr with the same `Epoch n/N` label, with the new
+  `train(show_minibatch_progress=True)`, which raises a `ValueError` with `enable_progress_bar=False` or for a value
+  that is not a bool. `Composer.train` prints as before.
 
 ### Changed
 

@@ -802,17 +802,6 @@ def test_list_of_anndatas_is_kept_as_given_and_indices_count_concatenated_rows()
                                rtol=1e-6, atol=1e-6)
 
 
-@pytest.mark.parametrize('enable_progress_bar', [True, False])
-def test_enable_progress_bar_switches_the_epoch_progress_bars(tmp_path, monkeypatch, capsys, enable_progress_bar):
-    # The per-epoch progress bars go to stderr; stdout stays quiet either way
-    monkeypatch.chdir(tmp_path)
-    model = make_model()
-    model.train(**TRAIN, enable_progress_bar=enable_progress_bar)
-    captured = capsys.readouterr()
-    assert ('Epoch 0/3' in captured.err) == enable_progress_bar
-    assert captured.out == ''
-
-
 @pytest.mark.parametrize('exact', [False, True])
 def test_second_train_call_trains_on_and_extends_the_history(tmp_path, monkeypatch, exact):
     # As in scvi-tools: a second call goes on from the trained weights, so two calls end elsewhere than one call, and
