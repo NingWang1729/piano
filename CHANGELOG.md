@@ -26,8 +26,24 @@ All notable changes to PIANO are listed here, newest first, in the style of
   in one batch, as scvi-tools does when `setup_anndata` gets no `batch_key`, also bit-identically in exact scVI mode;
   nothing is added to the AnnData. It used to raise a `ValueError`. `EtudeSCVI` takes `has_batch_column=False` (with
   `n_batch=1`) for an augmented matrix without a batch block.
+- `Composer(outdir=None)` writes no files at all: no checkpoint folder, `model_last.pt`, `model_checkpoint.pt` or
+  `var_names.csv`; the trained weights and `var_names` stay in the Composer. `save_initial_weights`,
+  `checkpoint_every_n_epochs` and `checkpoint_epochs` raise a `ValueError` with `outdir=None` when the Composer is
+  created. Before, `outdir=None` wrote the files to a folder named `None`.
+- `Composer.configure_training(...)` changes training settings after creation: `max_epochs`, `batch_size`, `lr`,
+  `weight_decay`, `min_kld_weight`, `max_kld_weight`, `n_annealing_epochs`, `early_stopping`, `patience`, `min_delta`,
+  `memory_mode`, `device`, `outdir` and `checkpoint_epochs` (keyword-only). Settings left out keep their values; None
+  raises except for `outdir` and `checkpoint_epochs`. Every creation check runs again on the merged settings, with the
+  creation messages, and a call that raises changes nothing. `memory_mode` cannot change after `prepare_data()` (nor to
+  or from 'backed' after `initialize_features()`); a new `device` moves a built model, a CUDA index the machine lacks
+  raises a `ValueError`, and with `compile_model` a move to the CPU runs the creation check for a C++ compiler. No random
+  state changes.
 
 ### Changed
+
+- `Composer.prepare_model()` no longer prepares the training data (it called `prepare_data()`): it builds the model
+  from the sizes `initialize_features()` found, calling that if needed, so `get_latent_representation()` works without
+  building a training dataset. `train()` prepares the data if needed, as before, with the same results.
 
 - The default network is 3 hidden layers of 256 units with 32 latent dimensions in both modes, also in exact scVI mode,
   the command-line scripts and `Etude`/`EtudeMuTheta` (was 4 x 512, with 32 latent dimensions in PIANO mode and 10 in

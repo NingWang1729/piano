@@ -22,7 +22,8 @@ piano.utils.composer). A plan provides
 - check_settings(params): check the settings at creation, before any data work (raise for those the plan cannot honour,
   or warn for those without effect; params: the Composer's arguments by name);
 - count_training_cells(n_cells, batch_size, drop_last): how many of the n_cells training cells an epoch draws from;
-- check_validation_cells(composer): raise at creation if the settings need validation cells the data cannot give;
+- check_validation_cells(n_cells, batch_size, drop_last, early_stopping, checkpoint_epochs): raise if these settings need
+  validation cells that the plan's split of n_cells cells cannot give (at creation and in Composer.configure_training);
 - train(composer, early_stopping_metric): train the Composer's model (called by Composer.train).
 
 Plans hold no state: their methods are static and read the Composer's settings and data, which the Composer keeps. So a
@@ -112,7 +113,7 @@ class PianoTrainingPlan:
         return n_cells
 
     @staticmethod
-    def check_validation_cells(composer):
+    def check_validation_cells(n_cells, batch_size, drop_last, early_stopping, checkpoint_epochs):
         """Nothing to check: PIANO mode scores no validation cells."""
 
     @staticmethod
@@ -199,11 +200,11 @@ class PianoTrainingPlan:
     def _initialize_training(composer):
         """
         Build the training loader and the optimizer (AdamW) and save the initial weights if asked; return the optimizer
-        and the batches and cells per epoch (Composer._initialize_training).
+        and the batches and cells per epoch (Composer._initialize_training). Prepares the data and the model first if
+        needed.
         """
-        if not composer.prepared_model:
-            print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
-            composer.prepare_model(**composer.model_kwargs)
+        # Here, not in train: tests call composer._initialize_training() directly
+        composer._prepare_for_training()
 
         nvtx.range_push("Initialize training")
 
@@ -305,15 +306,14 @@ class ScviTrainingPlan:
         return scvi_split_sizes(n_cells, batch_size, drop_last)[0]
 
     @staticmethod
-    def check_validation_cells(composer):
+    def check_validation_cells(n_cells, batch_size, drop_last, early_stopping, checkpoint_epochs):
         """Raise if early stopping or checkpoint_epochs in scVI mode would have no validation cells to score (fewer than about 10 cells)."""
-        n_cells = sum(adata.n_obs for adata in composer.adata)
-        if composer.early_stopping and scvi_split_sizes(n_cells, composer.batch_size, composer.drop_last)[1] == 0:
+        if early_stopping and scvi_split_sizes(n_cells, batch_size, drop_last)[1] == 0:
             raise ValueError(
                 f"early_stopping in scVI mode scores the validation cells, but scVI's split of {n_cells} cells leaves none: "
                 "set early_stopping=False or train on more cells"
             )
-        if composer.checkpoint_epochs is not None and scvi_split_sizes(n_cells, composer.batch_size, composer.drop_last)[1] == 0:
+        if checkpoint_epochs is not None and scvi_split_sizes(n_cells, batch_size, drop_last)[1] == 0:
             raise ValueError(
                 f"checkpoint_epochs in scVI mode scores the validation cells every epoch to find the best epoch (model_best.pt), "
                 f"but scVI's split of {n_cells} cells leaves none: set checkpoint_epochs=None or train on more cells"
@@ -330,9 +330,8 @@ class ScviTrainingPlan:
                 "early_stopping_metric cannot be chosen in scVI mode, whose early stopping monitors the validation ELBO, "
                 "as scVI's: leave it at its default"
             )
-        if not composer.prepared_model:
-            print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
-            composer.prepare_model(**composer.model_kwargs)
+        # Before _exact_random_state below, which starts from the random state of building the model
+        composer._prepare_for_training()
         # Through the Composer instance, which callers may patch (see the module docstring)
         if composer.exact:
             with ScviTrainingPlan._exact_random_state(composer), composer._scvi_tools_backend_settings():
@@ -392,7 +391,8 @@ class ScviTrainingPlan:
         # Composer._train_scvi -> ScviTrainingPlan._train_epochs -> helper
         composer._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1, stacklevel=6)
         composer._save_trained_model(copy.deepcopy(composer.model.state_dict()))
-        print(f'Model of the last epoch ({epoch_idx}) saved to {composer.checkpoint_path}/model_checkpoint.pt', flush=True)
+        if composer._has_outdir():  # With outdir=None nothing was saved
+            print(f'Model of the last epoch ({epoch_idx}) saved to {composer.checkpoint_path}/model_checkpoint.pt', flush=True)
         composer._save_best_model(best_model_weights)
         nvtx.range_pop()  # "Train model (scVI mode)"
 
