@@ -94,6 +94,18 @@ def test_lazy_names_resolve():
     assert stdout.strip().splitlines()[-1] == 'ok'
 
 
+def test_model_classes_resolve_after_import_piano_without_heavy_modules():
+    # piano.model.SCVI works after a plain `import piano`, and loads neither scvi-tools nor the heavy modules
+    stdout = run_python(f'''
+        import json
+        import sys
+        import piano
+        assert piano.model.SCVI.__name__ == 'SCVI'
+        print(json.dumps([m for m in {[*HEAVY_MODULES, 'scvi', 'lightning']!r} if m in sys.modules]))
+    ''')
+    assert json.loads(stdout.strip().splitlines()[-1]) == []
+
+
 def test_unknown_attribute_raises():
     stdout = run_python('''
         import piano

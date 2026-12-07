@@ -20,12 +20,18 @@ import os
 import subprocess
 import sys
 
+import anndata as ad
 import numpy as np
+import pandas as pd
 import pytest
+from scipy.sparse import csr_matrix
 
 import piano
+import piano.model
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+N_CELLS = 100
+N_GENES = 20
 
 
 @pytest.fixture(autouse=True)
@@ -67,3 +73,26 @@ def test_seed_outside_0_to_2_32_minus_1_or_not_int_raises(seed):
     with pytest.raises(ValueError, match='piano.settings.seed'):
         piano.settings.seed = seed
     assert piano.settings.seed == 5
+
+
+def make_adata():
+    """Poisson counts with a batch column."""
+    rng = np.random.default_rng(0)
+    obs = pd.DataFrame({'batch': pd.Categorical(rng.choice(['a', 'b'], N_CELLS))},
+                       index=[str(i) for i in range(N_CELLS)])
+    adata = ad.AnnData(X=csr_matrix(rng.poisson(1.0, size=(N_CELLS, N_GENES)).astype(np.float32)), obs=obs)
+    adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
+    return adata
+
+
+def test_seed_is_read_at_each_construction():
+    # Seeds 5, 7 and 5 again: the first and last models start from the same weights, the middle one from others. The
+    # weights are drawn at construction, so the latents before training show them
+    adata = make_adata()
+    latents = []
+    for seed in (5, 7, 5):
+        piano.settings.seed = seed
+        model = piano.model.SCVI(adata, batch_key='batch', n_layers=1, n_hidden=16, n_latent=4, compile_model=False)
+        latents.append(model.get_latent_representation())
+    assert np.array_equal(latents[0], latents[2])
+    assert not np.array_equal(latents[0], latents[1])

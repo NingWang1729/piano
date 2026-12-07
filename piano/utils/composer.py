@@ -353,6 +353,10 @@ class Composer():
     exact = False
     # Composers pickled before history existed have none
     history = None
+    # Private switches of the model classes (piano.model): the folder under outdir that training writes its files to
+    # (None: outdir itself, their checkpoint_dir), and whether each epoch shows a progress bar (enable_progress_bar)
+    _checkpoint_subfolder = 'checkpoints'
+    _show_progress_bar = True
 
     # ======================
     # Construction & I/O
@@ -2239,7 +2243,7 @@ class Composer():
             os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'
             print("Note: deterministic=True sets the environment variable CUBLAS_WORKSPACE_CONFIG=':4096:8', which deterministic GPU training needs (set it yourself to choose another value)", flush=True)
             if torch.cuda.is_initialized():
-                print("Warning: CUDA is already in use in this process: if it already ran GPU matrix products, deterministic GPU training fails; set CUBLAS_WORKSPACE_CONFIG=':4096:8' before starting Python, or use deterministic=False", flush=True)
+                warnings.warn("CUDA is already in use in this process: if it already ran GPU matrix products, deterministic GPU training fails; set CUBLAS_WORKSPACE_CONFIG=':4096:8' before starting Python, or use deterministic=False")
 
         # Use deterministic algorithms
         torch.backends.cudnn.deterministic = True
@@ -2593,11 +2597,17 @@ class Composer():
         return PianoTrainingPlan._initialize_training(self)
 
     def _make_checkpoint_dir(self):
-        """Create the checkpoint folder, outdir/checkpoints; with outdir=None, none (checkpoint_path stays None)."""
+        """
+        Create the checkpoint folder, outdir/checkpoints (outdir itself for the model classes, see
+        _checkpoint_subfolder); with outdir=None, none (checkpoint_path stays None).
+        """
         if not self._has_outdir():
             self.checkpoint_path = None
             return
-        self.checkpoint_path = f'{self.outdir}/checkpoints'
+        if self._checkpoint_subfolder is None:
+            self.checkpoint_path = self.outdir
+        else:
+            self.checkpoint_path = f'{self.outdir}/{self._checkpoint_subfolder}'
         os.makedirs(f'{self.checkpoint_path}', exist_ok=True)
 
     def _has_outdir(self):
@@ -2679,7 +2689,8 @@ class Composer():
         Raises RuntimeError if they are not finite, since training would then go on with broken weights.
         """
         metrics = ScviEpochMetrics(self.device)
-        for batch in tqdm(train_loader, desc=f"Epoch {epoch_idx}/{self.max_epochs}: ", unit="batch", total=len(train_loader)):
+        for batch in tqdm(train_loader, desc=f"Epoch {epoch_idx}/{self.max_epochs}: ", unit="batch", total=len(train_loader),
+                          disable=not self._show_progress_bar):
             batch = batch.to(device=self.device, non_blocking=True)  # For non-GPU memory modes
             metrics.add(train_step(self.model, optimizer, batch, kld_weight=kld_weight, adv_weight=None), batch.shape[0])
         means = metrics.compute('train', n_cells=len(self.train_indices))
@@ -2910,7 +2921,9 @@ class Composer():
                 adata = ad.AnnData(X=_get_counts_matrix(adata, self.layer), obs=adata.obs, var=adata.var)
             if not (len(adata.var_names) == len(self.var_names) and (adata.var_names == self.var_names).all()):
                 # _adataset_builder copies X (the query's layer, if any), so passing in a subset view is necessary and sufficient
-                print(f"Warning: Subsetting genes to var_names used in training")
+                # stacklevel=3 points the warning at the user's call: user -> get_* -> this method
+                warnings.warn("adata has other genes than the model's, or another order: only the model's genes "
+                              "(var_names), in its order, are used", stacklevel=3)
                 adata = adata[:, self.var_names]
             adataset = self._adataset_builder(adata, stratify_column=None)
         else:

@@ -31,6 +31,7 @@ from .utils.covariates import encode_categorical_covariates, encode_continuous_c
 from .utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, TensorBatchSampler
 from .utils.preprocessing import highly_variable_genes, read_gene_set_genes
 from .utils.timer import time_code
+from . import model  # piano.model.SCVI after `import piano`; it loads no further dependencies
 from . import utils  # Provides the lazily loaded UMAP and KNN helpers below
 
 
@@ -46,6 +47,8 @@ def __getattr__(name):
 __all__ = [
     # ._settings
     'settings',
+    # .model
+    'model',
     # .models
     ## .base_models
     'Etude',

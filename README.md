@@ -97,6 +97,16 @@ dropout_rate (default 0.1) is the dropout of the encoder layers only, and decode
 
 Training and inference (train, get_latent_representation and get_counterfactual) use TF32 matmuls by default (matmul_precision='high'; 'highest' gives full FP32, and is the default in exact scVI mode). TF32 needs an Ampere or newer GPU and gives the same results as FP32 on the CPU. TF32 can train noticeably faster on GPUs when there are many genes, and changes the integration scores less than training with another seed does. The precision is set only while these methods run the model, and the caller's own setting (torch.set_float32_matmul_precision) is restored afterwards; since torch's setting is process-wide, other threads of the process see it during a call.
 
+### Model classes (piano.model):
+`piano.model` holds the user-facing model classes, with the API of scvi-tools' `scvi.model`; `piano.models` holds the PyTorch modules they train (`Etude`, `EtudeSCVI`). `piano.model.SCVI` trains scvi-tools' SCVI model, with `setup_anndata`'s arguments in the constructor and nothing written into the AnnData:
+```python
+piano.settings.seed = 0
+model = piano.model.SCVI(adata, layer='counts', batch_key='batch', categorical_covariate_keys=['donor'])
+model.train(max_epochs=100, early_stopping=True)
+adata.obsm['X_scVI'] = model.get_latent_representation()
+```
+Its defaults are scvi-tools' (ZINB likelihood, one inverse dispersion per gene, minibatches of 128 cells, FP32 matmuls, its number of epochs, no early stopping) except the network: 3 hidden layers of 256 units and 32 latent dimensions. For larger datasets such as whole-brain integrations, `n_layers=4, n_hidden=512` is recommended. scvi-tools' own model is `n_layers=1, n_hidden=128, n_latent=10`; add `exact=True` for results bit-identical to scvi-tools (see "Exact scVI mode" below). The model is built when it is created, from `piano.settings.seed` (read at each construction; `random_seed=` wins), so `get_latent_representation()` works before training too. It writes no files unless `train(checkpoint_dir=...)` is given. The docstrings of `SCVI` and `SCVI.train` list the supported arguments; scvi-tools arguments that PIANO does not have raise `NotImplementedError`.
+
 ### Pipeline:
 A simple use case is provided in run_piano_integration.py  
 You can call run this script as follows:
