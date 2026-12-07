@@ -22,6 +22,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 __version__ = '0.2.3'
 
 # Import all modules
+from ._settings import settings
 from .models.base_models import Etude, EtudeMuTheta
 from .models.base_modules import GradReverse, grad_reverse
 from .models.scvi_models import EtudeSCVI
@@ -43,6 +44,8 @@ def __getattr__(name):
 
 # Specify all imports (i.e. `from piano import *`)
 __all__ = [
+    # ._settings
+    'settings',
     # .models
     ## .base_models
     'Etude',

@@ -42,6 +42,9 @@ All notable changes to PIANO are listed here, newest first, in the style of
   the number of epochs over which PIANO mode's adversary weight warms up from `min_adv_weight` to `max_adv_weight`
   (default 200, the earlier length; 0 or more). Before, the adversary warmed up over `n_annealing_epochs`. scVI mode has
   no adversary, so a value other than None raises a `ValueError` there.
+- `piano.settings.seed` (default 0), the random seed that piano's model classes read when they are created, like
+  `scvi.settings.seed`; setting it reseeds nothing at once. A value that is not an integer from 0 to 2**32 - 1 raises a
+  `ValueError`.
 
 ### Changed
 
