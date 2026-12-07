@@ -19,6 +19,7 @@ piano.model: the user-facing model classes, with the API of scvi-tools' scvi.mod
 modules they train).
 """
 
+from piano.model._piano import PIANO
 from piano.model._scvi import SCVI
 
-__all__ = ['SCVI']
+__all__ = ['PIANO', 'SCVI']

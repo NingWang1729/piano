@@ -16,8 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of save() and load() of the model classes piano.model.SCVI and piano.model.PIANO; the PIANO cases are skipped
-# while piano.model has no PIANO class.
+# Tests of save() and load() of the model classes piano.model.SCVI and piano.model.PIANO.
 #
 # The API, as in scvi-tools: model.save(dir_path, prefix=None, overwrite=False, save_anndata=False) writes a folder
 # whose layout is not part of the API (only the tests that user files named as the save's survive name them) and
@@ -50,15 +49,13 @@ SEED = 3
 NETWORK = {'n_hidden': 16, 'n_latent': 4, 'n_layers': 1}
 TRAIN = {'max_epochs': 2, 'batch_size': 64, 'accelerator': 'cpu'}
 
-NEEDS_PIANO = pytest.mark.skipif(not hasattr(piano.model, 'PIANO'), reason='needs piano.model.PIANO')
-
 # Every kind of model: both classes, and SCVI in its fast and exact mode
 MODELS = [
     pytest.param('SCVI', {}, id='SCVI-fast'),
     pytest.param('SCVI', {'exact': True}, id='SCVI-exact'),
-    pytest.param('PIANO', {}, id='PIANO', marks=NEEDS_PIANO),
+    pytest.param('PIANO', {}, id='PIANO'),
 ]
-CLASSES = ['SCVI', pytest.param('PIANO', marks=NEEDS_PIANO)]
+CLASSES = ['SCVI', 'PIANO']
 
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 NO_GPU = pytest.mark.skipif(torch.cuda.is_available(), reason='checks the behavior without a GPU')
@@ -301,6 +298,42 @@ def test_saved_composer_pickle_loads_as_a_plain_composer(tmp_path):
     assert '_checkpoint_subfolder' not in vars(pianist) and '_show_progress_bar' not in vars(pianist)
     model.train(**{**TRAIN, 'max_epochs': 1}, checkpoint_dir=str(tmp_path / 'checkpoints'))
     assert 'model_last.pt' in os.listdir(tmp_path / 'checkpoints')
+
+
+# Each class's default train() batch size, which the Composer pickle of an untrained save holds
+DEFAULT_TRAIN_BATCH_SIZES = {'SCVI': 128, 'PIANO': 512}
+
+
+def saved_composer_batch_size(model, dir_path):
+    """The batch size of the Composer pickle that saving model to dir_path writes, read back with Composer.load."""
+    model.save(str(dir_path))
+    return Composer.load(dir_path / 'composer.pkl', device='cpu').batch_size
+
+
+@pytest.mark.parametrize('class_name, kwargs', MODELS)
+def test_untrained_save_holds_the_default_train_batch_size(tmp_path, class_name, kwargs):
+    # Composer.load on an untrained save, then train(), trains with the class's default batch size, not a placeholder
+    model = make_model(class_name, **kwargs)
+
+    assert saved_composer_batch_size(model, tmp_path / 'model') == DEFAULT_TRAIN_BATCH_SIZES[class_name]
+
+
+@pytest.mark.parametrize('class_name, kwargs', MODELS)
+def test_trained_save_holds_the_batch_size_train_used(tmp_path, class_name, kwargs):
+    # Coverage: a trained save keeps train()'s batch size (TRAIN's), not the class default
+    model = make_trained_model(class_name, **kwargs)
+
+    assert saved_composer_batch_size(model, tmp_path / 'model') == TRAIN['batch_size']
+
+
+@pytest.mark.parametrize('class_name, kwargs', MODELS)
+def test_untrained_save_on_fewer_cells_than_the_default_batch_size(tmp_path, class_name, kwargs):
+    # 100 cells are fewer than both default batch sizes: construction still works (no batch check before train()), and
+    # the save still holds the default
+    model = make_model(class_name, make_adata(n_cells=100), **kwargs)
+
+    assert saved_composer_batch_size(model, tmp_path / 'model') == DEFAULT_TRAIN_BATCH_SIZES[class_name]
+    model.train(**TRAIN)
 
 
 # ---------------------------------------------------------------------------
@@ -822,9 +855,7 @@ def test_save_and_load_write_only_under_dir_path(tmp_path, monkeypatch, class_na
     assert paths_under(tmp_path / 'model')
 
 
-@pytest.mark.parametrize('saved_class, loading_class', [
-    pytest.param('PIANO', 'SCVI', marks=NEEDS_PIANO), pytest.param('SCVI', 'PIANO', marks=NEEDS_PIANO),
-])
+@pytest.mark.parametrize('saved_class, loading_class', [('PIANO', 'SCVI'), ('SCVI', 'PIANO')])
 def test_load_of_the_other_class_folder_raises_naming_the_right_class(tmp_path, saved_class, loading_class):
     # scvi-tools raises a ValueError for a folder of another class; PIANO's message names the class to load it with
     adata = make_adata()
@@ -834,7 +865,7 @@ def test_load_of_the_other_class_folder_raises_naming_the_right_class(tmp_path, 
 
 
 class RenamedSCVI(piano.model.SCVI):
-    """Another model class, so the class check runs without piano.model.PIANO."""
+    """Another model class, so the class check is seen to name any class, not only SCVI and PIANO."""
 
 
 def test_load_of_another_class_folder_raises_naming_it(tmp_path):
@@ -966,9 +997,10 @@ def run_without_gpu(working_directory, *arguments):
 @GPU
 @pytest.mark.parametrize('class_name, kwargs', MODELS)
 def test_model_trained_on_a_gpu_loads_without_one(tmp_path, class_name, kwargs):
-    # Trained and saved on the GPU, then loaded and used in a process without a GPU
+    # Trained and saved on the GPU, then loaded and used in a process without a GPU. FP32 matmuls (SCVI's default; PIANO
+    # defaults to TF32 on the GPU), so the GPU latent is comparable with the CPU one at this tolerance
     adata = make_adata()
-    model = make_model(class_name, adata, **kwargs)
+    model = make_model(class_name, adata, matmul_precision='highest', **kwargs)
     model.train(**{**TRAIN, 'accelerator': 'gpu'})
     latent = model.get_latent_representation()
     model.save(str(tmp_path / 'model'))
