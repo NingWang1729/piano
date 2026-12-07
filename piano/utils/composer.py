@@ -42,7 +42,7 @@ from tqdm import tqdm
 
 from piano._warnings import warn
 from piano.models.base_models import Etude, EtudeMuTheta
-from piano.models.scvi_models import EtudeSCVI
+from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates, get_unseen_values
 from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch, _read_stored_obs, _check_backed_view_keeps_cells
 from piano.core.config import (
@@ -100,7 +100,7 @@ _COMPOSER_PICKLE_GLOBALS = frozenset({
     ('pandas.core.indexes.base', 'Index'), ('pandas.core.indexes.base', '_new_Index'),
     # piano
     ('piano.models.base_models', 'Etude'), ('piano.models.base_models', 'EtudeMuTheta'),
-    ('piano.models.scvi_models', 'EtudeSCVI'),
+    ('piano.models.scvi_models', 'EtudeSCVI'), ('piano.models.scvi_models', 'ExactEtudeSCVI'),
     ('piano.utils.composer', 'Composer'),
     # The Composer's settings (Composer._config)
     ('piano.core.config', 'Config'), ('piano.core.config', 'ModelConfig'), ('piano.core.config', 'DataConfig'),
@@ -291,19 +291,21 @@ def build_etude(spec):
 
 def build_etude_scvi(spec):
     """
-    EtudeSCVI for the encoded categorical covariates (the batch first, then the others; without a batch column one batch
-    for all cells and the others alone), the continuous covariates (raw values, as scvi-tools), the distribution and the
-    dispersion.
+    EtudeSCVI (ExactEtudeSCVI in exact scVI mode) for the encoded categorical covariates (the batch first, then the
+    others; without a batch column one batch for all cells and the others alone), the continuous covariates (raw values,
+    as scvi-tools), the distribution and the dispersion.
     """
     model_kwargs = spec.model_kwargs
     if spec.has_batch_column:
         n_batch, n_cats_per_cov = spec.n_categories[0], spec.n_categories[1:]
     else:
         n_batch, n_cats_per_cov = 1, spec.n_categories
-    return EtudeSCVI(
+    # Exact scVI mode's module keeps scvi-tools' random draws and order of operations
+    model_class = ExactEtudeSCVI if spec.exact else EtudeSCVI
+    return model_class(
         spec.input_size, n_batch, n_cats_per_cov, n_hidden=model_kwargs['n_hidden'],
         latent_size=model_kwargs['latent_size'], n_layers=model_kwargs['n_layers'], dropout_rate=model_kwargs['dropout_rate'],
-        distribution=model_kwargs['distribution'], n_continuous_cov=spec.n_continuous_covariate_dims, exact=spec.exact,
+        distribution=model_kwargs['distribution'], n_continuous_cov=spec.n_continuous_covariate_dims,
         dispersion=spec.dispersion, has_batch_column=spec.has_batch_column,
     )
 

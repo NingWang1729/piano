@@ -97,7 +97,7 @@ adata.layers['corrected'] = model.get_counterfactual()  # Batch-corrected expect
 Coming from scvi-tools or scanpy? See "Moving from scvi-tools and scanpy" below. The command line (`python -m piano`) trains the same classes, and the `Composer`, the low-level API both are built on, is described under "Advanced: the Composer (low-level API)".
 
 ### Model classes (piano.model):
-`piano.model` holds the user-facing model classes, with the API of scvi-tools' `scvi.model`; `piano.models` holds the PyTorch modules they train (`Etude`, `EtudeSCVI`). `piano.model.SCVI` trains scvi-tools' SCVI model, with `setup_anndata`'s arguments in the constructor and nothing written into the AnnData:
+`piano.model` holds the user-facing model classes, with the API of scvi-tools' `scvi.model`; `piano.models` holds the PyTorch modules they train (`Etude`, `EtudeSCVI`, `ExactEtudeSCVI`). `piano.model.SCVI` trains scvi-tools' SCVI model, with `setup_anndata`'s arguments in the constructor and nothing written into the AnnData:
 ```python
 piano.settings.seed = 0
 model = piano.model.SCVI(adata, layer='counts', batch_key='batch', categorical_covariate_keys=['donor'])
