@@ -42,6 +42,16 @@ All notable changes to PIANO are listed here, newest first, in the style of
   the number of epochs over which PIANO mode's adversary weight warms up from `min_adv_weight` to `max_adv_weight`
   (default 200, the earlier length; 0 or more). Before, the adversary warmed up over `n_annealing_epochs`. scVI mode has
   no adversary, so a value other than None raises a `ValueError` there.
+- `piano.settings.seed` (default 0), the random seed that piano's model classes read when they are created, like
+  `scvi.settings.seed`; setting it reseeds nothing at once. A value that is not an integer from 0 to 2**32 - 1 raises a
+  `ValueError`.
+- `piano.model.SCVI`, scvi-tools' `scvi.model.SCVI` API trained by PIANO: `setup_anndata`'s arguments (`layer`,
+  `batch_key`, covariate keys) go to the constructor, which builds the model from `piano.settings.seed` (or
+  `random_seed`) without writing into the AnnData; `train()` takes scvi-tools' arguments (with `checkpoint_dir` and
+  `checkpoint_epochs` for files, none by default), and `get_latent_representation()`, `history`, `is_trained`,
+  `device`, `train_indices` and `validation_indices` follow scvi-tools. Its defaults are scvi-tools' except the network
+  (3 x 256, 32 latent dimensions), and `exact=True` with scvi-tools' network is bit-identical to scvi-tools.
+  Unsupported scvi-tools arguments raise `NotImplementedError`. `piano.models` (the PyTorch modules) is unchanged.
 
 ### Changed
 
@@ -54,6 +64,9 @@ All notable changes to PIANO are listed here, newest first, in the style of
   n_annealing_epochs=200` for the earlier schedule.
   `n_annealing_epochs` no longer sets the adversary's warm-up, which keeps its 200 epochs (`n_adv_annealing_epochs`).
   Composers saved by earlier versions keep their schedule: their adversary warms up over their `n_annealing_epochs`.
+- Counts above 65535 in an in-memory AnnData, a query AnnData with other genes or another gene order, and
+  deterministic training with CUDA already in use now warn with `warnings.warn` (a `UserWarning`) instead of printing a
+  "Warning:" line.
 
 - `Composer.prepare_model()` no longer prepares the training data (it called `prepare_data()`): it builds the model
   from the sizes `initialize_features()` found, calling that if needed, so `get_latent_representation()` works without

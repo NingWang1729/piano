@@ -209,7 +209,7 @@ def _clip_to_uint16(values):
 def _warn_about_clipping(n_clipped):
     """Report how many counts _clip_to_uint16 clipped."""
     if n_clipped > 0:
-        print(f"Warning: {n_clipped} counts in adata.X are above {UINT16_MAX}, the largest uint16 value; clipping them to {UINT16_MAX}", flush=True)
+        warnings.warn(f"{n_clipped} counts in adata.X are above {UINT16_MAX}, the largest uint16 value; clipping them to {UINT16_MAX}")
 
 def _notice_float32_storage(n_non_integer):
     """Tell the user non-integer counts are stored as float32, which takes twice the memory of uint16."""

@@ -60,14 +60,13 @@ def make_composer(adata, memory_mode, outdir):
 def test_integer_counts_are_stored_as_uint16_and_clipped(to_input, capsys):
     counts = np.array([[0, 3, *LARGE_COUNTS]], dtype=np.float32)
     X = to_input(counts)
-    stored = to_stored_csr(X)
+    with pytest.warns(UserWarning, match='3 counts in adata.X are above 65535'):
+        stored = to_stored_csr(X)
 
     # Counts above 65535 are clipped; a direct cast would store 65536, 70000 and 1e6 as 0, 4464 and 16960
     assert stored.dtype == np.uint16
     assert stored.toarray().tolist() == [[0, 3, 65535, 65535, 65535, 65535]]
-    out = capsys.readouterr().out
-    assert 'Warning: 3 counts in adata.X are above 65535' in out
-    assert 'float32' not in out
+    assert 'float32' not in capsys.readouterr().out
 
     # The caller's matrix is unchanged, even when the CSR matrix shares its data
     assert np.array_equal(X.toarray() if hasattr(X, 'toarray') else X, counts)

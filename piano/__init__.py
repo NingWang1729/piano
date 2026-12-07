@@ -22,6 +22,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 __version__ = '0.2.3'
 
 # Import all modules
+from ._settings import settings
 from .models.base_models import Etude, EtudeMuTheta
 from .models.base_modules import GradReverse, grad_reverse
 from .models.scvi_models import EtudeSCVI
@@ -30,6 +31,7 @@ from .utils.covariates import encode_categorical_covariates, encode_continuous_c
 from .utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, TensorBatchSampler
 from .utils.preprocessing import highly_variable_genes, read_gene_set_genes
 from .utils.timer import time_code
+from . import model  # piano.model.SCVI after `import piano`; it loads no further dependencies
 from . import utils  # Provides the lazily loaded UMAP and KNN helpers below
 
 
@@ -43,6 +45,10 @@ def __getattr__(name):
 
 # Specify all imports (i.e. `from piano import *`)
 __all__ = [
+    # ._settings
+    'settings',
+    # .model
+    'model',
     # .models
     ## .base_models
     'Etude',

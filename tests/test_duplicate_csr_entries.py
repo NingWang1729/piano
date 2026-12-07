@@ -70,10 +70,13 @@ def expected_counts(counts):
     return expected
 
 
+# Only the summed 80000 is clipped, with a warning
+CLIPPING_WARNING = '1 counts in adata.X are above 65535'
+
+
 def assert_conversion_messages(out):
-    """The 3 duplicate entries are summed with a note; only the summed 80000 is clipped; the summed 0.5s are integers."""
+    """The 3 duplicate entries are summed with a note; the summed 0.5s are integers."""
     assert 'Note: adata.X has 3 duplicate entries' in out
-    assert 'Warning: 1 counts in adata.X are above 65535' in out
     assert 'not integers' not in out
 
 
@@ -85,7 +88,8 @@ def test_duplicate_entries_are_summed_before_conversion(to_format, capsys):
     X = make_unsummed_csr(counts, to_format)
     original = (X.data.copy(), X.indices.copy(), X.indptr.copy())
 
-    stored = to_stored_csr(X)
+    with pytest.warns(UserWarning, match=CLIPPING_WARNING):
+        stored = to_stored_csr(X)
     assert stored.dtype == np.uint16
     assert np.array_equal(stored.toarray(), expected_counts(counts))
     assert_conversion_messages(capsys.readouterr().out)
@@ -119,7 +123,8 @@ def test_memory_modes_sum_duplicate_entries(memory_mode, tmp_path, capsys):
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
     )
     pianist.initialize_features()
-    pianist.prepare_data()
+    with pytest.warns(UserWarning, match=CLIPPING_WARNING):
+        pianist.prepare_data()
     batch = pianist.train_adataset[torch.arange(N_CELLS)].cpu()
     assert torch.equal(batch[:, :N_GENES], torch.from_numpy(expected_counts(counts)))
     assert_conversion_messages(capsys.readouterr().out)

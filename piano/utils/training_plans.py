@@ -158,7 +158,7 @@ class PianoTrainingPlan:
             for batch_idx, batch in tqdm(
                 enumerate(composer.train_adata_loader),
                 desc=f"Epoch {epoch_idx}/{composer.max_epochs}: ", unit="batch",
-                total=len(composer.train_adata_loader)
+                total=len(composer.train_adata_loader), disable=not composer._show_progress_bar,
             ):
                 batch = batch.to(device=composer.device, non_blocking=True) # For non-GPU memory modes
                 nvtx.range_pop()  # "Load first mini-batch"; "Load next mini-batch"
