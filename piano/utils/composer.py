@@ -1271,7 +1271,9 @@ class Composer():
         loss, but its hidden layers would still run in every training step.
         """
         if self.model_kwargs['adversarial'] and not self.categorical_covariate_keys:
-            print("Warning: adversarial=True has no effect without categorical_covariate_keys, so adversarial training is turned off", flush=True)
+            # stacklevel=3 points the warning at the user's Composer(...): user -> __init__ -> this
+            warnings.warn("adversarial=True has no effect without categorical_covariate_keys, so adversarial training is "
+                          "turned off", UserWarning, stacklevel=3)
             self.model_kwargs['adversarial'] = False
 
     def _init_training_config(self, params):

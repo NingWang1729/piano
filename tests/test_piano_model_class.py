@@ -1,0 +1,506 @@
+"""
+PIANO: Probabilistic Inference Autoencoder Networks for multi-Omics
+Copyright (C) 2025 Ning Wang
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+# Tests of piano.model.PIANO, the scvi-tools-style model class for PIANO's own model. Its keywords are the Composer's
+# names, or the scvi-tools-style names piano.model.SCVI uses; the KL weight is a training setting (train's plan_kwargs),
+# not a constructor argument; get_counterfactual(covariates=None) gives the reconstruction with each cell's own
+# covariates, as the Composer's does. Save and load: test_model_class_save_load.py.
+
+import copy
+import inspect
+import warnings
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.sparse import csr_matrix
+
+import torch
+
+import piano
+import piano.model
+from piano import Composer
+from piano.utils.composer import PIANO_DEFAULTS
+
+# Above 512, PIANO's default batch size, so that train() with its default batch size has a minibatch per epoch (PIANO
+# drops an epoch's last incomplete minibatch)
+N_CELLS = 640
+N_GENES = 30
+SEED = 0
+# Small explicit settings, so the tests run in seconds; only the defaults tests leave the network out. CPU memory mode
+# and CPU training, uncompiled, so two runs with the same seed give the same floats. The equality tests rely on
+# same-seed CPU training being bit-identical
+SMALL_NETWORK = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 4}
+SMALL_SETUP = {'memory_mode': 'CPU', 'compile_model': False}
+SMALL_TRAINING = {'max_epochs': 1, 'batch_size': 32, 'accelerator': 'cpu'}
+# The default network of PIANO and SCVI: 3 hidden layers of 256 units and 32 latent dimensions
+DEFAULT_NETWORK = {'n_hidden': 256, 'n_layers': 3, 'n_latent': 32}
+BATCH_KEY_WARNING = 'is also in categorical_covariate_keys: it is used once'
+NO_GPU = pytest.mark.skipif(torch.cuda.is_available(), reason='checks the behavior without a GPU')
+
+
+# ---------------------------------------------------------------------------
+# Helpers: small counts (in X and in a 'counts' layer) with two covariates of two categories each, a cell type and a
+# sparse continuous covariate ('drug', 'dose'); a small model; one epoch of training
+# ---------------------------------------------------------------------------
+def make_adata(seed=0, n_cells=N_CELLS):
+    rng = np.random.default_rng(seed)
+    obs = pd.DataFrame({
+        'batch': pd.Categorical(rng.choice(['a', 'b'], n_cells)),
+        'donor': pd.Categorical(rng.choice(['x', 'y'], n_cells)),
+        # Balanced classes (214, 213 and 213 of 640 cells), so stratified sampling of 180 per class draws 540 cells
+        'cell_type': pd.Categorical(rng.permutation(np.resize(['t1', 't2', 't3'], n_cells))),
+        'drug': rng.choice(['A', 'B'], n_cells),
+        'dose': rng.uniform(size=n_cells),
+    }, index=[str(i) for i in range(n_cells)])
+    counts = csr_matrix(rng.poisson(1.0, size=(n_cells, N_GENES)).astype(np.float32))
+    adata = ad.AnnData(X=counts, obs=obs, layers={'counts': counts.copy()})
+    adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
+    return adata
+
+
+@pytest.fixture(autouse=True)
+def same_seed_for_every_model():
+    # Every model of a test draws its weights from the same seed; the user's seed is restored afterwards
+    original = piano.settings.seed
+    piano.settings.seed = SEED
+    yield
+    piano.settings.seed = original
+
+
+def make_model(adata=None, **kwargs):
+    """A small PIANO model, with the batch as its covariate unless kwargs say otherwise."""
+    settings = {**SMALL_SETUP, **SMALL_NETWORK, 'batch_key': 'batch', **kwargs}
+    return piano.model.PIANO(make_adata() if adata is None else adata, **settings)
+
+
+def trained_latent(plan_kwargs=None, **kwargs):
+    """Latent representation of a small PIANO model after one epoch of CPU training."""
+    model = make_model(**kwargs)
+    model.train(**SMALL_TRAINING, plan_kwargs=plan_kwargs)
+    return np.asarray(model.get_latent_representation())
+
+
+@pytest.fixture(scope='module')
+def default_latent():
+    """
+    trained_latent() with the default settings, trained once per module (the function-scoped seed fixture runs later).
+    """
+    original = piano.settings.seed
+    piano.settings.seed = SEED
+    try:
+        return trained_latent()
+    finally:
+        piano.settings.seed = original
+
+
+def reconstruction(model):
+    """Counterfactual with each cell's own covariates: the model's reconstruction of its training cells."""
+    return np.asarray(model.get_counterfactual(covariates=None))
+
+
+# ---------------------------------------------------------------------------
+# The README's scVI script runs with PIANO by changing the class name
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('model_class', [piano.model.SCVI, piano.model.PIANO], ids=['SCVI', 'PIANO'])
+def test_readme_script_runs_with_either_class(model_class):
+    # The README's script at a tiny size (network, epochs, batch size), uncompiled on the CPU; early stopping stays on,
+    # though two epochs end before PIANO's patience runs out
+    adata = make_adata()
+    piano.settings.seed = 0
+    model = model_class(adata, layer='counts', batch_key='batch', n_layers=1, n_hidden=16, n_latent=4,
+                        gene_likelihood='zinb', **SMALL_SETUP)
+    model.train(max_epochs=2, batch_size=32, early_stopping=True, accelerator='cpu')
+    adata.obsm['X_scVI'] = model.get_latent_representation()
+
+    latent = np.asarray(adata.obsm['X_scVI'])
+    assert latent.shape == (N_CELLS, 4)
+    assert np.isfinite(latent).all()
+
+
+# ---------------------------------------------------------------------------
+# batch_key is the first categorical covariate
+# ---------------------------------------------------------------------------
+# The decoder takes the one-hot covariates in key order, so with the same seed and the same number of categories per
+# key, models whose keys come in the same order reconstruct alike before training, and the other order does not. The
+# encoder sees counts only, so the latent representation alone cannot tell the order before training
+def test_batch_key_is_the_first_categorical_covariate():
+    with_batch_key = reconstruction(make_model(batch_key='batch', categorical_covariate_keys=['donor']))
+    batch_first = reconstruction(make_model(batch_key=None, categorical_covariate_keys=['batch', 'donor']))
+    donor_first = reconstruction(make_model(batch_key=None, categorical_covariate_keys=['donor', 'batch']))
+
+    np.testing.assert_array_equal(with_batch_key, batch_first)
+    assert not np.array_equal(with_batch_key, donor_first)
+
+
+def test_batch_key_trains_as_the_first_categorical_covariate():
+    # After one epoch too: the same latent as with the batch listed first, another with it listed second
+    with_batch_key = trained_latent(batch_key='batch', categorical_covariate_keys=['donor'])
+    batch_first = trained_latent(batch_key=None, categorical_covariate_keys=['batch', 'donor'])
+    donor_first = trained_latent(batch_key=None, categorical_covariate_keys=['donor', 'batch'])
+
+    np.testing.assert_array_equal(with_batch_key, batch_first)
+    assert not np.array_equal(with_batch_key, donor_first)
+
+
+@pytest.mark.parametrize('categorical_covariate_keys', [['batch', 'donor'], ['donor', 'batch']])
+def test_batch_key_also_in_categorical_covariate_keys_warns_and_is_used_once(categorical_covariate_keys):
+    # Wherever the batch is listed, it is used once and first: the same model as batch_key with the other keys alone (a
+    # batch used twice would give the decoder more inputs, and so other weights)
+    with pytest.warns(UserWarning, match=BATCH_KEY_WARNING):
+        repeated = make_model(batch_key='batch', categorical_covariate_keys=categorical_covariate_keys)
+    # Without the repetition there is no such warning
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        once = make_model(batch_key='batch', categorical_covariate_keys=['donor'])
+    assert not [warning for warning in caught if BATCH_KEY_WARNING in str(warning.message)]
+
+    np.testing.assert_array_equal(reconstruction(repeated), reconstruction(once))
+
+
+# ---------------------------------------------------------------------------
+# Defaults
+# ---------------------------------------------------------------------------
+def test_constructor_defaults_are_piano_mode_defaults():
+    # The network is 3 x 256 with 32 latent dimensions; the other settings are those of a Composer in PIANO mode
+    parameters = inspect.signature(piano.model.PIANO).parameters
+    composer_parameters = inspect.signature(Composer).parameters
+    defaults = {key: parameters[key].default for key in parameters}
+
+    assert {key: defaults[key] for key in DEFAULT_NETWORK} == DEFAULT_NETWORK
+    assert defaults['adversarial'] == PIANO_DEFAULTS['adversarial']
+    assert defaults['gene_likelihood'] == composer_parameters['distribution'].default
+    assert defaults['matmul_precision'] == PIANO_DEFAULTS['matmul_precision']
+    for key in ['dropout_rate', 'parameterization', 'min_adv_weight', 'max_adv_weight']:
+        assert defaults[key] == composer_parameters[key].default, key
+    for key in ['layer', 'batch_key', 'categorical_covariate_keys', 'continuous_covariate_keys',
+                'sparse_continuous_covariate_keys', 'stratify_column', 'samples_per_class', 'n_adv_annealing_epochs']:
+        assert defaults[key] is None, key
+
+
+def test_default_model_has_32_latent_dimensions():
+    # The weights are drawn at construction, so the default network's latent width shows before training
+    model = piano.model.PIANO(make_adata(), batch_key='batch', **SMALL_SETUP)
+
+    assert np.asarray(model.get_latent_representation()).shape == (N_CELLS, DEFAULT_NETWORK['n_latent'])
+
+
+def test_train_does_not_stop_early_by_default():
+    # As SCVI and a Composer in PIANO mode
+    parameters = inspect.signature(piano.model.PIANO.train).parameters
+
+    assert parameters['early_stopping'].default is PIANO_DEFAULTS['early_stopping']
+
+
+def test_train_batch_size_defaults_to_piano_mode():
+    # PIANO's 512, not scvi-tools' 128
+    parameters = inspect.signature(piano.model.PIANO.train).parameters
+
+    assert parameters['batch_size'].default == PIANO_DEFAULTS['batch_size']
+
+
+def test_train_max_epochs_defaults_to_piano_mode():
+    # max_epochs=None trains PIANO's number of epochs (not scVI's heuristic): the same model as that number given, and
+    # another than one epoch fewer. Two minibatches per epoch keep the runs short
+    def latent(max_epochs):
+        model = make_model()
+        model.train(**{**SMALL_TRAINING, 'max_epochs': max_epochs, 'batch_size': N_CELLS // 2})
+        return np.asarray(model.get_latent_representation())
+
+    default = latent(None)
+
+    np.testing.assert_array_equal(default, latent(PIANO_DEFAULTS['max_epochs']))
+    assert not np.array_equal(default, latent(PIANO_DEFAULTS['max_epochs'] - 1))
+
+
+# Each training setting of plan_kwargs, the value a PIANO-mode Composer uses by default, and another valid value. The KL
+# defaults are read from PIANO_DEFAULTS, not pinned: one-epoch runs only see the KL schedule's slope
+PLAN_DEFAULTS = {
+    'lr': (PIANO_DEFAULTS['lr'], 10 * PIANO_DEFAULTS['lr']),
+    'weight_decay': (PIANO_DEFAULTS['weight_decay'], 0.5),
+    'min_kl_weight': (inspect.signature(Composer).parameters['min_kld_weight'].default, 0.25),
+    'max_kl_weight': (PIANO_DEFAULTS['max_kld_weight'], 50.0),
+    'n_epochs_kl_warmup': (PIANO_DEFAULTS['n_annealing_epochs'], 1),
+}
+
+
+@pytest.mark.parametrize('key', list(PLAN_DEFAULTS))
+def test_plan_kwargs_default_to_piano_mode_and_reach_training(key, default_latent):
+    # Giving PIANO mode's default trains as leaving the key out (so it is the default); another value trains otherwise
+    # (so the key reaches training). The explicit-default run repeats the default run, so the inequality is not
+    # run-to-run noise
+    default_value, other_value = PLAN_DEFAULTS[key]
+
+    np.testing.assert_array_equal(trained_latent(plan_kwargs={key: default_value}), default_latent)
+    assert not np.array_equal(trained_latent(plan_kwargs={key: other_value}), default_latent)
+
+
+# ---------------------------------------------------------------------------
+# PIANO options reach training
+# ---------------------------------------------------------------------------
+def test_same_seed_trains_the_same(default_latent):
+    # The basis of the option tests below: a change of result comes from the option, not from the run
+    np.testing.assert_array_equal(trained_latent(), default_latent)
+
+
+# Each option against the default, with the same seed: constructor arguments, and train's plan_kwargs for the KL weight
+OPTIONS = {
+    'no_adversary': ({'adversarial': False}, None),
+    'adversary_weight': ({'min_adv_weight': 5.0, 'max_adv_weight': 5.0}, None),
+    'mu_theta': ({'parameterization': 'mu-theta'}, None),
+    'zinb': ({'gene_likelihood': 'zinb'}, None),
+    'kl_weight': ({}, {'min_kl_weight': 0.5, 'max_kl_weight': 0.5}),
+    'stratified_sampling': ({'stratify_column': 'cell_type', 'samples_per_class': 180}, None),
+}
+
+
+@pytest.mark.parametrize('option', list(OPTIONS))
+def test_option_changes_the_trained_model(option, default_latent):
+    kwargs, plan_kwargs = OPTIONS[option]
+
+    assert not np.array_equal(trained_latent(plan_kwargs=plan_kwargs, **kwargs), default_latent)
+
+
+@pytest.mark.parametrize('kwargs', [{'adversarial': True}, {'parameterization': 'ksi-psi'}, {'gene_likelihood': 'nb'}],
+                         ids=['adversary', 'ksi_psi', 'nb'])
+def test_explicit_default_option_trains_as_the_default(kwargs, default_latent):
+    np.testing.assert_array_equal(trained_latent(**kwargs), default_latent)
+
+
+def test_adversary_warm_up_changes_the_trained_model():
+    # A one-epoch warm-up to a larger adversary weight trains otherwise than the default warm-up
+    latent = trained_latent(min_adv_weight=0.0, max_adv_weight=5.0, n_adv_annealing_epochs=1)
+    slow = trained_latent(min_adv_weight=0.0, max_adv_weight=5.0)
+
+    assert not np.array_equal(latent, slow)
+
+
+def test_continuous_covariate_trains():
+    # Smoke test: a continuous covariate is accepted and training gives a finite latent of the expected shape
+    latent = trained_latent(continuous_covariate_keys=['dose'])
+
+    assert latent.shape == (N_CELLS, SMALL_NETWORK['n_latent'])
+    assert np.isfinite(latent).all()
+
+
+def test_sparse_continuous_covariates_change_the_trained_model():
+    # Sparse continuous covariates need SparseCPU memory mode, so the default model to compare with uses it too
+    sparse = trained_latent(memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('drug', 'dose')])
+    default = trained_latent(memory_mode='SparseCPU')
+
+    assert sparse.shape == (N_CELLS, SMALL_NETWORK['n_latent'])
+    assert not np.array_equal(sparse, default)
+
+
+# ---------------------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('dispersion', ['gene', 'gene-batch'])
+def test_dispersion_raises_naming_scvi(dispersion):
+    # scVI's inverse dispersion setting has no meaning for PIANO's model, which has its own
+    with pytest.raises(ValueError, match=r'dispersion.*piano\.model\.SCVI'):
+        make_model(dispersion=dispersion)
+
+
+def test_train_size_raises():
+    # PIANO trains on all cells, so scVI's 90% training share cannot be honored
+    model = make_model()
+    with pytest.raises(NotImplementedError, match='train_size'):
+        model.train(**SMALL_TRAINING, train_size=0.9)
+    assert not model.is_trained
+
+
+def test_adversarial_without_categorical_covariates_warns_once_at_the_call():
+    # One warning, pointing at the user's PIANO(...) and naming the fixes; the model is the one without an adversary
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        model = piano.model.PIANO(make_adata(), **SMALL_SETUP, **SMALL_NETWORK)
+    adversary_warnings = [warning for warning in caught if 'adversarial=True has no effect' in str(warning.message)]
+    assert len(adversary_warnings) == 1
+    assert adversary_warnings[0].filename == __file__
+    for fix in ('batch_key', 'categorical_covariate_keys', 'adversarial=False'):
+        assert fix in str(adversary_warnings[0].message)
+
+    model.train(**SMALL_TRAINING)
+    np.testing.assert_array_equal(np.asarray(model.get_latent_representation()),
+                                  trained_latent(batch_key=None, adversarial=False))
+
+
+# ---------------------------------------------------------------------------
+# Small data: the batch size is checked in train(), which takes it, not at construction
+# ---------------------------------------------------------------------------
+def test_fewer_cells_than_the_default_batch_size_build_and_train_with_a_smaller_batch():
+    # 200 cells are fewer than PIANO's default minibatch of 512, so train() needs a smaller batch_size
+    model = make_model(make_adata(n_cells=200))
+    model.train(**{**SMALL_TRAINING, 'batch_size': 64})
+
+    assert model.is_trained
+    assert np.asarray(model.get_latent_representation()).shape == (200, SMALL_NETWORK['n_latent'])
+
+
+def test_batch_size_above_the_cells_of_an_epoch_raises_before_training():
+    # PIANO drops an epoch's last incomplete minibatch, so a batch larger than the epoch leaves none
+    model = make_model(make_adata(n_cells=200))
+    with pytest.raises(ValueError, match='no batches'):
+        model.train(**{**SMALL_TRAINING, 'batch_size': PIANO_DEFAULTS['batch_size']})
+    assert not model.is_trained
+
+
+def test_stratified_epoch_below_the_default_batch_size_builds_and_trains():
+    # 3 classes x 10 cells per epoch, fewer than the default 512
+    model = make_model(stratify_column='cell_type', samples_per_class=10)
+    model.train(**{**SMALL_TRAINING, 'batch_size': 16})
+    assert model.is_trained
+
+
+# ---------------------------------------------------------------------------
+# Early stopping monitors PIANO's training loss
+# ---------------------------------------------------------------------------
+def test_early_stopping_monitor_ref_trains():
+    model = make_model()
+    model.train(**SMALL_TRAINING, early_stopping=True, early_stopping_monitor='ref')
+    assert model.is_trained
+
+
+def test_early_stopping_monitor_of_scvi_raises():
+    # PIANO holds no validation cells, so scvi-tools' default monitor cannot be honored
+    model = make_model()
+    with pytest.raises(NotImplementedError, match='early_stopping_monitor'):
+        model.train(**SMALL_TRAINING, early_stopping=True, early_stopping_monitor='elbo_validation')
+    assert not model.is_trained
+
+
+# ---------------------------------------------------------------------------
+# Devices: accelerator='cpu' never trains in a GPU memory mode
+# ---------------------------------------------------------------------------
+def test_explicit_cpu_memory_mode_is_kept_with_cpu_accelerator():
+    # Sparse continuous covariates are read only in SparseCPU memory mode, so training shows that it was kept
+    model = make_model(memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('drug', 'dose')])
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained
+
+
+def test_no_memory_mode_trains_on_the_cpu_with_cpu_accelerator():
+    model = make_model(memory_mode=None)
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained and model.device == torch.device('cpu')
+
+
+@NO_GPU
+@pytest.mark.parametrize('model_class', ['SCVI', 'PIANO'])
+@pytest.mark.parametrize('memory_mode', ['GPU', 'SparseGPU'])
+def test_gpu_memory_mode_with_cpu_accelerator_raises(model_class, memory_mode):
+    # Without a GPU, a GPU memory mode falls back to the CPU at construction (with a warning), but accelerator='cpu'
+    # never trains in a GPU memory mode: the error names the fix
+    with pytest.warns(UserWarning, match='needs a CUDA GPU'):
+        model = getattr(piano.model, model_class)(make_adata(), batch_key='batch', memory_mode=memory_mode,
+                                                  compile_model=False, **SMALL_NETWORK)
+    with pytest.raises(ValueError, match="memory_mode=.*accelerator='cpu'"):
+        model.train(**SMALL_TRAINING)
+    assert not model.is_trained
+
+
+def test_get_normalized_expression_points_to_get_counterfactual():
+    with pytest.raises(NotImplementedError, match='get_counterfactual'):
+        make_model().get_normalized_expression()
+
+
+def test_unsupported_plan_kwargs_key_raises_before_training():
+    # A training plan setting of scvi-tools that PIANO's training has no counterpart for
+    model = make_model()
+    with pytest.raises(NotImplementedError, match='reduce_lr_on_plateau'):
+        model.train(**SMALL_TRAINING, plan_kwargs={'reduce_lr_on_plateau': True})
+    assert not model.is_trained
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+def test_latent_representation_before_and_after_training():
+    # The weights are drawn at construction, so the latent representation exists before training, and training changes
+    # it
+    model = make_model()
+    before = np.asarray(model.get_latent_representation())
+    model.train(**SMALL_TRAINING)
+    after = np.asarray(model.get_latent_representation())
+
+    for latent in (before, after):
+        assert latent.shape == (N_CELLS, SMALL_NETWORK['n_latent'])
+        assert np.isfinite(latent).all()
+    assert not np.array_equal(before, after)
+
+
+def test_get_counterfactual_gives_counts_per_cell_and_gene():
+    model = make_model()
+    model.train(**SMALL_TRAINING)
+    counts = np.asarray(model.get_counterfactual())
+
+    assert counts.shape == (N_CELLS, N_GENES)
+    assert np.isfinite(counts).all()
+
+
+def test_is_trained_and_history():
+    # PIANO's training keeps no per-epoch history, so history stays None
+    model = make_model()
+    assert not model.is_trained
+    model.train(**SMALL_TRAINING)
+
+    assert model.is_trained
+    assert model.history is None
+
+
+def test_counterfactual_of_a_model_loaded_without_anndata_needs_one(tmp_path):
+    adata = make_adata()
+    model = make_model(adata)
+    model.save(str(tmp_path / 'model'))
+    loaded = piano.model.PIANO.load(str(tmp_path / 'model'), accelerator='cpu')
+
+    with pytest.raises(ValueError, match='adata'):
+        loaded.get_counterfactual()
+    assert np.asarray(loaded.get_counterfactual(adata)).shape == (N_CELLS, N_GENES)
+
+
+def test_training_without_checkpoint_dir_writes_no_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    model = make_model()
+    model.train(**SMALL_TRAINING)
+    model.get_latent_representation()
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_anndata_is_unchanged_by_construction_training_and_inference():
+    adata = make_adata()
+    adata.obsm['X_pca'] = np.zeros((N_CELLS, 2))
+    adata.uns['note'] = 'kept'
+    original = copy.deepcopy(adata)
+
+    model = make_model(adata, layer='counts', categorical_covariate_keys=['donor'])
+    model.train(**SMALL_TRAINING)
+    model.get_latent_representation()
+    model.get_counterfactual()
+
+    pd.testing.assert_frame_equal(adata.obs, original.obs)
+    pd.testing.assert_frame_equal(adata.var, original.var)
+    np.testing.assert_array_equal(adata.X.toarray(), original.X.toarray())
+    np.testing.assert_array_equal(adata.layers['counts'].toarray(), original.layers['counts'].toarray())
+    assert list(adata.layers) == list(original.layers)
+    assert list(adata.obsm) == list(original.obsm)
+    assert list(adata.obsp) == list(original.obsp)
+    assert list(adata.uns) == list(original.uns)

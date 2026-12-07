@@ -66,6 +66,14 @@ All notable changes to PIANO are listed here, newest first, in the style of
   on, and `train()` without `max_epochs` takes scvi-tools' number of epochs for the cells given to `load`. The no-GPU
   warning of `accelerator='auto'` now says "using the CPU" (it is also given by `load`), and `train(devices=[i])` with
   `accelerator='cpu'` says the accelerator is the CPU.
+- `piano.model.PIANO`, PIANO's own model with the API of `piano.model.SCVI` (constructor keys, `train()`,
+  `get_latent_representation()`, save and load), so SCVI scripts that use the shared keys run by changing the class
+  name (scVI-only arguments such as `labels_key`, `exact`, `dispersion` or a `train_size` are not
+  accepted), with PIANO's defaults
+  (`train()`: 512 cells per minibatch, 50 epochs). `batch_key` is the first categorical covariate (used once, with a
+  warning, if also in `categorical_covariate_keys`); PIANO's options keep the Composer's names; the KL weight is set in
+  `train(plan_kwargs=...)`; `dispersion` raises a `ValueError`; `history` is None; `get_counterfactual()` is exposed and
+  `get_normalized_expression()` raises `NotImplementedError` pointing to it.
 
 ### Changed
 
@@ -82,6 +90,8 @@ All notable changes to PIANO are listed here, newest first, in the style of
   deterministic training with CUDA already in use now warn with `warnings.warn` (a `UserWarning`) instead of printing a
   "Warning:" line.
 
+- The Composer's note that `adversarial=True` has no effect without categorical covariates (and is turned off) is now
+  a `UserWarning` (`warnings.warn`) instead of a printed "Warning:" line.
 - `Composer.prepare_model()` no longer prepares the training data (it called `prepare_data()`): it builds the model
   from the sizes `initialize_features()` found, calling that if needed, so `get_latent_representation()` works without
   building a training dataset. `train()` prepares the data if needed, as before, with the same results.

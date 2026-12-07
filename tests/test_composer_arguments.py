@@ -16,6 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import warnings
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -120,10 +122,12 @@ def test_loading_a_composer_with_an_unknown_parameterization_raises(tmp_path):
 # ---------------------------------------------------------------------------
 # adversarial: without categorical covariates the adversary has nothing to predict
 # ---------------------------------------------------------------------------
-def test_adversarial_without_categorical_covariates_is_turned_off(tmp_path, capsys):
-    # Previously trained silently with a 0-output batch classifier: no adversarial loss, but its layers ran every step
-    pianist = make_composer(tmp_path, adversarial=True, categorical_covariate_keys=None)
-    assert 'Warning: adversarial=True has no effect without categorical_covariate_keys, so adversarial training is turned off' in capsys.readouterr().out
+def test_adversarial_without_categorical_covariates_is_turned_off(tmp_path):
+    # Previously trained silently with a 0-output batch classifier: no adversarial loss, but its layers ran every step.
+    # A warning (it used to be printed), so that model classes that silence the Composer's prints still show it
+    with pytest.warns(UserWarning, match='adversarial=True has no effect without categorical_covariate_keys, so '
+                                         'adversarial training is turned off'):
+        pianist = make_composer(tmp_path, adversarial=True, categorical_covariate_keys=None)
     assert pianist.model_kwargs['adversarial'] is False
 
     # Training builds the model without an adversary
@@ -133,9 +137,11 @@ def test_adversarial_without_categorical_covariates_is_turned_off(tmp_path, caps
 
 
 @pytest.mark.parametrize('adversarial, categorical_covariate_keys', [(True, ['batch']), (False, None)])
-def test_adversarial_setting_kept_when_it_has_effect(adversarial, categorical_covariate_keys, tmp_path, capsys):
-    pianist = make_composer(tmp_path, adversarial=adversarial, categorical_covariate_keys=categorical_covariate_keys)
-    assert 'adversarial=True has no effect' not in capsys.readouterr().out
+def test_adversarial_setting_kept_when_it_has_effect(adversarial, categorical_covariate_keys, tmp_path):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        pianist = make_composer(tmp_path, adversarial=adversarial, categorical_covariate_keys=categorical_covariate_keys)
+    assert not [warning for warning in caught if 'adversarial=True has no effect' in str(warning.message)]
     assert pianist.model_kwargs['adversarial'] is adversarial
 
 

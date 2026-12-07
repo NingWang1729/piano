@@ -56,6 +56,13 @@ TRAINING_SETTINGS = (
 # files go in checkpoint_dir itself; train() sets the progress bar each call). The Composer class holds the defaults,
 # which a saved Composer pickle keeps, so that Composer.load on it gives a plain Composer
 MODEL_CLASS_OUTPUT_SETTINGS = {'_checkpoint_subfolder': None, '_show_progress_bar': True}
+# The batch size the model classes build their Composer with, a placeholder: the constructor takes no batch size. Right
+# after creation the constructor replaces it with the class's default train() batch size (unchecked, so construction
+# works on fewer cells), which an untrained save's pickle keeps, and train() always sets its own, which
+# configure_training checks then. It must be 1: the Composer's creation check that an epoch has minibatches divides the
+# cell count by it (0 would divide by zero, and a negative size would make the check meaningless), and 1, the smallest
+# valid size, gives any non-empty dataset a minibatch, so the check always passes
+PLACEHOLDER_BATCH_SIZE = 1
 
 
 @contextlib.contextmanager
@@ -95,6 +102,17 @@ def _cuda_devices_to_restore(uses_cuda):
 # The Composer's warning for latents of an untrained model, which the model classes leave out: their latents before
 # training are documented
 UNTRAINED_MODEL_WARNING = "This Composer's model was neither trained nor loaded"
+
+
+@contextlib.contextmanager
+def _quiet_inference():
+    """
+    Run the Composer's inference (latents, counterfactuals) without its printed notes and without its untrained-model
+    warning (UNTRAINED_MODEL_WARNING); other warnings still show.
+    """
+    with _discard_composer_prints(), warnings.catch_warnings():
+        warnings.filterwarnings('ignore', message=UNTRAINED_MODEL_WARNING)
+        yield
 
 
 def _set_model_class_output_settings(composer):
@@ -221,6 +239,8 @@ class _ComposerModel:
     _mode = None
     # The early_stopping_monitor values the subclass's early stopping can honor (scvi-tools' default first)
     _early_stopping_monitors = ()
+    # The train_size values train() accepts: None, or the share of training cells of the mode's split
+    _train_sizes = (None,)
     # The model class's own attributes (those of the Composer are in its pickle) that save() keeps; subclasses add
     # theirs
     _saved_attributes = ('_history', '_memory_mode', '_default_training_settings')
@@ -243,11 +263,17 @@ class _ComposerModel:
             self._composer = Composer(
                 adata, mode=self._mode, memory_mode=self._memory_mode or self._default_memory_mode(),
                 random_seed=settings.seed if random_seed is None else random_seed, outdir=None,
-                # The creation checks use train()'s default batch size; train(batch_size=...) checks its own
-                batch_size=self._get_train_default('batch_size'), **composer_kwargs,
+                # A placeholder, so the creation check that an epoch has batches always passes: the batch size is
+                # train()'s argument, which configure_training checks then (the constructor has no batch_size to fix)
+                batch_size=PLACEHOLDER_BATCH_SIZE, **composer_kwargs,
             )
-            # Settings train() takes when not given; max_epochs is the mode's default for these cells (scVI's heuristic
-            # counts all cells, as scvi-tools)
+            # Replace the placeholder with the class's default train() batch size, so that a saved untrained model's
+            # Composer pickle trains with it. Set after creation, so the creation checks still see the placeholder
+            # (construction works on fewer cells than the default); scVI mode's training/validation split is drawn
+            # only when training starts, with train()'s batch size
+            self._composer.batch_size = self._get_train_default('batch_size')
+            # Settings train() takes when not given (batch_size, here the class default, is always given); max_epochs
+            # is the mode's default for these cells (scVI's heuristic counts all cells, as scvi-tools)
             self._default_training_settings = {name: getattr(self._composer, name) for name in TRAINING_SETTINGS}
             _set_model_class_output_settings(self._composer)
             # The model is built and kept on the CPU until train(); set directly, as configure_training(device='cpu')
@@ -289,7 +315,8 @@ class _ComposerModel:
             'CPU', and an explicit 'GPU' or 'SparseGPU' with accelerator='cpu' raises a ValueError.
         :param devices: 'auto' or 1 (one device, as in scvi-tools: the current GPU), or [i] for GPU i. Several devices
             (an integer above 1, -1, a longer list) raise NotImplementedError; 0 and other values a ValueError.
-        :param batch_size: Cells per training minibatch.
+        :param batch_size: Cells per training minibatch; one that leaves an epoch without minibatches raises a
+            ValueError.
         :param early_stopping: Stop early, with early_stopping_patience and early_stopping_min_delta as trainer keywords
             (SCVI: on the validation ELBO, patience 45 and min_delta 0.0 by default; early_stopping_monitor may only be
             'elbo_validation').
@@ -303,8 +330,8 @@ class _ComposerModel:
         :param trainer_kwargs: enable_progress_bar (default True: a progress bar per epoch, on stderr) and the early
             stopping keywords above; others raise NotImplementedError. scvi-tools' train_size, validation_size,
             shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config, datamodule and trainer_config raise
-            NotImplementedError unless left at their defaults (train_size may also be 0.9; SCVI: scVI's 90/10 split of
-            shuffled cells).
+            NotImplementedError unless left at their defaults (SCVI's train_size may also be 0.9, scVI's 90/10 split
+            of shuffled cells).
 
         Each call trains the model for more epochs, starting from the current weights, which carry over, but with a
         fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted from epoch 0 of that call, as
@@ -322,7 +349,7 @@ class _ComposerModel:
         """
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
         self._check_unsupported_train_arguments({
-            'train_size': (train_size, (None, 0.9)), 'validation_size': (validation_size, (None,)),
+            'train_size': (train_size, self._train_sizes), 'validation_size': (validation_size, (None,)),
             'shuffle_set_split': (shuffle_set_split, (True,)), 'load_sparse_tensor': (load_sparse_tensor, (False,)),
             'datasplitter_kwargs': (datasplitter_kwargs, (None,)), 'plan_config': (plan_config, (None,)),
             'datamodule': (datamodule, (None,)), 'trainer_config': (trainer_config, (None,)),
@@ -372,8 +399,11 @@ class _ComposerModel:
         Append the epochs of the train() call that just ended (the Composer's history, which restarts at every call) to
         the model's history, as scvi-tools appends later calls' epochs: the metrics are those of the first call, so a
         later call adds rows to them only, and metrics first appearing in a later call (e.g. the validation metrics of
-        early stopping) are dropped, as in scvi-tools.
+        early stopping) are dropped, as in scvi-tools. A mode whose training keeps no per-epoch metrics (PIANO mode: the
+        Composer's history stays None) leaves history None.
         """
+        if self._composer.history is None:
+            return
         if self._history is None:
             self._history = {name: list(values) for name, values in self._composer.history.items()}
             return
@@ -468,8 +498,7 @@ class _ComposerModel:
         if adata is None:
             self._check_has_adata('get the latent representation of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')
-        with _discard_composer_prints(), warnings.catch_warnings():
-            warnings.filterwarnings('ignore', message=UNTRAINED_MODEL_WARNING)
+        with _quiet_inference():
             latent = self._composer.get_latent_representation(adata, batch_size=batch_size,
                                                               mc_samples=0 if give_mean else 1)
         # All cells go through the model and indices select rows afterwards (possible optimization: embed only those)
@@ -673,7 +702,8 @@ class _ComposerModel:
     def history(self):
         """
         Each epoch's metrics over all train() calls, as scvi-tools' history: a dict of one-column DataFrames (float64)
-        indexed by epoch (counted on over later calls), named as the metric; None before training.
+        indexed by epoch (counted on over later calls), named as the metric; None before training, and always for
+        piano.model.PIANO, whose training keeps no per-epoch metrics.
         """
         if self._history is None:
             return None

@@ -78,6 +78,8 @@ class SCVI(_ComposerModel):
     """
     _mode = 'scvi'
     _early_stopping_monitors = ('elbo_validation',)
+    # scVI's 90/10 split of the cells into training and validation cells
+    _train_sizes = (None, 0.9)
     _saved_attributes = (*_ComposerModel._saved_attributes, '_kl_weight_rows')
 
     def __init__(self, adata, *, layer=None, batch_key=None, labels_key=None, size_factor_key=None,
