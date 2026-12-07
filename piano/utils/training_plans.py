@@ -57,37 +57,11 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from piano._warnings import warn
+# The mode defaults and scVI's fixed settings live in piano.core.config (composer imports PIANO_DEFAULTS from here)
+from piano.core.config import PIANO_DEFAULTS, SCVI_MODE_FIXED_SETTINGS
 from piano.utils.scvi_mode import (
     EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, ScviEarlyStopping, scvi_kl_weight,
     scvi_split, scvi_split_sizes,
-)
-
-# Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
-PIANO_DEFAULTS = {
-    # 3 hidden layers of 256 units; for larger datasets such as whole-brain integrations, 4 x 512 is recommended
-    'n_hidden': 256,
-    'n_layers': 3,
-    'latent_size': 32,
-    'adversarial': True,
-    'max_epochs': 50,
-    'batch_size': 512,
-    'lr': 2e-4,
-    'weight_decay': 0.0,
-    # scVI's KL schedule: annealed to 1.0 over 400 epochs, fixed rather than max_epochs, so training longer or shorter
-    # keeps the schedule. Up to epoch 200 it gives the same weights as 0.5 over 200 epochs when min_kld_weight is 0
-    'max_kld_weight': 1.0,
-    'n_annealing_epochs': 400,
-    # The adversary's warm-up (when min_adv_weight is below max_adv_weight), fixed as the KL's and kept at its earlier 200
-    'n_adv_annealing_epochs': 200,
-    'drop_last': True,
-    'early_stopping': False,
-    'min_delta': 1.0,
-    'patience': 5,
-    'matmul_precision': 'high',
-}
-# Settings that have no meaning in scVI mode, which uses scVI's own values: they must keep their signature default
-SCVI_MODE_FIXED_SETTINGS = (
-    'batchnorm_eps', 'batchnorm_momentum', 'epsilon', 'min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate',
 )
 
 
