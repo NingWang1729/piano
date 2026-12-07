@@ -24,6 +24,7 @@ import numbers
 import os
 import pickle
 import random
+import time
 import warnings
 from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
@@ -354,10 +355,14 @@ class Composer():
     # Composers pickled before history existed have none
     history = None
     # Private output settings of the model classes (piano.model): the folder under outdir that training writes its
-    # files to (None: outdir itself, their checkpoint_dir), and whether each epoch shows a progress bar
-    # (enable_progress_bar)
+    # files to (None: outdir itself, their checkpoint_dir), whether each epoch shows a progress bar over its minibatches
+    # (their show_minibatch_progress), and the file each epoch's line goes to in the model classes' form,
+    # "Epoch n/N: <losses>, Time: <seconds> s" (_write_epoch_line). With None, a plain Composer's default, no such line
+    # is written and the progress bars count epochs from 0, as before; the model classes set a file only during
+    # train() and remove it afterwards, so it never reaches a pickle
     _checkpoint_subfolder = 'checkpoints'
     _show_progress_bar = True
+    _epoch_line_file = None
 
     # ======================
     # Construction & I/O
@@ -2741,7 +2746,7 @@ class Composer():
         Raises RuntimeError if they are not finite, since training would then go on with broken weights.
         """
         metrics = ScviEpochMetrics(self.device)
-        for batch in tqdm(train_loader, desc=f"Epoch {epoch_idx}/{self.max_epochs}: ", unit="batch", total=len(train_loader),
+        for batch in tqdm(train_loader, desc=f"{self._get_epoch_label(epoch_idx)}: ", unit="batch", total=len(train_loader),
                           disable=not self._show_progress_bar):
             batch = batch.to(device=self.device, non_blocking=True)  # For non-GPU memory modes
             metrics.add(train_step(self.model, optimizer, batch, kld_weight=kld_weight, adv_weight=None), batch.shape[0])
@@ -2810,14 +2815,36 @@ class Composer():
 
     def _print_epoch_losses(self, epoch_losses, kld_weight, adv_weight, flush=False):
         nvtx.range_push("Print epoch losses")
-        msg = 'Epoch '
-        msg += ', '.join(f"{k.capitalize()}: {epoch_losses[k]:.3f}" for k in self.LOSS_KEYS)
-        msg += f", KLD weight: {kld_weight:.6f}"
-        msg += f", ADV weight: {adv_weight:.6f}"
+        msg = 'Epoch ' + self._format_epoch_losses(epoch_losses, kld_weight, adv_weight)
         print(msg, flush=flush)
         nvtx.range_pop()  # "Print epoch losses"
 
         return msg
+
+    def _format_epoch_losses(self, epoch_losses, kld_weight, adv_weight):
+        """PIANO mode's epoch losses and weights, as both its printed line and the model classes' line show them."""
+        fields = ', '.join(f"{k.capitalize()}: {epoch_losses[k]:.3f}" for k in self.LOSS_KEYS)
+        return f"{fields}, KLD weight: {kld_weight:.6f}, ADV weight: {adv_weight:.6f}"
+
+    def _get_epoch_label(self, epoch_idx):
+        """
+        The epoch's label in progress bars: "Epoch n/N", counted from 1 while a model class writes its epoch lines (as
+        they are), else from 0, as the plain Composer always has.
+        """
+        epoch_number = epoch_idx if self._epoch_line_file is None else epoch_idx + 1
+        return f"Epoch {epoch_number}/{self.max_epochs}"
+
+    def _write_epoch_line(self, epoch_idx, fields, epoch_start):
+        """
+        Write the model classes' line of the epoch to _epoch_line_file, if set: "Epoch n/N: " (n counted from 1, N the
+        maximum number of epochs), the fields (the epoch's losses, formatted by the caller first, which waits for the
+        GPU) and the seconds since epoch_start (a time.perf_counter() value). Flushed, so it shows at once in logs.
+        """
+        if self._epoch_line_file is None:
+            return
+        seconds = time.perf_counter() - epoch_start
+        print(f"{self._get_epoch_label(epoch_idx)}: {fields}, Time: {seconds:.1f} s", file=self._epoch_line_file,
+              flush=True)
 
     def _save_model_checkpoint(self, epoch_idx):
         nvtx.range_push("Possibly saving model checkpoint")

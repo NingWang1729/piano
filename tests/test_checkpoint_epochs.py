@@ -392,7 +392,7 @@ def test_end_to_end_with_checkpoint_epochs(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Command-line flag: --checkpoint_epochs reaches the Composer in both entry points
+# Command-line flag: --checkpoint_epochs reaches the model's train() in both entry points
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('run_entry_point', [
     "runpy.run_module('piano.__main__', run_name='__main__')",
@@ -400,29 +400,32 @@ def test_end_to_end_with_checkpoint_epochs(tmp_path):
 ], ids=['piano', 'run_piano_integration'])
 @pytest.mark.parametrize('flag, expected', [(['--checkpoint_epochs', '20', '50'], [20, 50]), ([], None)],
                          ids=['given', 'default'])
-def test_cli_passes_checkpoint_epochs_to_the_composer(tmp_path, run_entry_point, flag, expected):
-    # A fresh interpreter in which piano.Composer records its arguments and stops the script, so nothing is trained
+def test_cli_passes_checkpoint_epochs_to_the_model(tmp_path, run_entry_point, flag, expected):
+    # A fresh interpreter in which piano.model.PIANO.train records its arguments and stops the script, so nothing is
+    # trained
     path = tmp_path / 'adata.h5ad'
     make_adata().write_h5ad(path)
     argv = ['entry_point', '--adata_train_list', str(path), '--adata_valid', str(path), '--outdir', str(tmp_path),
             '--memory_mode', 'CPU', '--n_top_genes', '-1', '--batch_key', 'batch', '--categorical_covariate_keys', 'batch',
             *flag]
     code = f'''
-        import json, runpy, sys
-        import piano
+        import functools, json, runpy, sys
+        import piano.model
 
-        class ComposerCalled(Exception):
+        class TrainCalled(Exception):
             pass
 
-        def record_composer(*args, **kwargs):
+        # functools.wraps keeps train's signature, whose defaults the class reads at construction
+        @functools.wraps(piano.model.PIANO.train)
+        def record_train(model, **kwargs):
             print(json.dumps(kwargs.get('checkpoint_epochs', 'not passed')))
-            raise ComposerCalled
+            raise TrainCalled
 
-        piano.Composer = record_composer
+        piano.model.PIANO.train = record_train
         sys.argv = {argv!r}
         try:
             {run_entry_point}
-        except ComposerCalled:
+        except TrainCalled:
             pass
     '''
     result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,

@@ -38,7 +38,7 @@ N_CELLS = 200
 N_GENES = 30
 # Repository root, so the subprocesses import this checkout of piano and find run_piano_integration.py
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Both command-line scripts, as commands and as code that runs them in an interpreter where piano.Composer is wrapped
+# Both command-line scripts, as commands and as code that runs them in an interpreter where piano is patched
 CLI_ENTRY_POINTS = {
     'piano': [sys.executable, '-m', 'piano'],
     'run_piano_integration': [sys.executable, os.path.join(REPO_ROOT, 'run_piano_integration.py')],
@@ -100,34 +100,32 @@ def without_rapids_env(tmp_path):
 
 def resolved_settings(entry_point, args):
     """
-    The settings of the Composer the script creates, after it filled in its mode's defaults, and its number of genes.
-    A fresh interpreter wraps piano.Composer: the real Composer is created, its settings are printed as JSON, and the
+    The settings of the Composer the script trains, after it filled in its mode's defaults, and its number of genes.
+    A fresh interpreter wraps Composer.train, which the script's model class calls once its Composer is configured: the
+    settings are printed as JSON (to the real stdout, as the model classes discard the Composer's prints), and the
     script stops there, so nothing is trained.
     """
     code = f'''
         import json, runpy, sys
         import piano
 
-        RealComposer = piano.Composer
-
-        class ComposerCreated(Exception):
+        class TrainingStarted(Exception):
             pass
 
-        def record_composer(*args, **kwargs):
-            pianist = RealComposer(*args, **kwargs)
+        def record_composer(pianist):
             settings = {{key: getattr(pianist, key) for key in ['mode', 'exact', 'compile_model', 'batch_key', 'max_epochs',
                         'batch_size', 'lr', 'weight_decay', 'max_kld_weight', 'n_annealing_epochs', 'early_stopping',
                         'min_delta', 'patience', 'matmul_precision']}}
             settings.update({{key: pianist.model_kwargs[key] for key in ['n_hidden', 'n_layers', 'latent_size', 'adversarial']}})
             settings['n_genes'] = pianist.adata[0].n_vars
-            print(json.dumps(settings))
-            raise ComposerCreated
+            print(json.dumps(settings), file=sys.__stdout__, flush=True)
+            raise TrainingStarted
 
-        piano.Composer = record_composer
+        piano.Composer.train = record_composer
         sys.argv = {['entry_point', *args]!r}
         try:
             {RUN_ENTRY_POINTS[entry_point]}
-        except ComposerCreated:
+        except TrainingStarted:
             pass
     '''
     result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,
@@ -138,7 +136,7 @@ def resolved_settings(entry_point, args):
 
 # ---------------------------------------------------------------------------
 # Defaults: settings not given on the command line take the mode's defaults, as in the Composer. Where compiling is
-# left at its default (on), the Composer checks for a C++ compiler when created, as on any CPU run that compiles
+# left at its default (on), the Composer checks for a C++ compiler before training, as on any CPU run that compiles
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_scvi_mode_takes_scvi_defaults(tmp_path, entry_point):

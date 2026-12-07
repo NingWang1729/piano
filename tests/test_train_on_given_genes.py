@@ -191,8 +191,9 @@ def test_no_mask_warning_without_a_boolean_column_with_false(mask, tmp_path):
 # ---------------------------------------------------------------------------
 def composer_arguments(entry_point, args):
     """
-    The keyword arguments a script passes to piano.Composer, recorded in a fresh interpreter where piano.Composer is
-    replaced by a function that prints their names as JSON and stops the script.
+    The keyword arguments the Composer the script builds (through its model class) gets, recorded in a fresh
+    interpreter where Composer.__init__ is replaced by a function that prints their names as JSON (to the real stdout,
+    as the model classes discard the Composer's prints) and stops the script.
     """
     code = f'''
         import json, runpy, sys
@@ -201,11 +202,11 @@ def composer_arguments(entry_point, args):
         class ComposerCalled(Exception):
             pass
 
-        def record_arguments(*args, **kwargs):
-            print(json.dumps(sorted(kwargs)))
+        def record_arguments(self, *args, **kwargs):
+            print(json.dumps(sorted(kwargs)), file=sys.__stdout__, flush=True)
             raise ComposerCalled
 
-        piano.Composer = record_arguments
+        piano.Composer.__init__ = record_arguments
         sys.argv = {['entry_point', *args]!r}
         try:
             {RUN_ENTRY_POINTS[entry_point]}

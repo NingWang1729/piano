@@ -263,25 +263,27 @@ def help_default(entry_point, option):
 
 
 def composer_n_adv_annealing_epochs(entry_point, args):
-    """The n_adv_annealing_epochs of the Composer the script creates; the script stops there, so nothing is trained."""
+    """
+    The n_adv_annealing_epochs of the Composer the script trains: Composer.train, which the script's model class calls,
+    prints it (to the real stdout, as the model classes discard the Composer's prints) and stops the script there, so
+    nothing is trained.
+    """
     code = f'''
         import json, runpy, sys
         import piano
 
-        RealComposer = piano.Composer
-
-        class ComposerCreated(Exception):
+        class TrainingStarted(Exception):
             pass
 
-        def record_composer(*args, **kwargs):
-            print(json.dumps(RealComposer(*args, **kwargs).n_adv_annealing_epochs))
-            raise ComposerCreated
+        def record_composer(pianist):
+            print(json.dumps(pianist.n_adv_annealing_epochs), file=sys.__stdout__, flush=True)
+            raise TrainingStarted
 
-        piano.Composer = record_composer
+        piano.Composer.train = record_composer
         sys.argv = {['entry_point', *args]!r}
         try:
             {RUN_ENTRY_POINTS[entry_point]}
-        except ComposerCreated:
+        except TrainingStarted:
             pass
     '''
     result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,
@@ -308,9 +310,10 @@ def test_cli_passes_n_adv_annealing_epochs_to_the_composer(tmp_path, entry_point
 
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
-def test_cli_scvi_mode_raises_for_n_adv_annealing_epochs(tmp_path, entry_point):
+def test_cli_scvi_mode_refuses_n_adv_annealing_epochs(tmp_path, entry_point):
+    # A usage error naming the flag, before any data is read (piano.model.SCVI has no adversary)
     args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scvi', '--memory_mode', 'CPU', '--n_top_genes', '-1',
                     '--compile_model', 'False', '--n_adv_annealing_epochs', '3')
     result = run_cli(entry_point, args)
-    assert result.returncode != 0
-    assert re.search(r'ValueError: scVI mode has no adversary', result.stderr), result.stderr[-2000:]
+    assert result.returncode == 2, result.stderr[-2000:]
+    assert '--n_adv_annealing_epochs' in result.stderr, result.stderr[-2000:]

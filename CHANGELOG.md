@@ -74,6 +74,22 @@ All notable changes to PIANO are listed here, newest first, in the style of
   warning, if also in `categorical_covariate_keys`); PIANO's options keep the Composer's names; the KL weight is set in
   `train(plan_kwargs=...)`; `dispersion` raises a `ValueError`; `history` is None; `get_counterfactual()` is exposed and
   `get_normalized_expression()` raises `NotImplementedError` pointing to it.
+- `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1
+  within each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction
+  and KL parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
+  `piano.model.PIANO`: the Composer's total, ELBO, reconstruction, KL, adversary and unweighted losses), the KL (and
+  adversary) weight and the epoch's time in seconds; the Composer's other notes stay quiet.
+  `train(enable_progress_bar=False)` turns off all training output. The progress bar over each epoch's minibatches is
+  off by default and shown, on stderr with the same `Epoch n/N` label, with the new
+  `train(show_minibatch_progress=True)`, which raises a `ValueError` with `enable_progress_bar=False` or for a value
+  that is not a bool. `Composer.train` prints as before.
+- The command-line scripts (`python -m piano` and `run_piano_integration.py`) train through `piano.model.PIANO`
+  (`--mode piano`) or `piano.model.SCVI` (`--mode scvi`), with the same settings as before, apart from `--batch_key` in
+  PIANO mode (below), and also save the trained model to `model/` in the run folder (load it with the mode's class's
+  `load`). `pianist.pkl` (for `Composer.load`), the checkpoint files, latents, plots and benchmarking outputs are
+  written as before.
+- `--show_minibatch_progress True/False` in the command-line scripts (default False) shows the progress bar over each
+  epoch's minibatches, labeled with the epoch lines' `Epoch n/N`.
 
 ### Changed
 
@@ -86,6 +102,26 @@ All notable changes to PIANO are listed here, newest first, in the style of
   n_annealing_epochs=200` for the earlier schedule.
   `n_annealing_epochs` no longer sets the adversary's warm-up, which keeps its 200 epochs (`n_adv_annealing_epochs`).
   Composers saved by earlier versions keep their schedule: their adversary warms up over their `n_annealing_epochs`.
+- In PIANO mode, the command-line scripts' `--batch_key` now also changes the model: it is the first categorical
+  covariate, as in `piano.model.PIANO` (before, it only chose the batches of gene selection and benchmarking). Runs
+  that list the batch first in `--categorical_covariate_keys` (or only there) train the same model as before; runs
+  that list it later, or not at all, train another model.
+- In scVI mode, the command-line scripts stop with a usage error, before reading any data, for PIANO-only flags given
+  away from their defaults (`--adversarial True`, `--parameterization`, `--min_adv_weight`, `--max_adv_weight`,
+  `--n_adv_annealing_epochs`, `--stratify_column`, `--samples_per_class`); before, the Composer raised for them
+  after the data were loaded.
+- The command-line scripts print each epoch's losses on one line, as `train()` of the model classes does (`Epoch n/N:`
+  counted from 1, the mode's losses, the KL (and in PIANO mode the adversary) weight and the epoch's time; in scVI mode
+  also the training loss, and the validation ELBO on epochs that score it), and no longer print the Composer's other
+  training and inference notes: the device and settings line, the early stopping and best epoch notes, the paths of
+  saved checkpoints and the compiling note. The progress bar over each epoch's minibatches is off by default:
+  `--show_minibatch_progress True` shows it.
+- The UMAP plots made after training (of the latent and counterfactual representations) shuffle their points in
+  another order than in 0.2.3, reproducible for a `--random_seed`.
+- Without a GPU, the command-line scripts' GPU `--memory_mode` (the default 'GPU', or 'SparseGPU') falls back to its
+  CPU counterpart with one warning naming the `--memory_mode` to pass.
+- `pianist.pkl` holds the Composer with `outdir` set to the run's `checkpoints/` folder and the default `run_name`, so
+  training it further writes its files to `checkpoints/checkpoints/` in the run folder.
 - Counts above 65535 in an in-memory AnnData, a query AnnData with other genes or another gene order, and
   deterministic training with CUDA already in use now warn with `warnings.warn` (a `UserWarning`) instead of printing a
   "Warning:" line.

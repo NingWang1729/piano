@@ -131,11 +131,12 @@ class PIANO(_ComposerModel):
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
               shuffle_set_split=True, load_sparse_tensor=False, batch_size=512, early_stopping=False,
               datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
-              checkpoint_dir=None, checkpoint_epochs=None, **trainer_kwargs):
+              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, **trainer_kwargs):
         """
         Train the model, as piano.model.SCVI.train, which documents the arguments: accelerator and devices (and the
-        rule that accelerator='cpu' never uses a GPU memory mode), checkpoint_dir and checkpoint_epochs, the progress
-        bar (enable_progress_bar), the arguments that raise NotImplementedError, and second calls, which train on.
+        rule that accelerator='cpu' never uses a GPU memory mode), checkpoint_dir and checkpoint_epochs, the training
+        output (a line per epoch with PIANO's losses and weights; enable_progress_bar and show_minibatch_progress), the
+        arguments that raise NotImplementedError, and second calls, which train on.
         Every argument is checked before training starts. The differences are PIANO's:
 
         :param max_epochs: None: PIANO's 50 epochs.
@@ -154,7 +155,8 @@ class PIANO(_ComposerModel):
             validation_size=validation_size, shuffle_set_split=shuffle_set_split, load_sparse_tensor=load_sparse_tensor,
             batch_size=batch_size, early_stopping=early_stopping, datasplitter_kwargs=datasplitter_kwargs,
             plan_config=plan_config, plan_kwargs=plan_kwargs, datamodule=datamodule, trainer_config=trainer_config,
-            checkpoint_dir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs, **trainer_kwargs,
+            checkpoint_dir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs,
+            show_minibatch_progress=show_minibatch_progress, **trainer_kwargs,
         )
 
     def get_counterfactual(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0):
