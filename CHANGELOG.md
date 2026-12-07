@@ -52,6 +52,20 @@ All notable changes to PIANO are listed here, newest first, in the style of
   `device`, `train_indices` and `validation_indices` follow scvi-tools. Its defaults are scvi-tools' except the network
   (3 x 256, 32 latent dimensions), and `exact=True` with scvi-tools' network is bit-identical to scvi-tools.
   Unsupported scvi-tools arguments raise `NotImplementedError`. `piano.models` (the PyTorch modules) is unchanged.
+- `save(dir_path, prefix=None, overwrite=False, save_anndata=False)` and the classmethod `load(dir_path, adata=None,
+  accelerator='auto', device='auto', prefix=None)` for piano's model classes, as in scvi-tools: weights, history,
+  `is_trained` and the training split survive, and `train()` on a loaded model trains it for more epochs, starting from
+  the saved weights. `load` needs the model's genes in the same order and its layer and covariate columns (else a
+  `ValueError` naming the difference), writes nothing into the AnnData, raises `FileNotFoundError` for a missing folder,
+  a `ValueError` naming the class for another class's folder and `NotImplementedError` for a folder saved by scvi-tools;
+  without an AnnData, latents and training raise a `ValueError`. `save` creates missing parent folders and returns the
+  folder it saved to: where a save with the same prefix already is, without `overwrite=True`, a new folder beside it
+  (`<dir_path>_<YYYYmmdd_HHMMSS>`) with a warning; `overwrite=True` replaces an earlier save's own files, its saved
+  AnnData included. Files a save would write that no earlier save wrote are never changed: the model goes to a new
+  folder beside them. `train()` on a loaded model raises a `ValueError` for categorical labels the model was not trained
+  on, and `train()` without `max_epochs` takes scvi-tools' number of epochs for the cells given to `load`. The no-GPU
+  warning of `accelerator='auto'` now says "using the CPU" (it is also given by `load`), and `train(devices=[i])` with
+  `accelerator='cpu'` says the accelerator is the CPU.
 
 ### Changed
 

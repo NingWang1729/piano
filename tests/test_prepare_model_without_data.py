@@ -112,3 +112,22 @@ def test_train_prepares_the_data_after_prepare_model(mode):
     assert_same_weights(pianist.model, prepared.model)
     if mode != 'piano':
         assert pianist.history == prepared.history
+
+
+def test_initialize_features_after_prepare_data_prepares_the_data_again(capsys):
+    # initialize_features() sets the training AnnDatas anew, so the dataset prepare_data() built on the earlier ones is
+    # stale: train() prepares the data again, and trains as a Composer that prepared it once
+    pianist = make_composer()
+    pianist.prepare_data()
+    stale_dataset = pianist.train_adataset
+    pianist.initialize_features()
+
+    assert not pianist.prepared_data
+    pianist.train()
+    assert pianist.prepared_data and pianist.train_adataset is not stale_dataset
+    assert 'Data not prepared' in capsys.readouterr().out
+
+    prepared_once = make_composer()
+    prepared_once.prepare_data()
+    prepared_once.train()
+    assert_same_weights(pianist.model, prepared_once.model)

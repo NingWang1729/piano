@@ -353,8 +353,9 @@ class Composer():
     exact = False
     # Composers pickled before history existed have none
     history = None
-    # Private switches of the model classes (piano.model): the folder under outdir that training writes its files to
-    # (None: outdir itself, their checkpoint_dir), and whether each epoch shows a progress bar (enable_progress_bar)
+    # Private output settings of the model classes (piano.model): the folder under outdir that training writes its
+    # files to (None: outdir itself, their checkpoint_dir), and whether each epoch shows a progress bar
+    # (enable_progress_bar)
     _checkpoint_subfolder = 'checkpoints'
     _show_progress_bar = True
 
@@ -1588,9 +1589,9 @@ class Composer():
             random weights. A checkpoint holds only the weights, so this also applies to model_epoch=-1.pt, the initial
             random weights saved with save_initial_weights or checkpoint_every_n_epochs.
             Training with an outdir saves model_last.pt (the last epoch's weights) always, and model_epochs=<N>.pt and
-            model_best.pt with checkpoint_epochs. Calling train() after loading one trains on from its weights, but as a
-            fine-tune: the optimizer state, the epoch count of the KL annealing schedule and the random state are not
-            saved, so the warm-up and the optimizer start again.
+            model_best.pt with checkpoint_epochs. Calling train() after loading one trains for more epochs, starting
+            from its weights, but as a fine-tune: the optimizer state, the epoch count of the KL annealing schedule and
+            the random state are not saved, so the warm-up and the optimizer start again.
         """
         # stacklevel=3 points the warning at the user's load_model(...): user -> load_model -> helper
         requested_device = device
@@ -2293,20 +2294,69 @@ class Composer():
         # obs and var are always the Composer's own: SparseCPU datasets read obs on every batch, so caller edits must not reach them
         return ad.AnnData(X=X, obs=adata.obs.copy(), var=adata.var.copy())
 
+    def _set_training_adatas(self, adatas, layer):
+        """
+        Set the training AnnDatas from adatas: as given in backed mode, else the Composer's own in-memory AnnDatas
+        (_build_training_adata), their counts read from layer (None: X). Any prepared training dataset is then stale, so
+        prepared_data becomes False and train() prepares the data again.
+        """
+        self.prepared_data = False
+        if self.memory_mode == 'backed':
+            self.adata = list(adatas)
+            return
+        self.adata = [self._build_training_adata(adata, layer) for adata in adatas]
+        self._holds_own_training_adatas = True
+
+    def _check_training_adatas_for_trained_model(self, adatas):
+        """
+        Raise a ValueError unless adatas can be the training AnnDatas of a Composer loaded with Composer.load (for the
+        model classes' load()): the query checks (memory mode, counts, layer, the model's genes, covariate columns). The
+        encodings stay the saved ones, so the creation checks that build them (every categorical covariate has labels)
+        are not run; _check_training_labels checks the labels before training.
+        """
+        for index, adata in enumerate(adatas):
+            if isinstance(adata, ad.AnnData):
+                self._check_adata_memory_mode_for_trained_model(adata, index)
+            self._check_query_adata(adata, self.memory_mode)
+
+    def _check_adata_memory_mode_for_trained_model(self, adata, index):
+        """
+        Raise a ValueError if the memory mode the Composer was saved in cannot use adata, with the fix for loading:
+        backed mode needs a backed AnnData, the other modes an in-memory one.
+        """
+        if self.memory_mode == 'backed' and not adata.isbacked:
+            raise ValueError(f"adata {index} is in memory, but the model was saved in memory_mode='backed', which "
+                             "reads the counts from the file: read it with ad.read_h5ad(path, backed='r')")
+        if self.memory_mode != 'backed' and adata.isbacked:
+            raise ValueError(f"adata {index} keeps its counts on disk, but the model was saved in "
+                             f"memory_mode='{self.memory_mode}': load it into memory first (adata.to_memory())")
+
+    def _check_training_labels(self):
+        """
+        Raise a ValueError if a categorical covariate column of the training AnnDatas holds labels the model was not
+        trained on (possible after the model classes' load() sets new training AnnDatas: the saved encoding would train
+        them as unlabeled) or, with exact=True, missing labels (as at creation). Cheap, so the model classes run it
+        before every train().
+        """
+        for index, adata in enumerate(self.adata):
+            for column, n_cells in self._get_unseen_categorical_values(adata.obs).items():
+                raise ValueError(f"adata {index}.obs['{column}'] has labels the model was not trained on (cells per "
+                                 f"label: {n_cells}). The model keeps the categories it was trained on, so training "
+                                 "cannot learn new ones: train a new model on all cells, or leave those cells out")
+            if self.exact:
+                self._check_exact_categorical_labels(adata)
+
     def initialize_features(self):
         """
-        Fix the training genes, all genes of the training AnnDatas (the same in each, checked at creation), keep the
-        Composer's own in-memory AnnDatas, and encode the covariates.
+        Fix the training genes, all genes of the training AnnDatas (the same in each, checked at creation), set the
+        training AnnDatas (_set_training_adatas), and encode the covariates.
         """
         print(f'Preparing data with all {self.adata[0].n_vars} genes of the training data')
         # A copy in the first AnnData's gene order, which saving the model needs (var_names.to_series()); backed datasets
         # read these genes in this order (BackedAnnDataset.set_var_subset)
         self.var_names = self.adata[0].var_names.copy()
-        if self.memory_mode != 'backed':
-            # The caller's AnnDatas hold the counts in the layer; the Composer's own, from an earlier call, in X
-            layer = None if self._holds_own_training_adatas else self.layer
-            self.adata = [self._build_training_adata(adata, layer) for adata in self.adata]
-            self._holds_own_training_adatas = True
+        # The caller's AnnDatas hold the counts in the layer; the Composer's own, from an earlier call, in X
+        self._set_training_adatas(self.adata, None if self._holds_own_training_adatas else self.layer)
         self.input_size = len(self.var_names)
 
         # Encode covariates
