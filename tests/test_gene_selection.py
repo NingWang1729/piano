@@ -137,36 +137,6 @@ def test_composer_keeps_no_removed_gene_argument(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Composers saved by piano 0.2, which kept the gene arguments, still load and embed queries
-# ---------------------------------------------------------------------------
-@pytest.mark.parametrize('gene_selection', ['hvgs', 'gene_set'])
-def test_composer_with_piano_0_2_gene_attributes_loads_and_embeds(gene_selection, tmp_path):
-    # Coverage (0.2 Composers had these attributes): a trained Composer given the gene attributes and arguments piano 0.2
-    # kept, as a 0.2 pickle holds them, is saved and loaded through Composer.load (with its unpickling allowlist); the
-    # attributes are not read any more
-    adata = make_adata()
-    pianist = make_composer(adata, tmp_path)
-    pianist.run_pipeline()
-    gene_set = gene_selection == 'gene_set'
-    old_arguments = {
-        'flavor': 'seurat_v3',
-        'n_top_genes': None if gene_set else 4096,
-        'hvg_batch_key': 'batch',
-        'geneset_path': write_gene_set(tmp_path, adata.var_names) if gene_set else None,
-    }
-    for name, value in old_arguments.items():
-        setattr(pianist, name, value)
-    pianist.gene_set_genes = adata.var_names.copy() if gene_set else None
-    pianist._init_params = {**pianist._init_params, **old_arguments}
-    pianist.save(tmp_path / 'pianist.pkl')
-
-    loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
-    assert loaded.n_top_genes == old_arguments['n_top_genes']
-    np.testing.assert_allclose(loaded.get_latent_representation(make_adata()), pianist.get_latent_representation(adata),
-                               rtol=1e-5, atol=1e-6)
-
-
-# ---------------------------------------------------------------------------
 # Training AnnDatas in memory share their counts (copy_adata=False, the default), without a warning (documented
 # instead); the Composer trains on all their genes, so nothing is subset
 # ---------------------------------------------------------------------------

@@ -580,13 +580,6 @@ def test_history_holds_float32_means_over_cells(tmp_path, name, training, n_cell
     assert pianist.history[f'{name}_loss'] == [sums['loss'] / np.float32(n_cells)]
 
 
-def test_history_is_none_in_a_composer_pickled_before_it_existed(tmp_path):
-    # Such a Composer has no history attribute of its own: it reads the class default
-    pianist = make_composer(tmp_path)
-    del pianist.history
-    assert pianist.history is None
-
-
 def test_early_stopping_compares_in_float32():
     # An ELBO one float32 step below the best improves on it by 2**-24, less than min_delta = 4e-8 in float64, but
     # adding min_delta in float32 rounds back to the best: no improvement, as in scvi-tools
@@ -652,20 +645,6 @@ def test_save_load_round_trip_with_gene_dispersion(tmp_path):
     pianist.save(tmp_path / 'pianist.pkl')
     loaded = Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=f'{pianist.checkpoint_path}/model_checkpoint.pt')
     assert loaded.dispersion == 'gene' and loaded.model.log_dispersion.shape == (N_GENES,)
-    assert np.allclose(loaded.get_latent_representation(make_adata()), latent, atol=1e-5)
-
-
-def test_composer_pickled_before_dispersion_existed_builds_one_per_gene_and_batch(tmp_path):
-    # A Composer pickled by an older version of piano has no dispersion attribute: Composer.load (through its
-    # allowlisted unpickler) fills in 'gene-batch', the only dispersion then, and rebuilds its model with it
-    pianist = make_composer(tmp_path)
-    pianist.run_pipeline()
-    latent = pianist.get_latent_representation()
-    del pianist.dispersion
-    pianist.save(tmp_path / 'pianist.pkl')
-    loaded = Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=f'{pianist.checkpoint_path}/model_checkpoint.pt')
-    assert 'dispersion' in loaded.__dict__ and loaded.dispersion == 'gene-batch'
-    assert loaded.model.dispersion == 'gene-batch' and loaded.model.log_dispersion.shape == (N_GENES, 2)
     assert np.allclose(loaded.get_latent_representation(make_adata()), latent, atol=1e-5)
 
 
@@ -763,15 +742,3 @@ def test_no_batches_error_in_scvi_mode_names_train_size(tmp_path):
     # training cells) would hold one, so the message names train_size among the fixes
     with pytest.raises(ValueError, match='no batches.*train_size'):
         make_composer(tmp_path, batch_size=190, drop_last=True)
-
-
-def test_composer_pickled_before_train_size_existed_trains_on_the_default_split(tmp_path):
-    # A Composer pickled by an older version lacks train_size: it loads as None, scVI's default split, as it trained.
-    # The state keeps its training AnnDatas (which pickles drop), so it can train
-    state = dict(make_composer(tmp_path, random_seed=3).__dict__)
-    del state['train_size']
-    state['_init_params'] = {name: value for name, value in state['_init_params'].items() if name != 'train_size'}
-    trainable = Composer.__new__(Composer)
-    trainable.__setstate__(state)
-    trainable.run_pipeline()
-    assert (len(trainable.train_indices), len(trainable.validation_indices)) == (180, 20)

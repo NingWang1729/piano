@@ -45,7 +45,7 @@ DEFAULTS = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'max_kld_weight':
             'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'lr': 2e-4, 'max_epochs': 50}
 # The default network of every mode since 0.3.0: 3 hidden layers of 256 units and 32 latent dimensions
 NETWORK = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32}
-# The default network of 0.2.x, which Composers saved then keep: 4 x 512, with 32 latent dimensions (PIANO mode) or 10
+# The default network of 0.2.x, passed explicitly below: 4 x 512, with 32 latent dimensions (PIANO mode) or 10
 OLD_NETWORKS = {'piano': {'n_hidden': 512, 'n_layers': 4, 'latent_size': 32},
                 'scvi': {'n_hidden': 512, 'n_layers': 4, 'latent_size': 10}}
 # Composer arguments of each mode (exact scVI mode needs a seed); the batch is a covariate in PIANO mode
@@ -92,8 +92,8 @@ def test_model_class_defaults_match_the_composer(model_class):
 
 @pytest.mark.parametrize('mode', list(OLD_NETWORKS))
 def test_saved_composer_keeps_its_network(tmp_path, mode):
-    # Coverage only (passes before the default changed): a Composer saved with the 0.2.x default network, here passed
-    # explicitly, loads with it, with or without the checkpoint. The pickle and checkpoint go to the temporary directory
+    # Coverage only (passes before the default changed): a Composer saved with a non-default network (0.2.x's, passed
+    # explicitly) loads with it, with or without the checkpoint. The pickle and checkpoint go to the temporary directory
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH, max_epochs=1,
                        deterministic=False, outdir=str(tmp_path), **MODE_KWARGS[mode], **OLD_NETWORKS[mode])
     pianist.run_pipeline()

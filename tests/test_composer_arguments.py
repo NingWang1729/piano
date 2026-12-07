@@ -106,19 +106,6 @@ def test_known_parameterizations_are_accepted(parameterization, tmp_path):
     assert pianist.parameterization == parameterization.lower()
 
 
-def test_loading_a_composer_with_an_unknown_parameterization_raises(tmp_path):
-    pianist = make_composer(tmp_path)
-    pianist.run_pipeline()
-
-    # A Composer pickled before the creation check could hold an unknown value
-    pianist.parameterization = 'mu_theta'
-    pianist.save(tmp_path / 'composer.pkl')
-
-    # Previously rebuilt the ksi-psi model with only a printed warning
-    with pytest.raises(ValueError, match="parameterization must be one of .* not 'mu_theta'"):
-        Composer.load(tmp_path / 'composer.pkl', model_checkpoint_path=tmp_path / 'checkpoints' / 'model_checkpoint.pt')
-
-
 # ---------------------------------------------------------------------------
 # adversarial: without categorical covariates the adversary has nothing to predict
 # ---------------------------------------------------------------------------

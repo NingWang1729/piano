@@ -340,23 +340,3 @@ def test_layer_composer_saves_and_loads(tmp_path):
 
     assert loaded.layer == 'counts'
     assert np.allclose(loaded.get_latent_representation(query), pianist.get_latent_representation(query), atol=1e-5)
-
-
-def test_composer_pickled_without_layer_loads_with_counts_from_x(tmp_path):
-    # A Composer pickled by an older version of piano has no layer attribute, and may hold attributes a current Composer
-    # no longer has: Composer.load (through its allowlisted unpickler) fills in layer=None, keeps the others, and queries
-    # read X
-    counts = make_counts()
-    pianist = train_composer(make_x_adata(counts), tmp_path)
-    del pianist.layer
-    del pianist._holds_own_training_adatas
-    pianist.retired_setting = 4096
-    pianist.save(tmp_path / 'pianist.pkl')
-
-    loaded = Composer.load(tmp_path / 'pianist.pkl')
-
-    assert 'layer' in loaded.__dict__ and loaded.layer is None
-    assert loaded._holds_own_training_adatas is False
-    assert loaded.retired_setting == 4096
-    query = make_x_adata(make_counts(seed=1), seed=1)
-    assert loaded.get_latent_representation(query).shape == (N_CELLS, loaded.model.latent_size)

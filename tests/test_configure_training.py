@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import inspect
-import pickle
 import re
 import warnings
 
@@ -465,18 +464,3 @@ def test_loaded_composer_cannot_set_train_size(tmp_path):
     with pytest.raises(ValueError, match=r"holds no training AnnData.*train_size"):
         loaded.configure_training(train_size=0.8)
     assert get_settings(loaded) == before
-
-
-def test_composer_pickled_before_newer_attributes_sets_settings(tmp_path):
-    # A Composer pickled by an older version lacks the attributes added since: layer, which the checks read, and
-    # checkpoint_epochs (piano 0.2.0) and train_size, which configure_training merges; they load as None
-    pianist = make_composer()
-    pianist.prepare_model()
-    state = pianist.__getstate__()
-    for name in ('layer', '_holds_own_training_adatas', 'dispersion', 'checkpoint_epochs', 'train_size'):
-        del state[name]
-    old = Composer.__new__(Composer)
-    old.__setstate__(pickle.loads(pickle.dumps(state)))
-    assert (old.checkpoint_epochs, old.train_size) == (None, None)
-    old.configure_training(max_epochs=5, outdir=str(tmp_path), device='cpu')
-    assert (old.max_epochs, old.outdir, old.checkpoint_epochs, old.train_size) == (5, str(tmp_path), None, None)

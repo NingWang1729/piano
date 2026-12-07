@@ -45,13 +45,6 @@ class EtudeSCVI(nn.Module):
     and a training step that compiles into one graph.
     """
 
-    # Models pickled before exact existed (within a Composer) were not exact
-    exact = False
-    # Models pickled before dispersion existed had one inverse dispersion per gene and batch
-    dispersion = 'gene-batch'
-    # Models pickled before has_batch_column existed read the batch from the augmented matrix
-    has_batch_column = True
-
     # Inverse dispersions this model has, and scvi-tools' others, which it could have later
     DISPERSIONS = ('gene-batch', 'gene')
     SCVI_ONLY_DISPERSIONS = ('gene-label', 'gene-cell')
