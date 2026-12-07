@@ -37,12 +37,13 @@ from piano import __version__
 from piano._settings import settings
 from piano._warnings import warn
 from piano.model import _files
-from piano.core.config import canonical_memory_mode
+from piano.core.adata_checks import check_adatas_for_trained_model, check_same_genes_as_model, check_training_labels
+from piano.core.config import canonical_memory_mode, variant_name
 from piano.core.devices import (
     LOAD_MEMORY_MODE_FALLBACK_WARNING, default_device, load_device, train_device, training_memory_mode,
 )
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
-from piano.utils.composer import Composer
+from piano.utils.composer import TRAINING_LABEL_CHECKS, Composer
 
 # scvi-tools' training plan keywords (train(plan_kwargs=...)) that the model classes take, and the Composer setting
 # each sets
@@ -304,7 +305,9 @@ class _ComposerModel:
         memory_mode = training_memory_mode(self._memory_mode, accelerator, device)
         self._check_training_memory_mode_unchanged(memory_mode)
         # Cheap, and needed after load(), whose AnnData may hold labels the model was not trained on
-        self._composer._check_training_labels()
+        composer = self._composer
+        check_training_labels(composer.adata, composer._config, composer._get_encodings(),
+                              TRAINING_LABEL_CHECKS.get(variant_name(composer._config.model), ()))
 
         # The Composer re-runs its creation checks on these settings and raises before changing anything
         self._composer.configure_training(
@@ -574,35 +577,17 @@ class _ComposerModel:
     def _set_adata(self, adata):
         """
         Set adata (an AnnData, a list of them, or None) as the model's AnnData and its Composer's training data, after
-        checking its genes (the same, in the same order) and the Composer's checks for a trained model
-        (_check_training_adatas_for_trained_model); nothing is written into it.
+        checking its genes (the same, in the same order) and the checks for a trained model
+        (check_adatas_for_trained_model); nothing is written into it.
         """
         self._adata = adata
         if adata is None:
             return
         adatas = list(adata) if isinstance(adata, (list, tuple)) else [adata]
         for index, one_adata in enumerate(adatas):
-            self._check_same_genes(one_adata, index)
-        self._composer._check_training_adatas_for_trained_model(adatas)
+            check_same_genes_as_model(one_adata, self._composer.var_names, index)
+        check_adatas_for_trained_model(adatas, self._composer._config, self._composer.var_names)
         self._composer._set_training_adatas(adatas, self._composer.layer)
-
-    def _check_same_genes(self, adata, index):
-        """
-        Raise a ValueError unless adata (the index-th) has the model's genes in the same order, naming the difference.
-        """
-        genes = self._composer.var_names
-        if adata.var_names.equals(genes):
-            return
-        missing = genes[~genes.isin(adata.var_names)]
-        extra = adata.var_names[~adata.var_names.isin(genes)]
-        if len(missing) > 0:
-            raise ValueError(f"adata {index} lacks {len(missing)} of the model's {len(genes)} genes, e.g. "
-                             f"{list(missing[:5])}: load needs the genes the model was trained on, in the same order")
-        if len(extra) > 0:
-            raise ValueError(f"adata {index} has {len(extra)} genes the model was not trained on, e.g. "
-                             f"{list(extra[:5])}: subset it to the model's genes, in the model's order, first")
-        raise ValueError(f"adata {index} has the model's genes in another order (or some twice): reorder them to the "
-                         "model's order first")
 
     @property
     def adata(self):

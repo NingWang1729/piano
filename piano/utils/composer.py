@@ -20,7 +20,6 @@ import copy
 import inspect
 import io
 import math
-import numbers
 import os
 import pickle
 import time
@@ -34,7 +33,6 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import torch
-from scipy.sparse import issparse
 from torch.cuda import nvtx
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 from tqdm import tqdm
@@ -42,11 +40,17 @@ from tqdm import tqdm
 from piano._warnings import warn
 from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
-from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates, get_unseen_values
-from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch, _read_stored_obs, _check_backed_view_keeps_cells
+from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates
+from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler
+from piano.core.adata_checks import (
+    categorical_argument, check_adata_memory_mode, check_exact_categorical_labels, check_is_anndata, check_one_adata,
+    check_query_adata, check_settings_fit_cells, check_training_adatas, class_sizes, format_unseen_values, query_obs,
+    unseen_categorical_values, unseen_sparse_categories, warn_missing_categorical_values,
+    warn_unseen_categorical_values, warn_unseen_sparse_categories,
+)
 from piano.core.config import (
-    LOSS_KEYS, Config, build_config, canonical_memory_mode, check_layer_memory_mode,
-    check_sparse_continuous_covariate_keys, variant_name, warn_creation_notes,
+    LOSS_KEYS, Config, build_config, canonical_memory_mode, check_sparse_continuous_covariate_keys, variant_name,
+    warn_creation_notes,
 )
 # Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
 from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: F401
@@ -59,7 +63,7 @@ from piano.core.random_state import loader_generator, seed_everything, seed_work
 from piano.core.torch_settings import matmul_precision, scvi_tools_backend_settings, set_deterministic
 from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics
 from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
-from piano.utils.preprocessing import _check_adata_has_layer, _get_counts_matrix
+from piano.utils.preprocessing import _get_counts_matrix
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
@@ -323,6 +327,21 @@ TRAINING_PLANS = {
     'scvi-exact': ExactScviTrainingPlan,
 }
 
+# Each variant's extra AnnData checks (piano.core.adata_checks), by variant name; a variant not listed has none. Exact
+# scVI mode needs one training AnnData and a label in every cell at creation (ADATA_CHECKS), and a label in every cell
+# of the training AnnDatas before each training of the model classes (TRAINING_LABEL_CHECKS)
+ADATA_CHECKS = {'scvi-exact': (check_one_adata, check_exact_categorical_labels)}
+TRAINING_LABEL_CHECKS = {'scvi-exact': (check_exact_categorical_labels,)}
+
+
+class _Encodings(NamedTuple):
+    """
+    The training encodings the AnnData checks read (piano.core.adata_checks): categorical (the Composer's
+    obs_encoding_dict) and sparse (its sparse_continuous_covariates_dict).
+    """
+    categorical: dict
+    sparse: dict
+
 
 class Composer():
     # Private output settings of the model classes (piano.model): the folder under outdir that training writes its
@@ -364,7 +383,7 @@ class Composer():
 
         # Training data: AnnData objects (read with read_h5ad(path, backed='r') for memory_mode='backed'). adata.X (or the
         # layer given by layer) holds raw counts, which must be finite and non-negative: in-memory counts are checked here,
-        # backed counts are not (see _check_adata)
+        # backed counts are not (see piano.core.adata_checks)
         adata: Union[ad.AnnData | List[ad.AnnData]],
 
         # Composer arguments
@@ -524,11 +543,9 @@ class Composer():
         if self.compile_model and self._requested_device.type == 'cpu':
             check_cpp_compiler()
         self._init_pipeline_flags()
+        check_training_adatas(adatas, self._config, ADATA_CHECKS.get(variant_name(self._config.model), ()))
         self._init_data_config(adatas)
-        self._check_same_training_genes()
-        self._init_stratify_column()
         self._init_results()
-        self._warn_unapplied_hvg_mask()
         warn_creation_notes(notes)
         self._check_settings_fit_cells(self._config)
         self.set_determinism()
@@ -543,7 +560,7 @@ class Composer():
         adatas = list(adata) if isinstance(adata, (list, tuple)) else [adata]
         assert len(adatas) > 0, 'adata must be an AnnData or non-empty list of AnnDatas'
         for index, one in enumerate(adatas):
-            Composer._check_is_anndata(one, index)
+            check_is_anndata(one, index)
         return adatas
 
     def _init_pipeline_flags(self):
@@ -553,25 +570,10 @@ class Composer():
         self.trained_model = False
 
     def _init_data_config(self, adatas):
-        """Set the training AnnDatas, checked with their covariate columns for the settings, and empty encodings."""
+        """Set the training AnnDatas (already checked) and empty encodings."""
         self.adata = adatas
         # The caller's AnnDatas, until initialize_features replaces them by the Composer's own (counts in X)
         self._holds_own_training_adatas = False
-        if self.exact and len(adatas) != 1:
-            raise ValueError("exact=True needs one AnnData, as scvi-tools trains on one (its categories in that AnnData's "
-                             "order): concatenate the training AnnDatas first")
-        for index, adata in enumerate(self.adata):
-            self._check_adata(adata, index)
-        for index, adata in enumerate(self.adata):
-            self._check_categorical_covariates(adata, index)
-            self._check_continuous_covariates(adata, index)
-            self._check_sparse_continuous_covariates(adata, index)
-        self._check_categorical_covariates_have_labels()
-        if self.exact:
-            self._check_exact_categorical_labels(self.adata[0])
-        # After the checks, so a column that raises does not also warn
-        for index, adata in enumerate(self.adata):
-            self._warn_missing_categorical_covariate_values(adata, index)
 
         # Encodings
         self.obs_encoding_dict = {}
@@ -585,428 +587,6 @@ class Composer():
         self.train_adataset = None
         self.train_adata_loader = None
 
-    def _check_exact_categorical_labels(self, adata):
-        """
-        Raise if a categorical covariate (batch_key included) has missing values or the unlabeled value: PIANO encodes
-        them as zeros, scvi-tools as a category of their own (or fails), so exact training cannot match. The unlabeled
-        value is also refused as an unused category of a pandas Categorical, which would get a code of its own.
-        """
-        for column in self.categorical_covariate_keys:
-            values = adata.obs[column]
-            categories = values.cat.categories.astype(str) if isinstance(values.dtype, pd.CategoricalDtype) else []
-            if values.isna().any() or (values.astype(str) == self.unlabeled).any() or self.unlabeled in categories:
-                raise ValueError(
-                    f"exact=True needs a label for every cell, but obs column '{column}' has missing values or the "
-                    f"unlabeled value '{self.unlabeled}' (as a value or a category), which scvi-tools treats differently: "
-                    f"fill them with a category of their own (or, if '{self.unlabeled}' is a real category, pass another "
-                    f"unlabeled)"
-                )
-
-    def _check_adata(self, adata, index, memory_mode=None):
-        """
-        Check one dataset for the memory mode (default: the Composer's), so unsupported inputs fail here rather than
-        during training or inference. index labels the dataset in error messages.
-
-        Composer takes AnnData objects only; reading files is left to the caller (e.g. the command line interface).
-        Backed mode keeps counts on disk, so it takes AnnDatas read with read_h5ad(path, backed='r'), whose obs and var
-        are in memory, and views of them that keep every cell in order (e.g. adata[:, genes]); a view that drops,
-        reorders or renames cells is refused, since cells are read by their position in the file. The other memory
-        modes need the counts in memory, so backed AnnDatas are refused rather than silently loaded whole.
-
-        An AnnData with zero cells is refused in every memory mode.
-
-        In-memory counts (adata.X, or the Composer's layer) are checked for NaN, infinite and negative values, after
-        checking that the layer exists. Backed counts are not checked, as that would read the whole file; invalid backed
-        counts fail at the first batch that holds them, with an error from torch.
-        """
-        self._check_is_anndata(adata, index)
-        self._check_adata_has_cells(adata, index)
-        if memory_mode is None:
-            memory_mode = self.memory_mode
-        self._check_adata_memory_mode(adata, index, memory_mode)
-        _check_adata_has_layer(adata, f'adata {index}', self.layer)
-        if adata.isbacked:
-            _check_backed_view_keeps_cells(adata, f'adata {index}')
-        else:
-            self._check_count_values(_get_counts_matrix(adata, self.layer), index, self.layer)
-
-    @staticmethod
-    def _check_is_anndata(adata, index):
-        """Raise a TypeError unless adata is an AnnData: the Composer reads no files."""
-        if not isinstance(adata, ad.AnnData):
-            raise TypeError(
-                f"adata {index} is a {type(adata).__name__}, but Composer takes AnnData objects: read the file first, "
-                "e.g. ad.read_h5ad(path), or ad.read_h5ad(path, backed='r') for memory_mode='backed'"
-            )
-
-    @staticmethod
-    def _check_adata_has_cells(adata, index):
-        """
-        Raise an error if adata has no cells. Without this check, a zero-cell training AnnData fails later with a message
-        about batches (when it is the only one) or with a RuntimeError from torch's one_hot during training, and a
-        zero-cell query fails with the same RuntimeError. Reads only n_obs, which backed AnnDatas also provide.
-        """
-        if adata.n_obs == 0:
-            raise ValueError(
-                f"adata {index} has no cells (n_obs is 0): remove it, or pass AnnDatas with at least one cell "
-                "(e.g. check the filter or subset that produced it)"
-            )
-
-    @staticmethod
-    def _check_adata_memory_mode(adata, index, memory_mode):
-        """
-        Raise an error if memory_mode cannot use adata: backed mode needs a backed AnnData, the other modes an in-memory
-        one. Reads no counts, so it is cheap enough to check the training AnnDatas again for another memory mode.
-        """
-        if memory_mode == 'backed' and not adata.isbacked:
-            raise ValueError(
-                f"adata {index} is in memory, but backed mode keeps counts on disk: read it with ad.read_h5ad(path, backed='r'), "
-                "or use memory_mode 'GPU', 'SparseGPU', 'CPU' or 'SparseCPU'"
-            )
-        if memory_mode != 'backed' and adata.isbacked:
-            raise ValueError(
-                f"adata {index} keeps its counts on disk, which memory_mode='{memory_mode}' cannot use: "
-                "use memory_mode='backed', or load it into memory first (e.g. adata.to_memory())"
-            )
-
-    @staticmethod
-    def _check_count_values(counts, index, layer):
-        """
-        Raise an error if counts (adata.X of adata index, or its layers[layer]) hold NaN, infinite or negative values,
-        which the count likelihood cannot model.
-
-        Without this check they fail at the first batch with an error from torch about the encoder's Normal distribution,
-        or, where sparse memory modes store counts as uint16, are silently turned into other counts (NaN to 0, -1 to 65535).
-        """
-        values = counts.data if issparse(counts) else np.asarray(counts)  # Sparse matrices: only the stored values; zeros are valid
-        if values.size == 0:
-            return
-
-        # NaN propagates through min and max, so two passes over the values find all three cases without copying them
-        lowest, highest = values.min(), values.max()
-        if np.isnan(lowest) or lowest < 0 or np.isinf(highest):
-            n_nan, n_inf, n_negative = np.isnan(values).sum(), np.isinf(values).sum(), (values < 0).sum()
-            source = 'X' if layer is None else f'layers[{layer!r}]'
-            raise ValueError(
-                f"adata {index}.{source} has {n_nan} NaN, {n_inf} infinite and {n_negative} negative values, but piano models counts, "
-                f"which must be finite and non-negative: check that adata.{source} holds raw counts, not normalized, log-transformed or scaled data"
-            )
-
-    def _check_categorical_covariates(self, adata, index):
-        """
-        Raise an error if a categorical_covariate_keys column is missing from adata.obs or mixes kinds of values, and
-        warn about columns that mix int and float values or whose float values are not whole numbers.
-
-        Without this check a missing column fails only later: training data in run_pipeline with a bare AssertionError,
-        query data with a bare KeyError from pandas. A column must hold one kind of value (number, str, bool, or one other
-        Python type such as bytes); missing values (NaN, None, pd.NA, NaT) and the unlabeled value (compared by str(), as
-        the encoding drops it) do not count as a kind, so [1, 2, 'Unknown'] is accepted.
-        """
-        for column in self.categorical_covariate_keys:
-            self._check_obs_has_column(adata, index, column, 'categorical_covariate_keys')
-            values = adata.obs[column]
-            value_types = self._get_categorical_covariate_value_types(values, self.unlabeled)
-            self._check_categorical_covariate_kinds(value_types, index, column)
-            self._warn_mixed_int_float_categorical_covariate(value_types, index, column)
-            self._warn_non_whole_float_categorical_covariate(values, index, column)
-
-    def _check_categorical_covariates_have_labels(self):
-        """
-        Raise an error if a categorical_covariate_keys column has no labeled values across all training AnnDatas: only
-        missing values (NaN, None, pd.NA) or the unlabeled value (compared by str(), as the encoding drops it).
-
-        Such a column has no categories to encode (missing values are encoded as unlabeled). Without this check, it
-        would fail in run_pipeline with a bare AssertionError from encode_categorical_covariates. Query data needs no
-        such check: its labels are those of the training data.
-        """
-        for column in self.categorical_covariate_keys:
-            # unique() of a pd.Categorical gives only the categories the cells use, so unused categories are no labels
-            has_labels = any(
-                str(value) != self.unlabeled for adata in self.adata for value in adata.obs[column].dropna().unique()
-            )
-            if not has_labels:
-                raise ValueError(
-                    f"Categorical covariate '{column}' has no labeled values in any training adata, only missing values "
-                    f"or the unlabeled value '{self.unlabeled}': label its cells, or remove it from categorical_covariate_keys"
-                )
-
-    def _warn_missing_categorical_covariate_values(self, adata, index):
-        """
-        Warn once per categorical_covariate_keys column of adata.obs that has missing values (NaN, None, pd.NA), with
-        their number of cells.
-
-        Missing values are encoded as the unlabeled value; cells holding the unlabeled value itself do not warn.
-        """
-        for column in self.categorical_covariate_keys:
-            n_missing = int(adata.obs[column].isna().sum())
-            if n_missing > 0:
-                warn(
-                    f"adata {index}.obs['{column}'] has {n_missing} missing values, encoded as unlabeled "
-                    f"('{self.unlabeled}'): fill them with '{self.unlabeled}' to silence this"
-                )
-
-    @staticmethod
-    def _get_categorical_covariate_value_types(values, unlabeled):
-        """
-        The Python types of the values of a categorical covariate column, each with one example value, in order of first
-        appearance. Missing values and values whose str() is the unlabeled value are left out. For a pd.Categorical,
-        only the categories the cells use are looked at, since unused categories do not reach the encoding.
-
-        Columns whose dtype (or categories' dtype) is not object hold one kind of value, and give no types.
-        """
-        if isinstance(values.dtype, pd.CategoricalDtype):
-            codes = values.cat.codes.to_numpy()
-            values = values.cat.categories[np.unique(codes[codes >= 0])]  # Codes of missing values are -1
-        if values.dtype != object:
-            return {}
-
-        # The type of every cell, not of unique() values: unique() hides True and 1.0 behind an equal 1
-        cells = values.dropna().to_numpy()
-        type_codes, unique_types = pd.factorize(np.array([type(value) for value in cells], dtype=object))
-        value_types = {}
-        for code, value_type in enumerate(unique_types):
-            # Only the distinct values of one type are converted with str(), to leave out the unlabeled value
-            labeled = [value for value in pd.unique(cells[type_codes == code]) if str(value) != unlabeled]
-            if labeled:
-                value_types[value_type] = labeled[0]
-        return value_types
-
-    @staticmethod
-    def _get_categorical_covariate_kind(value_type):
-        """
-        The kind of value a Python type holds in a categorical covariate: 'bool', 'number', 'str', or the type's name.
-
-        bool is tested first, since Python's bool is also a number.
-        """
-        if issubclass(value_type, (bool, np.bool_)):
-            return 'bool'
-        if issubclass(value_type, numbers.Number):
-            return 'number'
-        if issubclass(value_type, str):  # np.str_ is a subclass of str
-            return 'str'
-        return value_type.__name__
-
-    @staticmethod
-    def _check_categorical_covariate_kinds(value_types, index, column):
-        """
-        Raise an error if a categorical covariate column holds more than one kind of value (see
-        _get_categorical_covariate_kind), given its value types from _get_categorical_covariate_value_types.
-
-        Without this check such a column is used silently, but its categories depend on the types: values that look
-        alike share a label (1 and '1' are both '1') and equal values merge into one category (True into 1).
-        """
-        examples = {}
-        for value_type, example in value_types.items():
-            examples.setdefault(Composer._get_categorical_covariate_kind(value_type), example)
-        if len(examples) > 1:
-            found = ', '.join(f"{kind} (e.g. {example!r})" for kind, example in examples.items())
-            raise ValueError(
-                f"adata {index}.obs['{column}'] mixes value types in a categorical covariate: {found}. Values of different "
-                "types can share a category when they look alike (1 and '1') or are equal (1 and True), so the column must "
-                "hold one kind of value: relabel the values, or convert the column to one type, e.g. to str with "
-                f"adata.obs['{column}'].map(str, na_action='ignore'), which keeps missing values missing, "
-                "if values that look alike, such as 1 and '1', should be one category"
-            )
-
-    def _check_continuous_covariates(self, adata, index):
-        """
-        Raise an error if a continuous_covariate_keys column of adata.obs cannot be used by the model.
-
-        Sparse continuous covariates are a separate covariate type and are not checked here.
-        """
-        for column in self.continuous_covariate_keys:
-            self._check_obs_has_column(adata, index, column, 'continuous_covariate_keys')
-            values = adata.obs[column]
-            self._check_continuous_covariate_dtype(values, index, column)
-            self._check_continuous_covariate_values(values, index, column)
-
-    def _check_stratify_column(self, adata, index):
-        """
-        Raise an error if the stratify_column of adata.obs cannot give every cell a class label.
-        """
-        self._check_obs_has_column(adata, index, self.stratify_column, 'stratify_column')
-        self._check_stratify_labels(adata.obs[self.stratify_column], index, self.stratify_column)
-
-    @staticmethod
-    def _check_stratify_labels(values, index, column):
-        """
-        Raise an error if the stratify column has missing labels (NaN, None or pd.NA).
-
-        np.unique cannot sort str labels mixed with NaN, and fails with a bare TypeError; treating NaN as a class of its
-        own would instead give it its own samples_per_class quota and silently skew the sampling.
-        """
-        n_nan = int(values.isna().sum())
-        if n_nan > 0:
-            raise ValueError(
-                f"adata {index}.obs['{column}'] has {n_nan} NaN values, but stratified sampling needs a class for every cell: "
-                "fill them (e.g. with an 'unknown' class) or drop those cells"
-            )
-
-    @staticmethod
-    def _check_obs_has_column(adata, index, column, argument):
-        """
-        Raise an error if adata.obs has no column named column, which the argument names.
-
-        Without this check a missing column fails later with a bare KeyError from pandas, naming neither the AnnData nor
-        the argument.
-        """
-        if column not in adata.obs.columns:
-            raise ValueError(
-                f"adata {index}.obs has no column '{column}', which {argument} names: add the column or remove it from {argument}"
-            )
-
-    @staticmethod
-    def _warn_mixed_int_float_categorical_covariate(value_types, index, column):
-        """
-        Warn if a categorical covariate column holds both int and float values, given its value types from
-        _get_categorical_covariate_value_types.
-
-        Both are numbers, so the column is accepted, but equal values such as 1 and 1.0 share one category, labelled as
-        the value seen first. Runs after _check_categorical_covariate_kinds, so a bool here is never mixed with numbers.
-        """
-        # One example of each, if any: ints (np.int64 included) are Integral, floats (np.float32 included) Real only
-        int_examples = [example for value_type, example in value_types.items() if issubclass(value_type, numbers.Integral)]
-        float_examples = [
-            example for value_type, example in value_types.items()
-            if issubclass(value_type, numbers.Real) and not issubclass(value_type, numbers.Integral)
-        ]
-        if int_examples and float_examples:
-            warn(
-                f"adata {index}.obs['{column}'] is a categorical covariate that mixes int and float values (e.g. "
-                f"{int_examples[0]!r} and {float_examples[0]!r}): equal values such as 1 and 1.0 share one category, "
-                "labelled as the value seen first; convert the column to one type (e.g. all int, or all str) to make the "
-                "labels explicit"
-            )
-
-    @staticmethod
-    def _warn_non_whole_float_categorical_covariate(values, index, column):
-        """
-        Warn if a float categorical covariate column (or a categorical with float categories) holds values that are not
-        whole numbers.
-
-        Such a column usually measures a quantity, but each distinct value is still used as its own category. Whole-number
-        floats (e.g. 1.0, 2.0) are often integer labels stored as floats and give no warning, nor do missing values.
-        """
-        dtype = values.cat.categories.dtype if isinstance(values.dtype, pd.CategoricalDtype) else values.dtype
-        if not pd.api.types.is_float_dtype(dtype):
-            return
-        distinct = np.unique(values.dropna().to_numpy(dtype=np.float64))
-        if (distinct != np.floor(distinct)).any():
-            warn(
-                f"adata {index}.obs['{column}'] is used as a categorical covariate but holds {len(distinct)} distinct float "
-                "values that are not all whole numbers, each used as its own category: if it measures a quantity, pass it "
-                "in continuous_covariate_keys instead"
-            )
-
-    @staticmethod
-    def _check_continuous_covariate_dtype(values, index, column, categorical_alternative=True):
-        """
-        Raise an error if a continuous covariate column does not hold real numbers: float or int, nullable included.
-
-        Bool and categorical columns hold categories, not measured numbers, and object and string columns fail in torch
-        when the dataset is built, even when their values look like numbers.
-
-        By default the error suggests using the column as a categorical covariate instead. Pass
-        categorical_alternative=False for a column that cannot become one, such as the value column of a sparse
-        continuous covariate, so the error only suggests converting it to numbers.
-        """
-        dtype = values.dtype
-        is_bool = pd.api.types.is_bool_dtype(dtype)
-        if pd.api.types.is_numeric_dtype(dtype) and not is_bool and not pd.api.types.is_complex_dtype(dtype):
-            return
-        if not categorical_alternative:
-            fix = "convert the column to numbers (e.g. with pd.to_numeric, or .astype(float) for bool)"
-        elif is_bool:
-            fix = "use it as a categorical covariate (categorical_covariate_keys)"
-        else:
-            fix = "convert the column (e.g. with pd.to_numeric) or use it as a categorical covariate (categorical_covariate_keys)"
-        raise ValueError(f"adata {index}.obs['{column}'] has dtype {dtype}, but continuous covariates must be numbers (float or int): {fix}")
-
-    @staticmethod
-    def _check_continuous_covariate_values(values, index, column):
-        """
-        Raise an error if a continuous covariate column holds NaN or infinite values, which the model cannot use.
-
-        Without this check one NaN makes every loss NaN from the first epoch, and training fails with an error from torch
-        about the encoder's Normal distribution, or with no best model to save.
-        """
-        # Covariates are used as float32, so values beyond its range count as infinite too (reported below rather than as
-        # numpy's overflow warning); missing values (pd.NA) count as NaN
-        with np.errstate(over='ignore'):
-            float_values = values.to_numpy(dtype=np.float32, na_value=np.nan)
-        n_nan, n_inf = np.isnan(float_values).sum(), np.isinf(float_values).sum()
-        if n_nan > 0 or n_inf > 0:
-            raise ValueError(
-                f"adata {index}.obs['{column}'] has {n_nan} NaN and {n_inf} infinite values, but continuous covariates "
-                "must be finite: fill or remove the cells with missing values, or drop the column from the covariate keys"
-            )
-
-    def _check_sparse_continuous_covariates(self, adata, index):
-        """
-        Raise an error if a sparse_continuous_covariate_keys pair of adata.obs cannot be used by the model.
-
-        Both the category and the value column must exist, and the value column must hold real numbers (float or int,
-        nullable included) that are finite in every cell, whatever its category. The category column may hold any labels:
-        its values (NaN or unseen categories) are not checked here; they are handled separately.
-        """
-        for category_column, value_column in self.sparse_continuous_covariate_keys:
-            self._check_obs_has_column(adata, index, category_column, 'sparse_continuous_covariate_keys')
-            self._check_obs_has_column(adata, index, value_column, 'sparse_continuous_covariate_keys')
-            # The values are used as float32 like continuous covariates, so they share the dtype and the NaN and infinity
-            # checks, dtype first as for continuous covariates. The value column cannot become a categorical covariate, so
-            # the dtype error does not suggest it
-            values = adata.obs[value_column]
-            self._check_continuous_covariate_dtype(values, index, value_column, categorical_alternative=False)
-            self._check_continuous_covariate_values(values, index, value_column)
-
-    def _check_same_training_genes(self):
-        """
-        Raise a ValueError if the training AnnDatas do not all have the same genes in the same order, which training on
-        all their genes needs: no gene would be left out silently, and every AnnData is read in the same gene order.
-        """
-        for index, adata in enumerate(self.adata[1:], start=1):
-            if not adata.var_names.equals(self.adata[0].var_names):
-                raise ValueError(
-                    f"adata {index} has other genes than adata 0, or the same genes in another order, but the Composer "
-                    "trains on all genes of the training AnnDatas: subset every AnnData to the same genes in the same "
-                    "order, e.g. adata = adata[:, genes].copy() (for a backed AnnData, the view adata[:, genes])"
-                )
-
-    def _warn_unapplied_hvg_mask(self):
-        """
-        Warn once if a training AnnData marks some genes as not highly variable (a boolean var['highly_variable'] column
-        with at least one False): the Composer trains on all its genes, not only those marked. A column of another dtype
-        (e.g. strings) is not read as a mask and gives no warning.
-        """
-        masked = [index for index, adata in enumerate(self.adata) if self._has_unapplied_hvg_mask(adata)]
-        if not masked:
-            return
-        which = f'AnnData {masked[0]} has' if len(masked) == 1 else f'AnnDatas {masked} have'
-        warn(
-            f"Training {which} a boolean var['highly_variable'] column with False values, but the Composer trains on all "
-            f"{self.adata[0].n_vars} genes of the AnnDatas it is given: to train on the highly variable genes only, subset "
-            "first, e.g. adata = adata[:, adata.var['highly_variable']].copy() (for a backed AnnData, the view "
-            "adata[:, adata.var['highly_variable']])"
-        )
-
-    @staticmethod
-    def _has_unapplied_hvg_mask(adata):
-        """Return True if adata.var has a boolean 'highly_variable' column with some False values."""
-        if 'highly_variable' not in adata.var:
-            return False
-        mask = adata.var['highly_variable']
-        return pd.api.types.is_bool_dtype(mask) and not mask.all()
-
-    def _init_stratify_column(self):
-        """
-        Check the stratify_column of every training AnnData: the training datasets read class labels from it even when
-        samples_per_class is None, so a missing column or missing labels are reported now, naming the AnnData, instead
-        of as a bare KeyError or TypeError later.
-        """
-        if self.stratify_column is not None:
-            for index, adata in enumerate(self.adata):
-                self._check_stratify_column(adata, index)
-
     def _init_results(self):
         """Set what building and training the model fill in: none yet."""
         self.model = None
@@ -1019,46 +599,19 @@ class Composer():
 
     def _check_settings_fit_cells(self, config):
         """
-        Raise if the training settings of config do not fit the training AnnDatas' cells: an epoch without minibatches,
-        or, in scVI mode, a last training minibatch of 1 cell or no validation cells for early_stopping and
-        checkpoint_epochs to score. Run at creation, at every change of settings while the AnnDatas are held, and when
-        training starts.
+        Raise if the training settings of config do not fit the training AnnDatas' cells (check_settings_fit_cells). Run
+        at creation, at every change of settings while the AnnDatas are held, and when training starts.
         """
-        plan = TRAINING_PLANS[variant_name(config.model)]
-        training, drop_last = config.training, config.data.drop_last
         n_cells = sum(adata.n_obs for adata in self.adata)
-        self._check_epoch_has_batches(config, n_cells)
-        plan.check_last_training_batch(n_cells, training.train_size, training.batch_size, drop_last)
-        plan.check_validation_cells(n_cells, training.train_size, training.batch_size, drop_last,
-                                    training.early_stopping, config.output.checkpoint_epochs)
+        # Classes are counted only for stratified sampling, the only reader of their sizes
+        sizes = None
+        if config.data.samples_per_class is not None:
+            sizes = class_sizes(self.adata, config.data.stratify_column)
+        check_settings_fit_cells(config, n_cells, sizes)
 
-    def _check_epoch_has_batches(self, config, n_cells):
-        """
-        Raise an error if a training epoch of config's settings would have no batches of batch_size cells out of the
-        n_cells training cells, e.g. fewer cells than batch_size with drop_last=True (in scVI mode, fewer training cells
-        of the split by train_size).
-
-        Training would otherwise fail with a ZeroDivisionError in the annealing schedule, or train nothing. The count
-        needs only obs, so it is checked with the training sampler's own counting, before data preparation.
-        """
-        data, batch_size, train_size = config.data, config.training.batch_size, config.training.train_size
-        # The cells an epoch draws from: in scVI mode only the training cells of scVI's split
-        n_cells = TRAINING_PLANS[variant_name(config.model)].count_training_cells(
-            n_cells, train_size, batch_size, data.drop_last)
-        class_sizes = None
-        if data.samples_per_class is not None:
-            # Classes are matched by name across the training AnnDatas, as in the concatenated training dataset
-            labels = np.concatenate([adata.obs[data.stratify_column].to_numpy() for adata in self.adata])
-            class_sizes = np.unique(labels, return_counts=True)[1]
-        n_cells_per_epoch = count_cells_per_epoch(n_cells, class_sizes, data.samples_per_class)
-        # In scVI mode, a larger training fraction also gives more cells
-        fixes = ('lower batch_size, raise train_size or set drop_last=False' if config.model.mode == 'scvi'
-                 else 'lower batch_size or set drop_last=False')
-        if count_batches(n_cells_per_epoch, batch_size, data.drop_last) == 0:
-            raise ValueError(
-                f"Training would have no batches: an epoch draws {n_cells_per_epoch} cells, fewer than batch_size={batch_size} "
-                f"with drop_last={data.drop_last}: {fixes} (or raise samples_per_class with stratified sampling)"
-            )
+    def _get_encodings(self):
+        """The Composer's training encodings (from initialize_features) as the AnnData checks read them."""
+        return _Encodings(categorical=self.obs_encoding_dict, sparse=self.sparse_continuous_covariates_dict)
 
     def _state_without_data(self):
         """
@@ -1283,15 +836,16 @@ class Composer():
         memory_mode = self._get_inference_memory_mode(memory_mode)
         if adata is not None:
             # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
-            self._check_query_adata(adata, memory_mode)
-            self._warn_unseen_sparse_categories(
-                self._get_unseen_sparse_categories(adata),
+            check_query_adata(adata, self._config, self.var_names, memory_mode)
+            warn_unseen_sparse_categories(
+                unseen_sparse_categories(adata, self._config, self._get_encodings()),
                 "their cells are encoded as zeros in every column of this covariate, i.e. as untreated; the latent "
                 "representation does not use covariates, so it is not affected",
             )
             # E.g. the batch of a new dataset mapped onto a trained reference: the encoder sees the counts alone
-            self._warn_unseen_categorical_values(
-                self._get_unseen_categorical_values(self._get_query_obs(adata, memory_mode)),
+            warn_unseen_categorical_values(
+                unseen_categorical_values(query_obs(adata, memory_mode), self._config, self._get_encodings()),
+                self._config,
                 f"their cells are encoded as unlabeled ('{self.unlabeled}': zeros in every column of this covariate); the "
                 "latent representation does not use covariates, so it is not affected",
             )
@@ -1356,89 +910,10 @@ class Composer():
         if mc_samples < 0:
             raise ValueError(f"mc_samples must be 0 (posterior mean) or a positive number of posterior draws, not {mc_samples}")
 
-    def _get_unseen_sparse_categories(self, adata):
-        """
-        Return {category column: {unseen value: number of cells}} for the sparse continuous covariate category columns
-        of adata.obs that have values not seen in training, which the SparseCPU dataset encodes as zeros (untreated).
-
-        :raises ValueError: If adata.obs has no category column of sparse_continuous_covariate_keys.
-        """
-        unseen = {}
-        for (category_column, _) in self.sparse_continuous_covariate_keys:
-            # This runs before _get_adataset checks the query, so it raises the same missing-column error itself
-            self._check_obs_has_column(adata, 'query', category_column, 'sparse_continuous_covariate_keys')
-            _, encoding_dict = self.sparse_continuous_covariates_dict[category_column]
-            unseen_values = get_unseen_values(adata.obs[category_column], list(encoding_dict))
-            if unseen_values:
-                unseen[category_column] = unseen_values
-        return unseen
-
-    @staticmethod
-    def _format_unseen_values(column, unseen_values, argument='sparse_continuous_covariate_keys'):
-        """
-        Describe the unseen values of one column with their numbers of cells, values sorted by str(); argument names the
-        Composer argument the column comes from.
-        """
-        descriptions = []
-        for value, n_cells in sorted(unseen_values.items(), key=lambda item: str(item[0])):
-            if pd.isna(value):
-                value_text = 'NaN (missing)'
-            else:
-                # Numpy scalars are shown as Python values, e.g. 3 rather than np.int64(3)
-                value_text = repr(value.item() if isinstance(value, np.generic) else value)
-            descriptions.append(f"{value_text}: {n_cells} cells")
-        return f"column '{column}' of {argument} has values not seen in training ({', '.join(descriptions)})"
-
-    def _warn_unseen_sparse_categories(self, unseen, consequence):
-        """Warn once per column of unseen (from _get_unseen_sparse_categories); consequence says what this means for the caller."""
-        for column, unseen_values in unseen.items():
-            warn(f"adata.obs {self._format_unseen_values(column, unseen_values)}: {consequence}")
-
-    def _categorical_argument(self, column):
-        """The Composer argument a categorical covariate column comes from: batch_key in scVI mode for the batch."""
-        return 'batch_key' if self.mode == 'scvi' and column == self.batch_key else 'categorical_covariate_keys'
-
-    def _get_unseen_categorical_values(self, obs):
-        """
-        Return {column: {unseen value: number of cells}} for the categorical covariate columns of obs (in scVI mode also
-        batch_key) holding values not seen in training, which the dataset encodes as the unlabeled value (zeros in
-        every column of the covariate). Missing values are not counted: they are unlabeled anyway, and
-        _warn_missing_categorical_covariate_values reports them.
-
-        obs is what the query dataset will encode (from _get_query_obs, after _check_query_adata): in backed mode the obs
-        stored in the file, not the in-memory adata.obs.
-
-        :raises ValueError: If obs has no such column, which the query checks miss only when a backed query's column was
-            added in memory but not written to its file.
-        """
-        unseen = {}
-        for column in self.categorical_covariate_keys:
-            if column not in obs.columns:
-                raise ValueError(
-                    f"The query's file has no column '{column}' in obs (which {self._categorical_argument(column)} "
-                    f"names): backed mode reads obs from the file, so write the column to the file first"
-                )
-            values = obs[column]
-            # Each distinct value is matched by its str(), as the encoding's labels are (categorical_labels); the
-            # unlabeled value itself is a training label
-            unseen_uniques = [value for value in values.dropna().unique() if str(value) not in self.obs_encoding_dict[column]]
-            if unseen_uniques:
-                n_cells = values.value_counts()
-                unseen[column] = {value: int(n_cells[value]) for value in unseen_uniques}
-        return unseen
-
-    def _warn_unseen_categorical_values(self, unseen, consequence):
-        """Warn once per column of unseen (from _get_unseen_categorical_values); consequence says what this means."""
-        for column, unseen_values in unseen.items():
-            warn(
-                f"adata.obs {self._format_unseen_values(column, unseen_values, self._categorical_argument(column))}: "
-                f"{consequence}"
-            )
-
     def _check_unseen_categorical_values_not_used(self, unseen, covariates):
         """
         Raise if the counterfactual would decode cells with a categorical value not seen in training (unseen, from
-        _get_unseen_categorical_values). The decoder would see those cells as unlabeled, not as their own category.
+        unseen_categorical_values). The decoder would see those cells as unlabeled, not as their own category.
 
         This happens for each column that covariates leaves as it is: covariates=None, or a dict without that column.
         It does not happen with covariates='marginal' (which replaces every categorical covariate) or a dict that sets
@@ -1453,7 +928,7 @@ class Composer():
             if column in replaced_columns:
                 continue
             problems.append(
-                f"adata.obs {self._format_unseen_values(column, unseen_values, self._categorical_argument(column))}, "
+                f"adata.obs {format_unseen_values(column, unseen_values, categorical_argument(self._config, column))}, "
                 f"and covariates does not replace this covariate, so those cells would be decoded as unlabeled "
                 f"('{self.unlabeled}'), not as their own category; pass covariates='marginal' or "
                 f"{{'{column}': <a training label, or 'marginal'>}} to replace it, or relabel those cells"
@@ -1553,17 +1028,18 @@ class Composer():
         check_sparse_continuous_covariate_keys(self.sparse_continuous_covariate_keys, memory_mode)  # The decoder needs the covariates the model was trained with
         if adata is not None:
             # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
-            self._check_query_adata(adata, memory_mode)
-            unseen = self._get_unseen_sparse_categories(adata)
-            unseen_categorical = self._get_unseen_categorical_values(self._get_query_obs(adata, memory_mode))
+            check_query_adata(adata, self._config, self.var_names, memory_mode)
+            encodings = self._get_encodings()
+            unseen = unseen_sparse_categories(adata, self._config, encodings)
+            unseen_categorical = unseen_categorical_values(query_obs(adata, memory_mode), self._config, encodings)
             # Both checks raise before any warning, and before the query dataset is built (e.g. copied to the GPU)
             self._check_unseen_sparse_categories_not_used(unseen, covariates)
             self._check_unseen_categorical_values_not_used(unseen_categorical, covariates)
-            self._warn_unseen_sparse_categories(
+            warn_unseen_sparse_categories(
                 unseen, "their original category is replaced by the counterfactual values in covariates, so it is not used",
             )
-            self._warn_unseen_categorical_values(
-                unseen_categorical,
+            warn_unseen_categorical_values(
+                unseen_categorical, self._config,
                 "their original value is replaced by the counterfactual values in covariates, so it is not used",
             )
 
@@ -1588,7 +1064,7 @@ class Composer():
 
     def _check_unseen_sparse_categories_not_used(self, unseen, covariates):
         """
-        Raise if a column of unseen (from _get_unseen_sparse_categories) keeps the cells' original covariate: covariates
+        Raise if a column of unseen (from unseen_sparse_categories) keeps the cells' original covariate: covariates
         is None, 'marginal' (which averages categorical covariates only) or a dict without that column, as in
         _encode_counterfactual_covariates. Those cells would be decoded as untreated.
         """
@@ -1599,7 +1075,7 @@ class Composer():
             if column in replaced_columns:
                 continue
             problems.append(
-                f"adata.obs {self._format_unseen_values(column, unseen_values)}, and covariates does not replace this "
+                f"adata.obs {format_unseen_values(column, unseen_values)}, and covariates does not replace this "
                 f"covariate, so those cells would be encoded as zeros in every column of it, i.e. as untreated; pass "
                 f"covariates={{'{column}': {{category: value}}}} or {{'{column}': {{}}}} to replace it, or drop or "
                 f"relabel those cells"
@@ -1822,15 +1298,6 @@ class Composer():
     # ======================
     # Plumbing: Internal API
     # ======================
-    def _check_query_has_model_genes(self, adata):
-        """Raise a ValueError if query AnnData adata is missing some of the model's genes (var_names)."""
-        missing = self.var_names.difference(adata.var_names)
-        if len(missing) > 0:
-            raise ValueError(
-                f"adata query is missing {len(missing)} of the {len(self.var_names)} selected genes, e.g. "
-                f"{list(missing[:5])}: a query must have all of the model's genes (Composer.var_names)"
-            )
-
     def _is_sharing_counts(self, adata):
         """
         Return True if the Composer can use the counts of training AnnData adata as they are instead of copying them:
@@ -1863,45 +1330,6 @@ class Composer():
             return
         self.adata = [self._build_training_adata(adata, layer) for adata in adatas]
         self._holds_own_training_adatas = True
-
-    def _check_training_adatas_for_trained_model(self, adatas):
-        """
-        Raise a ValueError unless adatas can be the training AnnDatas of a Composer loaded with Composer.load (for the
-        model classes' load()): the query checks (memory mode, counts, layer, the model's genes, covariate columns). The
-        encodings stay the saved ones, so the creation checks that build them (every categorical covariate has labels)
-        are not run; _check_training_labels checks the labels before training.
-        """
-        for index, adata in enumerate(adatas):
-            if isinstance(adata, ad.AnnData):
-                self._check_adata_memory_mode_for_trained_model(adata, index)
-            self._check_query_adata(adata, self.memory_mode)
-
-    def _check_adata_memory_mode_for_trained_model(self, adata, index):
-        """
-        Raise a ValueError if the memory mode the Composer was saved in cannot use adata, with the fix for loading:
-        backed mode needs a backed AnnData, the other modes an in-memory one.
-        """
-        if self.memory_mode == 'backed' and not adata.isbacked:
-            raise ValueError(f"adata {index} is in memory, but the model was saved in memory_mode='backed', which "
-                             "reads the counts from the file: read it with ad.read_h5ad(path, backed='r')")
-        if self.memory_mode != 'backed' and adata.isbacked:
-            raise ValueError(f"adata {index} keeps its counts on disk, but the model was saved in "
-                             f"memory_mode='{self.memory_mode}': load it into memory first (adata.to_memory())")
-
-    def _check_training_labels(self):
-        """
-        Raise a ValueError if a categorical covariate column of the training AnnDatas holds labels the model was not
-        trained on (possible after the model classes' load() sets new training AnnDatas: the saved encoding would train
-        them as unlabeled) or, with exact=True, missing labels (as at creation). Cheap, so the model classes run it
-        before every train().
-        """
-        for index, adata in enumerate(self.adata):
-            for column, n_cells in self._get_unseen_categorical_values(adata.obs).items():
-                raise ValueError(f"adata {index}.obs['{column}'] has labels the model was not trained on (cells per "
-                                 f"label: {n_cells}). The model keeps the categories it was trained on, so training "
-                                 "cannot learn new ones: train a new model on all cells, or leave those cells out")
-            if self.exact:
-                self._check_exact_categorical_labels(adata)
 
     def initialize_features(self):
         """
@@ -2084,7 +1512,7 @@ class Composer():
         if self.adata is not None:
             self._check_settings_fit_cells(config)
             for index, adata in enumerate(self.adata):
-                self._check_adata_memory_mode(adata, index, config.data.memory_mode)
+                check_adata_memory_mode(adata, index, config.data.memory_mode)
         return config
 
     def _set_config(self, config):
@@ -2462,7 +1890,7 @@ class Composer():
     ):
         """
         Dataset over adata (the training data if None) in memory_mode. checked=True skips the query checks, which the
-        caller has already run with _check_query_adata.
+        caller has already run with check_query_adata.
         """
         if not self.initialized_features:
             print("Warning: Features not initialized. Calling self.initialize_features()")
@@ -2474,9 +1902,9 @@ class Composer():
             return self._get_training_adataset(memory_mode)
 
         if not checked:
-            self._check_query_adata(adata, memory_mode)
+            check_query_adata(adata, self._config, self.var_names, memory_mode)
         # After the checks, so a query that raises does not also warn
-        self._warn_missing_categorical_covariate_values(adata, 'query')
+        warn_missing_categorical_values(adata, 'query', self._config)
 
         # Update memory mode
         prev_memory_mode = self.memory_mode
@@ -2505,33 +1933,6 @@ class Composer():
 
         return adataset
 
-    def _check_query_adata(self, adata, memory_mode):
-        """
-        Check a query adata with the same checks as training data, for memory_mode (already resolved), before any
-        dataset is built or any state changes.
-        """
-        check_layer_memory_mode(self.layer, memory_mode)  # First: a backed query cannot read the layer, whatever adata is
-        self._check_adata(adata, 'query', memory_mode)
-        # The query must have every training gene, checked here so the message is the same in every memory mode
-        # (backed's BackedAnnDataset.set_var_subset stays as a fallback for the dataset used on its own)
-        self._check_query_has_model_genes(adata)
-        # Also for get_latent_representation, which does not use covariates: the user is responsible for valid data
-        self._check_categorical_covariates(adata, 'query')
-        self._check_continuous_covariates(adata, 'query')
-        # Every cell, also those whose category was not seen in training, so one rule covers training and query data
-        # (how unseen categories are treated is a separate question)
-        self._check_sparse_continuous_covariates(adata, 'query')
-
-    @staticmethod
-    def _get_query_obs(adata, memory_mode):
-        """
-        The obs a query dataset for adata will encode, without building the dataset: in backed mode the obs stored in
-        adata's file (BackedAnnDataset reopens the file, so in-memory changes to adata.obs are not used), else adata.obs.
-        """
-        if memory_mode != 'backed':
-            return adata.obs
-        return _read_stored_obs(backed_h5ad_path(adata))
-
     def _get_training_adataset(
         self,
         memory_mode: Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'],
@@ -2547,7 +1948,7 @@ class Composer():
 
         # Only the memory mode is checked again: the counts were checked when the Composer was created
         for index, adata in enumerate(self.adata):
-            self._check_adata_memory_mode(adata, index, memory_mode)
+            check_adata_memory_mode(adata, index, memory_mode)
         return self._build_training_adataset(memory_mode)
 
     def _check_training_adata_kept(self):

@@ -30,6 +30,7 @@ import scipy.sparse as sp
 import torch
 
 from piano import Composer
+from piano.core.adata_checks import unseen_categorical_values
 
 N_CELLS = 200
 N_GENES = 30
@@ -178,7 +179,7 @@ def test_missing_values_are_not_reported_as_unseen(pianist, missing):
 def test_unseen_cells_are_exactly_those_encoded_as_unlabeled(pianist):
     # The check and the dataset's encoding agree: the reported cells, and only they, get zeros in every batch column
     query = make_query(unseen=(('multiome', 12),))
-    unseen = pianist._get_unseen_categorical_values(query.obs)
+    unseen = unseen_categorical_values(query.obs, pianist._config, pianist._get_encodings())
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         covariates = pianist._get_adataset(query, 'CPU').aug_data.numpy()  # Covariates only; genes are stacked per batch

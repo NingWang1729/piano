@@ -16,23 +16,16 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Training plans: how a Composer trains its model, one class per recipe, chosen by the Composer's variant (TRAINING_PLANS
-in piano.utils.composer). A plan provides
+in piano.utils.composer). A plan provides train(composer, early_stopping_metric): train the Composer's model (called by
+Composer.train).
 
-- count_training_cells(n_cells, train_size, batch_size, drop_last): how many of the n_cells training cells an epoch
-  draws from;
-- check_last_training_batch(n_cells, train_size, batch_size, drop_last): raise if the plan's split leaves a last
-  training minibatch it cannot train on (at creation and in Composer.configure_training);
-- check_validation_cells(n_cells, train_size, batch_size, drop_last, early_stopping, checkpoint_epochs): raise if these
-  settings need validation cells that the plan's split of n_cells cells cannot give (at creation and in
-  Composer.configure_training);
-- train(composer, early_stopping_metric): train the Composer's model (called by Composer.train).
-
-The mode's defaults and the checks of setting values alone are piano.core.config's. Plans hold no state: their methods
-are static or class methods and read the Composer's settings and data, which the Composer keeps. So a Composer looks
-its plan up from its settings (TRAINING_PLANS), and a Composer pickle holds no plan: pickles stay small and need no new
-unpickling allowlist entry. Class methods call the plan's other methods through cls, so a subclass's override runs
-(ExactScviTrainingPlan overrides the hooks training_context and loaders). Data and inference rules (the categorical
-covariates, the encoding of categories, inference) stay in the Composer, and inference never calls a plan.
+The mode's defaults and the checks of setting values alone are piano.core.config's; the checks of the settings against
+the number of training cells (scVI mode's split included) are piano.core.adata_checks'. Plans hold no state: their
+methods are static or class methods and read the Composer's settings and data, which the Composer keeps. So a Composer
+looks its plan up from its settings (TRAINING_PLANS), and a Composer pickle holds no plan: pickles stay small and need
+no new unpickling allowlist entry. Class methods call the plan's other methods through cls, so a subclass's override
+runs (ExactScviTrainingPlan overrides the hooks training_context and loaders). Data and inference rules (the
+categorical covariates, the encoding of categories, inference) stay in the Composer, and inference never calls a plan.
 The plans call the Composer's helpers (checkpoints, loaders, printing) through the Composer instance, also those whose
 bodies are here (composer._initialize_training(), composer._get_warmup(), composer._train_scvi(),
 composer._scvi_optimizer()): callers and tests replace or patch these Composer attributes, so the round trip must stay.
@@ -53,7 +46,7 @@ from piano.core.config import canonical_early_stopping_metric
 from piano.core.random_state import exact_random_state
 from piano.core.torch_settings import scvi_tools_backend_settings
 from piano.utils.scvi_mode import (
-    SCVI_ADAM_EPS, SCVI_TRAIN_FRACTION, ScviEarlyStopping, scvi_kl_weight, scvi_split, scvi_split_sizes,
+    SCVI_ADAM_EPS, ScviEarlyStopping, scvi_kl_weight, scvi_split,
 )
 
 
@@ -63,19 +56,6 @@ class PianoTrainingPlan:
     training loss as the final model, and PIANO's early stopping on that loss. _initialize_training and _get_warmup back
     the Composer's thin methods of the same names and are not part of the contract.
     """
-
-    @staticmethod
-    def count_training_cells(n_cells, train_size, batch_size, drop_last):
-        """All cells train: PIANO mode keeps none for validation."""
-        return n_cells
-
-    @staticmethod
-    def check_last_training_batch(n_cells, train_size, batch_size, drop_last):
-        """Nothing to check: PIANO mode has no split."""
-
-    @staticmethod
-    def check_validation_cells(n_cells, train_size, batch_size, drop_last, early_stopping, checkpoint_epochs):
-        """Nothing to check: PIANO mode scores no validation cells."""
 
     @staticmethod
     def train(composer, early_stopping_metric):
@@ -224,50 +204,6 @@ class ScviTrainingPlan:
     differs. _train_epochs and _build_optimizer back the Composer's thin methods _train_scvi and _scvi_optimizer; they
     and the other private helpers are not part of the contract.
     """
-
-    @staticmethod
-    def count_training_cells(n_cells, train_size, batch_size, drop_last):
-        """The training cells of scVI's split."""
-        return scvi_split_sizes(n_cells, train_size, batch_size, drop_last)[0]
-
-    @classmethod
-    def check_last_training_batch(cls, n_cells, train_size, batch_size, drop_last):
-        """
-        Raise if, without drop_last, the last training minibatch of scVI's split holds 1 cell, which batch normalization
-        cannot train on (scvi-tools fails in its first training step there). Only an explicit train_size can leave one:
-        the default split moves such a minibatch to the validation cells.
-        """
-        n_train = scvi_split_sizes(n_cells, train_size, batch_size, drop_last)[0]
-        if not drop_last and n_train % batch_size == 1:
-            raise ValueError(
-                f"{cls._describe_train_size(train_size)} of {n_cells} cells gives {n_train} training "
-                f"cells, whose last minibatch of batch_size={batch_size} holds 1 cell, which batch normalization "
-                "cannot train on: change train_size or batch_size (or set drop_last=True)"
-            )
-
-    @classmethod
-    def check_validation_cells(cls, n_cells, train_size, batch_size, drop_last, early_stopping, checkpoint_epochs):
-        """Raise if early stopping or checkpoint_epochs in scVI mode would have no validation cells to score."""
-        has_validation_cells = scvi_split_sizes(n_cells, train_size, batch_size, drop_last)[1] > 0
-        split = f"scVI's split of {n_cells} cells with {cls._describe_train_size(train_size)}"
-        if early_stopping and not has_validation_cells:
-            raise ValueError(
-                f"early_stopping in scVI mode scores the validation cells, but {split} leaves none: set "
-                "early_stopping=False, lower train_size or train on more cells"
-            )
-        if checkpoint_epochs is not None and not has_validation_cells:
-            raise ValueError(
-                f"checkpoint_epochs in scVI mode scores the validation cells every epoch to find the best epoch "
-                f"(model_best.pt), but {split} leaves none: set checkpoint_epochs=None, lower train_size or train on "
-                "more cells"
-            )
-
-    @staticmethod
-    def _describe_train_size(train_size):
-        """train_size as error messages show it: 'train_size=0.8', or 'train_size=None (90%)' for the default split."""
-        if train_size is None:
-            return f"train_size=None ({SCVI_TRAIN_FRACTION:.0%})"
-        return f"train_size={train_size}"
 
     @classmethod
     def train(cls, composer, early_stopping_metric):
