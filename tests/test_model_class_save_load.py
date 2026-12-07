@@ -337,6 +337,43 @@ def test_untrained_save_on_fewer_cells_than_the_default_batch_size(tmp_path, cla
 
 
 # ---------------------------------------------------------------------------
+# SCVI's train_size: the Composer pickle keeps the last call's value, but train() is per call, as in scvi-tools, so a
+# loaded model splits by its own argument (200 cells: 180 training cells by default, 160 with train_size=0.8)
+# ---------------------------------------------------------------------------
+def split_sizes(model):
+    """The numbers of training and validation cells of the model's last train() call."""
+    return len(model.train_indices), len(model.validation_indices)
+
+
+def test_save_keeps_train_size_and_the_loaded_model_splits_by_its_own(tmp_path):
+    adata = make_adata(n_cells=200)
+    model = make_model('SCVI', adata)
+    model.train(**TRAIN, train_size=0.8)
+    assert split_sizes(model) == (160, 40)
+    model.save(str(tmp_path / 'model'))
+
+    assert Composer.load(tmp_path / 'model' / 'composer.pkl', device='cpu').train_size == 0.8
+    loaded = load('SCVI', tmp_path / 'model', adata=adata)
+    loaded.train(**{**TRAIN, 'max_epochs': 1})
+    assert split_sizes(loaded) == (180, 20)
+
+
+def test_save_of_an_older_version_without_train_size_trains_on_the_default_split(tmp_path):
+    # The save's Composer pickle rewritten without train_size, as an older version of piano wrote it
+    adata = make_adata(n_cells=200)
+    make_trained_model('SCVI', adata).save(str(tmp_path / 'model'))
+    composer_path = tmp_path / 'model' / 'composer.pkl'
+    pianist = Composer.load(composer_path, device='cpu')
+    del pianist.__dict__['train_size']
+    del pianist._init_params['train_size']
+    pianist.save(composer_path)
+
+    loaded = load('SCVI', tmp_path / 'model', adata=adata)
+    loaded.train(**{**TRAIN, 'max_epochs': 1})
+    assert loaded.is_trained and split_sizes(loaded) == (180, 20)
+
+
+# ---------------------------------------------------------------------------
 # Saving where a save exists: without overwrite, a new save beside it; with overwrite=True, in place
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('class_name', CLASSES)

@@ -53,7 +53,7 @@ EXACT_SCVI_DEFAULTS = {**SCVI_DEFAULTS, 'matmul_precision': 'highest'}
 # Cells per minibatch of scvi-tools' get_latent_representation (scvi.settings.batch_size), which exact scVI mode uses
 SCVI_INFERENCE_BATCH_SIZE = 128
 
-# scVI trains on this fraction of the cells and keeps the rest for validation
+# The fraction of the cells scVI's default split (train_size=None) trains on; it keeps the rest for validation
 SCVI_TRAIN_FRACTION = 0.9
 
 # Adam's epsilon in scVI's optimizer; large next to PyTorch's 1e-8, it damps updates of parameters with small gradients
@@ -74,12 +74,18 @@ def scvi_max_epochs(n_cells, epochs_cap=400, decay_at_n_cells=20_000):
     return max_epochs
 
 
-def scvi_split_sizes(n_cells, batch_size, drop_last):
+def scvi_split_sizes(n_cells, train_size, batch_size, drop_last):
     """
-    Numbers of training and validation cells, as scVI's default split: SCVI_TRAIN_FRACTION of the cells (rounded up)
-    train and the others validate. Without drop_last, a last training batch of 1 or 2 cells, too small for batch
-    normalisation, moves to the validation set (or, if there is none, is left out).
+    Numbers of training and validation cells of scVI's split, as scvi-tools 1.4.2 splits them. train_size=None is the
+    default split: SCVI_TRAIN_FRACTION of the cells (rounded up) train and the others validate, and without drop_last a
+    last training batch of 1 or 2 cells, too small for batch normalisation, moves to the validation set (or, if there
+    is none, is left out). A number in (0, 1] (a float, as the Composer stores it) trains on ceil(train_size * n_cells)
+    cells, in float arithmetic as scvi-tools (0.07 * 100 cells gives 8), and moves no batch, 0.9 included: scvi-tools
+    moves it only for None.
     """
+    if train_size is not None:
+        n_train = math.ceil(train_size * n_cells)
+        return n_train, n_cells - n_train
     n_train = math.ceil(SCVI_TRAIN_FRACTION * n_cells)
     n_validation = n_cells - n_train
     n_last_batch = n_train % batch_size
@@ -90,12 +96,12 @@ def scvi_split_sizes(n_cells, batch_size, drop_last):
     return n_train, n_validation
 
 
-def scvi_split(n_cells, batch_size, drop_last, random_seed):
+def scvi_split(n_cells, train_size, batch_size, drop_last, random_seed):
     """
     Training and validation cell indices: a random permutation of the cells (numpy RandomState with random_seed,
     None for unseeded), whose first cells validate and the next train, in scvi_split_sizes' numbers.
     """
-    n_train, n_validation = scvi_split_sizes(n_cells, batch_size, drop_last)
+    n_train, n_validation = scvi_split_sizes(n_cells, train_size, batch_size, drop_last)
     order = np.random.RandomState(seed=random_seed).permutation(n_cells)
     return order[n_validation:n_validation + n_train], order[:n_validation]
 

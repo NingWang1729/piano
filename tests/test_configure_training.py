@@ -51,7 +51,7 @@ LATER = {
     'n_annealing_epochs': 2, 'early_stopping': True, 'patience': 1, 'min_delta': 0.0,
 }
 # Every setting configure_training takes, compared before and after a call that raises
-SETTINGS = (*LATER, 'memory_mode', 'device', 'outdir', 'checkpoint_epochs')
+SETTINGS = (*LATER, 'memory_mode', 'device', 'outdir', 'checkpoint_epochs', 'train_size')
 
 
 # ---------------------------------------------------------------------------
@@ -224,13 +224,71 @@ def test_scvi_validation_cells_raise_as_at_creation(tmp_path, setting):
     assert_raises_as_at_creation(pianist, {**small, setting: value}, **{setting: value})
 
 
-@pytest.mark.parametrize('setting', [name for name in SETTINGS if name not in ('outdir', 'checkpoint_epochs')])
+# None is a value of outdir (no files), checkpoint_epochs (none) and train_size (scVI's default split)
+@pytest.mark.parametrize('setting', [name for name in SETTINGS
+                                     if name not in ('outdir', 'checkpoint_epochs', 'train_size')])
 def test_none_raises_for_a_setting_that_needs_a_value(setting):
     pianist = make_composer()
     before = get_settings(pianist)
     with pytest.raises(ValueError, match=rf"{setting}=None is not a value"):
         pianist.configure_training(**{setting: None})
     assert get_settings(pianist) == before
+
+
+# ---------------------------------------------------------------------------
+# train_size: scVI's training fraction, set later as at creation
+# ---------------------------------------------------------------------------
+def split_sizes(pianist):
+    """The numbers of training and validation cells of the Composer's last training."""
+    return len(pianist.train_indices), len(pianist.validation_indices)
+
+
+@pytest.mark.parametrize('mode', ['scvi', 'exact'])
+def test_train_size_set_later_trains_as_given_at_creation(mode):
+    # 160 training and 40 validation cells of 200, the same cells, weights and history
+    created = make_composer(mode, train_size=0.8)
+    created.run_pipeline()
+
+    pianist = make_composer(mode)
+    pianist.configure_training(train_size=0.8)
+    assert pianist.train_size == 0.8
+    pianist.run_pipeline()
+    assert split_sizes(pianist) == split_sizes(created) == (160, 40)
+    np.testing.assert_array_equal(pianist.train_indices, created.train_indices)
+    np.testing.assert_array_equal(pianist.validation_indices, created.validation_indices)
+    assert_same_weights(pianist.model, created.model)
+    assert pianist.history == created.history
+
+
+def test_train_size_none_returns_to_the_default_split():
+    pianist = make_composer('scvi', train_size=0.8)
+    pianist.configure_training(train_size=None)
+    assert pianist.train_size is None
+    pianist.run_pipeline()
+    assert split_sizes(pianist) == (180, 20)
+
+
+@pytest.mark.parametrize('train_size', [True, 1.5, '0.8'])
+def test_invalid_train_size_raises_as_at_creation(train_size):
+    assert_raises_as_at_creation(make_composer('scvi'), {'mode': 'scvi', 'train_size': train_size},
+                                 train_size=train_size)
+
+
+def test_train_size_leaving_a_one_cell_minibatch_raises_as_at_creation():
+    # 0.5 of 129 cells gives 65 training cells: minibatches of 64 (SMALL's batch size) and 1
+    small = {'mode': 'scvi', 'adata': make_adata(129)}
+    assert_raises_as_at_creation(make_composer(**small), {**small, 'train_size': 0.5}, train_size=0.5)
+
+
+def test_train_size_in_piano_mode_raises_as_at_creation():
+    assert_raises_as_at_creation(make_composer('piano'), {'train_size': 0.8}, train_size=0.8)
+
+
+def test_train_size_without_validation_cells_raises_as_at_creation():
+    # train_size=1.0 leaves no validation cells, which the Composer's early stopping scores
+    pianist = make_composer('scvi', early_stopping=True)
+    assert_raises_as_at_creation(pianist, {'mode': 'scvi', 'early_stopping': True, 'train_size': 1.0},
+                                 train_size=1.0)
 
 
 def test_signature_lists_every_configurable_setting():
@@ -396,16 +454,29 @@ def test_loaded_composer_sets_settings_that_need_no_data(tmp_path):
     assert get_settings(loaded) == before
 
 
+def test_loaded_composer_cannot_set_train_size(tmp_path):
+    # train_size is checked against the training cells, which a loaded Composer does not hold
+    pianist = make_composer('scvi')
+    pianist.prepare_model()
+    pianist.save(tmp_path / 'pianist.pkl')
+    loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
+
+    before = get_settings(loaded)
+    with pytest.raises(ValueError, match=r"holds no training AnnData.*train_size"):
+        loaded.configure_training(train_size=0.8)
+    assert get_settings(loaded) == before
+
+
 def test_composer_pickled_before_newer_attributes_sets_settings(tmp_path):
     # A Composer pickled by an older version lacks the attributes added since: layer, which the checks read, and
-    # checkpoint_epochs (piano 0.2.0), which configure_training merges; they load as None
+    # checkpoint_epochs (piano 0.2.0) and train_size, which configure_training merges; they load as None
     pianist = make_composer()
     pianist.prepare_model()
     state = pianist.__getstate__()
-    for name in ('layer', '_holds_own_training_adatas', 'dispersion', 'checkpoint_epochs'):
+    for name in ('layer', '_holds_own_training_adatas', 'dispersion', 'checkpoint_epochs', 'train_size'):
         del state[name]
     old = Composer.__new__(Composer)
     old.__setstate__(pickle.loads(pickle.dumps(state)))
-    assert old.checkpoint_epochs is None
+    assert (old.checkpoint_epochs, old.train_size) == (None, None)
     old.configure_training(max_epochs=5, outdir=str(tmp_path), device='cpu')
-    assert (old.max_epochs, old.outdir, old.checkpoint_epochs) == (5, str(tmp_path), None)
+    assert (old.max_epochs, old.outdir, old.checkpoint_epochs, old.train_size) == (5, str(tmp_path), None, None)

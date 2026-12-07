@@ -32,16 +32,22 @@ All notable changes to PIANO are listed here, newest first, in the style of
   created. Before, `outdir=None` wrote the files to a folder named `None`.
 - `Composer.configure_training(...)` changes training settings after creation: `max_epochs`, `batch_size`, `lr`,
   `weight_decay`, `min_kld_weight`, `max_kld_weight`, `n_annealing_epochs`, `n_adv_annealing_epochs`,
-  `early_stopping`, `patience`, `min_delta`, `memory_mode`, `device`, `outdir` and `checkpoint_epochs` (keyword-only).
-  Settings left out keep their values; None raises except for `outdir` and `checkpoint_epochs`. Every creation check
-  runs again on the merged settings, with the creation messages, and a call that raises changes nothing.
-  `memory_mode` cannot change after `prepare_data()` (nor to or from 'backed' after `initialize_features()`); a new
-  `device` moves a built model, a CUDA index the machine lacks raises a `ValueError`, and with `compile_model` a move to
-  the CPU runs the creation check for a C++ compiler. No random state changes.
+  `early_stopping`, `patience`, `min_delta`, `memory_mode`, `device`, `outdir`, `checkpoint_epochs` and `train_size`
+  (keyword-only). Settings left out keep their values; None raises except for `outdir`, `checkpoint_epochs` and
+  `train_size`. Every creation check runs again on the merged settings, with the creation messages, and a call that
+  raises changes nothing. `memory_mode` cannot change after `prepare_data()` (nor to or from 'backed' after
+  `initialize_features()`); a new `device` moves a built model, a CUDA index the machine lacks raises a `ValueError`,
+  and with `compile_model` a move to the CPU runs the creation check for a C++ compiler. No random state changes.
 - `Composer(n_adv_annealing_epochs=...)` (command line: `--n_adv_annealing_epochs`), also in `configure_training`:
   the number of epochs over which PIANO mode's adversary weight warms up from `min_adv_weight` to `max_adv_weight`
   (default 200, the earlier length; 0 or more). Before, the adversary warmed up over `n_annealing_epochs`. scVI mode has
   no adversary, so a value other than None raises a `ValueError` there.
+- `Composer(train_size=...)`, also in `configure_training`: the fraction of the cells scVI mode's split trains on, as
+  scvi-tools' `train_size`. None (the default) is scVI's default split, as before (90%, with a last training minibatch
+  of 1 or 2 cells moved to the validation cells without `drop_last`); a number in (0, 1] trains on ceil(train_size *
+  cells) cells and moves none, as scvi-tools, also bit-identically in exact scVI mode. Other values (booleans and
+  strings included), a split whose last training minibatch holds 1 cell without `drop_last`, and in PIANO mode any value
+  but None raise a `ValueError`. Composers saved by earlier versions load with `train_size=None`.
 - `piano.settings.seed` (default 0), the random seed that piano's model classes read when they are created, like
   `scvi.settings.seed`; setting it reseeds nothing at once. A value that is not an integer from 0 to 2**32 - 1 raises a
   `ValueError`.
@@ -51,6 +57,7 @@ All notable changes to PIANO are listed here, newest first, in the style of
   `checkpoint_epochs` for files, none by default), and `get_latent_representation()`, `history`, `is_trained`,
   `device`, `train_indices` and `validation_indices` follow scvi-tools. Its defaults are scvi-tools' except the network
   (3 x 256, 32 latent dimensions), and `exact=True` with scvi-tools' network is bit-identical to scvi-tools.
+  `train()` takes `train_size`, None or a fraction in (0, 1], as scvi-tools; each call splits by its own `train_size`.
   Unsupported scvi-tools arguments raise `NotImplementedError`. `piano.models` (the PyTorch modules) is unchanged.
 - `save(dir_path, prefix=None, overwrite=False, save_anndata=False)` and the classmethod `load(dir_path, adata=None,
   accelerator='auto', device='auto', prefix=None)` for piano's model classes, as in scvi-tools: weights, history,
@@ -188,7 +195,8 @@ All notable changes to PIANO are listed here, newest first, in the style of
   `piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key='batch', subset=True)`, or subset every AnnData to a
   gene list with `adata[:, genes].copy()` (for a gene set file, `genes = piano.read_gene_set_genes(adata.var_names,
   path)`). The Composer's parameters after `exact`, from `copy_adata` on, moved position, as did those after
-  `n_annealing_epochs`, where `n_adv_annealing_epochs` was added: pass them by keyword.
+  `n_annealing_epochs`, where `n_adv_annealing_epochs` was added, and those after `drop_last`, where `train_size` was
+  added: pass them by keyword.
   Composers saved by piano 0.2 still load.
 - `n_top_genes` from `piano.utils.scvi_mode.SCVI_DEFAULTS`, which no Composer reads any more.
 

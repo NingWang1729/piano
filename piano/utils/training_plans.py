@@ -21,9 +21,15 @@ piano.utils.composer). A plan provides
 - defaults(exact): the settings a Composer of this mode takes when they are left as None (exact: exact scVI mode);
 - check_settings(params): check the settings at creation, before any data work (raise for those the plan cannot honour,
   or warn for those without effect; params: the Composer's arguments by name);
-- count_training_cells(n_cells, batch_size, drop_last): how many of the n_cells training cells an epoch draws from;
-- check_validation_cells(n_cells, batch_size, drop_last, early_stopping, checkpoint_epochs): raise if these settings need
-  validation cells that the plan's split of n_cells cells cannot give (at creation and in Composer.configure_training);
+- canonicalize_train_size(train_size): the training fraction of the plan's split (the Composer's train_size) in its
+  standard form, or raise for one the plan cannot honour (at creation and in Composer.configure_training);
+- count_training_cells(n_cells, train_size, batch_size, drop_last): how many of the n_cells training cells an epoch
+  draws from;
+- check_last_training_batch(n_cells, train_size, batch_size, drop_last): raise if the plan's split leaves a last
+  training minibatch it cannot train on (at creation and in Composer.configure_training);
+- check_validation_cells(n_cells, train_size, batch_size, drop_last, early_stopping, checkpoint_epochs): raise if these
+  settings need validation cells that the plan's split of n_cells cells cannot give (at creation and in
+  Composer.configure_training);
 - check_n_adv_annealing_epochs(n_adv_annealing_epochs): raise for an adversary warm-up length the plan cannot apply (at
   creation and in Composer.configure_training);
 - train(composer, early_stopping_metric): train the Composer's model (called by Composer.train).
@@ -45,12 +51,16 @@ import time
 import warnings
 from contextlib import contextmanager
 
+import numpy as np
 import torch
 from torch.cuda import nvtx
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, ScviEarlyStopping, scvi_kl_weight, scvi_split, scvi_split_sizes
+from piano.utils.scvi_mode import (
+    EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, ScviEarlyStopping, scvi_kl_weight,
+    scvi_split, scvi_split_sizes,
+)
 
 # Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
 PIANO_DEFAULTS = {
@@ -96,8 +106,8 @@ class PianoTrainingPlan:
     @staticmethod
     def check_settings(params):
         """
-        Raise for a dispersion other than the default, which PIANO's model cannot apply, and warn that batch_key is unused
-        in PIANO mode, where every categorical covariate is treated alike.
+        Raise for a dispersion other than the default or a train_size, which PIANO mode cannot apply, and warn that
+        batch_key is unused in PIANO mode, where every categorical covariate is treated alike.
         """
         # Compared as text in any case, so scVI mode's other dispersions get this error too, not scVI mode's
         if str(params['dispersion']).lower() != 'gene-batch':
@@ -105,6 +115,7 @@ class PianoTrainingPlan:
                 "dispersion is for mode='scvi'; PIANO's model has its own inverse dispersion: leave dispersion at its "
                 "default ('gene-batch') or set mode='scvi'"
             )
+        PianoTrainingPlan.canonicalize_train_size(params['train_size'])
         # stacklevel=4 points the warning at the user's Composer(...): user -> Composer.__init__ -> _init_mode -> this
         if params['batch_key'] is not None:
             warnings.warn(
@@ -121,12 +132,26 @@ class PianoTrainingPlan:
         Composer._check_annealing_epochs('n_adv_annealing_epochs', n_adv_annealing_epochs)
 
     @staticmethod
-    def count_training_cells(n_cells, batch_size, drop_last):
+    def canonicalize_train_size(train_size):
+        """None, the only train_size: PIANO mode trains on all cells, so any other value raises a ValueError."""
+        if train_size is not None:
+            raise ValueError(
+                f"train_size is for mode='scvi': PIANO mode trains on all cells and holds none out for validation, so "
+                f"it cannot take train_size={train_size!r}: leave train_size as None or set mode='scvi'"
+            )
+        return None
+
+    @staticmethod
+    def count_training_cells(n_cells, train_size, batch_size, drop_last):
         """All cells train: PIANO mode keeps none for validation."""
         return n_cells
 
     @staticmethod
-    def check_validation_cells(n_cells, batch_size, drop_last, early_stopping, checkpoint_epochs):
+    def check_last_training_batch(n_cells, train_size, batch_size, drop_last):
+        """Nothing to check: PIANO mode has no split."""
+
+    @staticmethod
+    def check_validation_cells(n_cells, train_size, batch_size, drop_last, early_stopping, checkpoint_epochs):
         """Nothing to check: PIANO mode scores no validation cells."""
 
     @staticmethod
@@ -302,6 +327,8 @@ class ScviTrainingPlan:
         if params['adversarial']:
             raise ValueError("scVI mode has no adversarial training: leave adversarial as None or set it to False")
         ScviTrainingPlan.check_n_adv_annealing_epochs(params['n_adv_annealing_epochs'])
+        # The value alone, before any data work; the split's checks need the cell count (Composer._init_training_config)
+        ScviTrainingPlan.canonicalize_train_size(params['train_size'])
         if str(params['parameterization']).lower() != 'ksi-psi':
             raise ValueError(
                 "parameterization chooses PIANO's NB parameterization; scVI mode uses scVI's: leave parameterization at its default"
@@ -326,23 +353,69 @@ class ScviTrainingPlan:
             )
 
     @staticmethod
-    def count_training_cells(n_cells, batch_size, drop_last):
-        """The training cells of scVI's split."""
-        return scvi_split_sizes(n_cells, batch_size, drop_last)[0]
+    def canonicalize_train_size(train_size):
+        """
+        scVI's training fraction as a Python float, or None (scVI's default split), raising a ValueError for anything
+        but None or a finite number above 0 and at most 1. Only int, float and numpy integer and floating scalars count
+        as numbers: bools (also numpy's) are refused, unlike in scvi-tools, which reads True as 1.0 (and 0 or False as
+        None, '0.8' as 0.8), and so are other number types (e.g. fractions.Fraction), which a Composer pickle could not
+        load. The float keeps the split's arithmetic that of scvi-tools (np.float32(0.8) trains on 161 of 200 cells).
+        """
+        if train_size is None:
+            return None
+        # bool is a subclass of int; np.bool_ is not a numpy integer
+        is_number = isinstance(train_size, (int, float, np.integer, np.floating)) and not isinstance(train_size, bool)
+        # NaN fails the comparison too
+        if not is_number or not 0 < train_size <= 1:
+            raise ValueError(
+                f"train_size must be None (scVI's default split, {SCVI_TRAIN_FRACTION:.0%} of the cells for training) "
+                f"or a number above 0 and at most 1, not {train_size!r}"
+            )
+        return float(train_size)
 
     @staticmethod
-    def check_validation_cells(n_cells, batch_size, drop_last, early_stopping, checkpoint_epochs):
-        """Raise if early stopping or checkpoint_epochs in scVI mode would have no validation cells to score (fewer than about 10 cells)."""
-        if early_stopping and scvi_split_sizes(n_cells, batch_size, drop_last)[1] == 0:
+    def count_training_cells(n_cells, train_size, batch_size, drop_last):
+        """The training cells of scVI's split."""
+        return scvi_split_sizes(n_cells, train_size, batch_size, drop_last)[0]
+
+    @staticmethod
+    def check_last_training_batch(n_cells, train_size, batch_size, drop_last):
+        """
+        Raise if, without drop_last, the last training minibatch of scVI's split holds 1 cell, which batch normalization
+        cannot train on (scvi-tools fails in its first training step there). Only an explicit train_size can leave one:
+        the default split moves such a minibatch to the validation cells.
+        """
+        n_train = scvi_split_sizes(n_cells, train_size, batch_size, drop_last)[0]
+        if not drop_last and n_train % batch_size == 1:
             raise ValueError(
-                f"early_stopping in scVI mode scores the validation cells, but scVI's split of {n_cells} cells leaves none: "
-                "set early_stopping=False or train on more cells"
+                f"{ScviTrainingPlan._describe_train_size(train_size)} of {n_cells} cells gives {n_train} training "
+                f"cells, whose last minibatch of batch_size={batch_size} holds 1 cell, which batch normalization "
+                "cannot train on: change train_size or batch_size (or set drop_last=True)"
             )
-        if checkpoint_epochs is not None and scvi_split_sizes(n_cells, batch_size, drop_last)[1] == 0:
+
+    @staticmethod
+    def check_validation_cells(n_cells, train_size, batch_size, drop_last, early_stopping, checkpoint_epochs):
+        """Raise if early stopping or checkpoint_epochs in scVI mode would have no validation cells to score."""
+        has_validation_cells = scvi_split_sizes(n_cells, train_size, batch_size, drop_last)[1] > 0
+        split = f"scVI's split of {n_cells} cells with {ScviTrainingPlan._describe_train_size(train_size)}"
+        if early_stopping and not has_validation_cells:
             raise ValueError(
-                f"checkpoint_epochs in scVI mode scores the validation cells every epoch to find the best epoch (model_best.pt), "
-                f"but scVI's split of {n_cells} cells leaves none: set checkpoint_epochs=None or train on more cells"
+                f"early_stopping in scVI mode scores the validation cells, but {split} leaves none: set "
+                "early_stopping=False, lower train_size or train on more cells"
             )
+        if checkpoint_epochs is not None and not has_validation_cells:
+            raise ValueError(
+                f"checkpoint_epochs in scVI mode scores the validation cells every epoch to find the best epoch "
+                f"(model_best.pt), but {split} leaves none: set checkpoint_epochs=None, lower train_size or train on "
+                "more cells"
+            )
+
+    @staticmethod
+    def _describe_train_size(train_size):
+        """train_size as error messages show it: 'train_size=0.8', or 'train_size=None (90%)' for the default split."""
+        if train_size is None:
+            return f"train_size=None ({SCVI_TRAIN_FRACTION:.0%})"
+        return f"train_size={train_size}"
 
     @staticmethod
     def train(composer, early_stopping_metric):
@@ -459,7 +532,9 @@ class ScviTrainingPlan:
         composer._make_checkpoint_dir()
 
         # scVI's split; the validation loader reads its cells in order, as scVI's does
-        composer.train_indices, composer.validation_indices = scvi_split(len(composer.train_adataset), composer.batch_size, composer.drop_last, composer.random_seed)
+        composer.train_indices, composer.validation_indices = scvi_split(
+            len(composer.train_adataset), composer.train_size, composer.batch_size, composer.drop_last,
+            composer.random_seed)
         if composer.exact:
             # Not reseeded: training goes on from the random state of ScviTrainingPlan._exact_random_state
             train_loader = composer._get_exact_subset_loader(composer.train_indices, shuffle=True, drop_last=composer.drop_last)

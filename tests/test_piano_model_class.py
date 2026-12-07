@@ -318,11 +318,13 @@ def test_dispersion_raises_naming_scvi(dispersion):
         make_model(dispersion=dispersion)
 
 
-def test_train_size_raises():
-    # PIANO trains on all cells, so scVI's 90% training share cannot be honored
+@pytest.mark.parametrize('train_size', [0.8, 0.9, 1.0])
+def test_train_size_raises(train_size):
+    # Coverage: PIANO trains on all cells and holds none out, so no training fraction can be honored, not even 1.0
+    # (which SCVI accepts)
     model = make_model()
     with pytest.raises(NotImplementedError, match='train_size'):
-        model.train(**SMALL_TRAINING, train_size=0.9)
+        model.train(**SMALL_TRAINING, train_size=train_size)
     assert not model.is_trained
 
 
