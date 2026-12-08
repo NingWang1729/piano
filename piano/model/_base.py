@@ -40,7 +40,7 @@ from piano.model import _files
 from piano.core.adata_checks import check_adatas_for_trained_model, check_same_genes_as_model, check_training_labels
 from piano.core.config import canonical_memory_mode, check_is_bool
 from piano.core.devices import (
-    LOAD_MEMORY_MODE_FALLBACK_WARNING, default_device, load_device, train_device, training_memory_mode,
+    LOAD_MEMORY_MODE_FALLBACK_WARNING, default_device, load_device, memory_mode_for_device, train_device,
 )
 from piano.core.model_factory import model_implementation
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
@@ -138,13 +138,14 @@ class _ComposerModel:
         self._init_args = init_args
         # Each epoch's metrics over all train() calls, {name: [value per epoch]}; None before training
         self._history = None
-        # None until train() picks the CPU or GPU memory mode for the accelerator
+        # The requested memory mode (piano.core.devices): None asks for the device's default; train() turns it into the
+        # device memory mode (memory_mode_for_device)
         self._memory_mode = None if memory_mode is None else canonical_memory_mode(memory_mode)
         # The Composer reseeds the global generators from random_seed (here and in train()); keep that from the caller
         with _discard_composer_prints(), keep_global_random_state(cuda_devices_to_restore(uses_cuda=False)):
-            # None: the memory mode train() picks on this machine's default device ('GPU' with a CUDA GPU, else 'CPU'),
-            # so that building without a GPU does not warn about a GPU memory mode the user did not ask for
-            default_memory_mode = training_memory_mode(None, 'auto', default_device())
+            # None: the device memory mode (piano.core.devices) of this machine's default device ('GPU' with a CUDA GPU,
+            # else 'CPU'), so that building without a GPU does not warn about a GPU memory mode the user did not ask for
+            default_memory_mode = memory_mode_for_device(None, 'auto', default_device())
             self._composer = Composer(
                 adata, mode=self._mode, memory_mode=self._memory_mode or default_memory_mode,
                 random_seed=settings.seed if random_seed is None else random_seed, outdir=None,
@@ -268,7 +269,7 @@ class _ComposerModel:
             training_settings['train_size'] = train_size
         self._check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
         device = train_device(accelerator, devices)
-        memory_mode = training_memory_mode(self._memory_mode, accelerator, device)
+        memory_mode = memory_mode_for_device(self._memory_mode, accelerator, device)
         self._check_training_memory_mode_unchanged(memory_mode)
         # Cheap, and needed after load(), whose AnnData may hold labels the model was not trained on. The
         # implementation's extra checks run on one AnnData at a time (exact scVI mode: a label in every cell; its

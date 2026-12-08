@@ -88,9 +88,10 @@ def counterfactual_counts(network, loader, config, mask, values, mc_samples):
 # ---------------------------------------------------------------------------
 def inference_memory_mode(memory_mode, config):
     """
-    The memory mode a call of latents or counterfactuals runs in: config's for None (already usable on this machine),
-    else memory_mode in its canonical spelling, falling back to the CPU without a CUDA GPU with a warning, as at
-    Composer creation (available_memory_mode).
+    The inference memory mode (piano.core.devices) a call of latents or counterfactuals reads its cells with: for None,
+    config's memory_mode, the training memory mode (already usable on this machine); else memory_mode in its canonical
+    spelling, falling back to the CPU without a CUDA GPU with a warning, as at Composer creation
+    (available_memory_mode).
     """
     if memory_mode is None:
         return config.data.memory_mode
@@ -343,7 +344,7 @@ def counterfactual_mask_and_values(covariates, encodings):
     covariate column of encodings, in the network's order.
     """
     if _is_marginal(covariates):
-        return encodings.categorical_mask, encodings.counterfactual_covariates
+        return encodings.marginal_counterfactual_mask, encodings.marginal_counterfactual_values
     return _encode_counterfactual_covariates(covariates, encodings)
 
 

@@ -25,6 +25,31 @@ that depends on the device. Two policies live side by side, as their callers dif
   takes the CPU without a GPU, with a warning.
 
 Memory modes come in their canonical spelling (piano.core.config.canonical_memory_mode).
+
+A memory mode says where the counts of the cells live while a dataset reads them:
+- 'GPU': dense, in GPU memory;
+- 'SparseGPU': sparse (CSR), in GPU memory;
+- 'CPU': dense, in CPU memory;
+- 'SparseCPU': sparse (CSR), in CPU memory;
+- 'backed': on disk, in the .h5ad file of an AnnData read with read_h5ad(path, backed='r'); each minibatch is read
+  from the file.
+Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to 'CPU' and 'SparseCPU' (cpu_fallback), which keep the same
+layout of the counts.
+
+piano distinguishes four memory modes, each passed on to the next:
+- The requested memory mode: what the user passes as memory_mode= when building a model class (piano.model.PIANO,
+  piano.model.SCVI), kept as the model's _memory_mode. None asks for the device's default.
+- The device memory mode (memory_mode_for_device): the memory mode train() uses on the device it trains on, from the
+  requested one: None gives 'GPU' on a GPU and 'CPU' on the CPU, and on the CPU a GPU memory mode falls back to its CPU
+  one with accelerator='auto' and raises with accelerator='cpu'. train() hands it to the Composer, whose memory_mode
+  setting it becomes.
+- The training memory mode: the Composer's memory_mode setting, after the Composer's own fallback without a CUDA GPU
+  (available_memory_mode). TrainingData holds it (set_training_memory_mode) and keeps the training dataset it builds
+  in it; once that dataset is kept, the training memory mode cannot change.
+- The inference memory mode (piano.core.inference.inference_memory_mode): the memory mode one call of
+  get_latent_representation or get_counterfactual reads its cells with: the call's memory_mode, or the training memory
+  mode for None. It may differ from the training memory mode; the kept training dataset is reused only when they are
+  the same.
 """
 
 import torch
@@ -214,10 +239,11 @@ def _device_type(accelerator):
     raise ValueError(f"accelerator must be 'auto', 'gpu', 'cuda' or 'cpu', not {accelerator!r}")
 
 
-def training_memory_mode(requested, accelerator, device):
+def memory_mode_for_device(requested, accelerator, device):
     """
-    Return the model classes' memory mode to train in on device: requested (the one given at construction), or None's
-    default ('GPU' on a GPU, 'CPU' on the CPU). On the CPU a GPU memory mode raises with accelerator='cpu'; with 'auto'
+    Return the device memory mode (see the module docstring): the model classes' memory mode to train in on device,
+    from the requested memory mode requested (the one given at construction), or None's default ('GPU' on a GPU, 'CPU'
+    on the CPU). On the CPU a GPU memory mode raises with accelerator='cpu'; with 'auto'
     it fell back to the CPU one (with the Composer's warning) when the model was built, so it falls back here without
     one.
     """

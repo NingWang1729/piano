@@ -567,27 +567,27 @@ def test_train_and_load_device_reject_a_missing_gpu(device_rules, saved_model_di
 
 
 # ---------------------------------------------------------------------------
-# training_memory_mode: the model classes' memory mode for a training device
+# memory_mode_for_device: the model classes' memory mode for a training device
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('requested, expected', [(None, 'GPU'), ('GPU', 'GPU'), ('SparseGPU', 'SparseGPU'),
                                                  ('CPU', 'CPU'), ('SparseCPU', 'SparseCPU'), ('backed', 'backed')])
-def test_training_memory_mode_on_a_gpu_keeps_the_request(requested, expected, device_rules):
+def test_memory_mode_for_device_on_a_gpu_keeps_the_request(requested, expected, device_rules):
     # A pure rule: the device string alone says it is a GPU, so this runs without one
-    assert device_rules.training_memory_mode(requested, 'auto', 'cuda:0') == expected
+    assert device_rules.memory_mode_for_device(requested, 'auto', 'cuda:0') == expected
 
 
 @pytest.mark.parametrize('requested, expected', [(None, 'CPU'), ('GPU', 'CPU'), ('SparseGPU', 'SparseCPU'),
                                                  ('CPU', 'CPU'), ('SparseCPU', 'SparseCPU'), ('backed', 'backed')])
-def test_training_memory_mode_on_the_cpu_with_auto(requested, expected, device_rules):
+def test_memory_mode_for_device_on_the_cpu_with_auto(requested, expected, device_rules):
     # With 'auto' the GPU memory mode already fell back (with the Composer's warning) when the model was built
-    result, messages = recorded_messages(lambda: device_rules.training_memory_mode(requested, 'auto', 'cpu'))
+    result, messages = recorded_messages(lambda: device_rules.memory_mode_for_device(requested, 'auto', 'cpu'))
     assert (result, messages) == (expected, [])
 
 
 @pytest.mark.parametrize('requested, expected', [(None, 'CPU'), ('CPU', 'CPU'), ('SparseCPU', 'SparseCPU'),
                                                  ('backed', 'backed')])
-def test_training_memory_mode_keeps_cpu_memory_modes_with_cpu_accelerator(requested, expected, device_rules):
-    assert device_rules.training_memory_mode(requested, 'cpu', 'cpu') == expected
+def test_memory_mode_for_device_keeps_cpu_memory_modes_with_cpu_accelerator(requested, expected, device_rules):
+    assert device_rules.memory_mode_for_device(requested, 'cpu', 'cpu') == expected
 
 
 def cpu_accelerator_error(memory_mode):
@@ -598,9 +598,9 @@ def cpu_accelerator_error(memory_mode):
 
 
 @pytest.mark.parametrize('memory_mode', list(CPU_FALLBACKS))
-def test_training_memory_mode_raises_for_a_gpu_memory_mode_on_the_cpu_accelerator(memory_mode, device_rules):
+def test_memory_mode_for_device_raises_for_a_gpu_memory_mode_on_the_cpu_accelerator(memory_mode, device_rules):
     expected = cpu_accelerator_error(memory_mode)
-    assert raised(lambda: device_rules.training_memory_mode(memory_mode, 'cpu', 'cpu')) == expected
+    assert raised(lambda: device_rules.memory_mode_for_device(memory_mode, 'cpu', 'cpu')) == expected
 
 
 # ---------------------------------------------------------------------------

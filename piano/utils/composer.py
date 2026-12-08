@@ -397,8 +397,9 @@ class Composer():
         settings = {name: value for name, value in locals().items() if name not in ('self', 'adata')}
         _check_no_removed_gene_arguments({name: settings.pop(name) for name in REMOVED_GENE_ARGUMENTS})
         adatas = self._get_adata_list(adata)
-        # The memory mode this machine can use: without a CUDA GPU, a GPU memory mode falls back with a warning, before
-        # the settings are checked (num_workers is checked against the memory mode used)
+        # The training memory mode (piano.core.devices), one this machine can use: without a CUDA GPU, a GPU memory mode
+        # falls back with a warning, before the settings are checked (num_workers is checked against the memory mode
+        # used)
         memory_mode = available_memory_mode(canonical_memory_mode(memory_mode), MEMORY_MODE_FALLBACK_WARNING)
         # Every setting, checked by value alone, with the mode's defaults for those left as None. The creation notes
         # are warned after the AnnData checks below, so a creation that fails a data check does not warn first
@@ -674,8 +675,9 @@ class Composer():
         :param adata: AnnData whose cells to embed, which gives exactly its own cells. None (default) gives the cells of
             all training AnnDatas, concatenated in the order they were passed to the Composer, in any memory_mode. None is
             not available after Composer.save/load or on a copy of a Composer, which do not keep the training AnnDatas.
-        :param memory_mode: Memory mode for the data. Default (None) uses the Composer's memory mode. Without a CUDA GPU,
-            'GPU' and 'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning. 'GPU' and 'SparseGPU' use 0 DataLoader
+        :param memory_mode: The inference memory mode, where this call's cells are read from (see piano.core.devices).
+            Default (None) uses the Composer's memory mode, the training memory mode. Without a CUDA GPU, 'GPU' and
+            'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning. 'GPU' and 'SparseGPU' use 0 DataLoader
             workers for this call, with a warning if the Composer has num_workers > 0.
         :param batch_size: Cells per minibatch. None (default): 4096, or in exact scVI mode 128, scvi-tools' own, as the
             minibatch size can change the float bits of the results (another size may not be bit-identical).
@@ -811,8 +813,9 @@ class Composer():
         :type covariates: Union[Literal['marginal'], dict, None]
         :param batch_size: Number of cells to compute at once
         :type batch_size: int
-        :param memory_mode: Memory mode for sampler. Default (None) uses same memory mode as Composer. Without a CUDA GPU,
-            'GPU' and 'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning. 'GPU' and 'SparseGPU' use 0 DataLoader
+        :param memory_mode: The inference memory mode, where this call's cells are read from (see piano.core.devices).
+            Default (None) uses the Composer's memory mode, the training memory mode. Without a CUDA GPU, 'GPU' and
+            'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning. 'GPU' and 'SparseGPU' use 0 DataLoader
             workers for this call, with a warning if the Composer has num_workers > 0.
         :type memory_mode: Union[Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'] | None]
         :param mc_samples: 0 (default) decodes each cell's posterior mean, so counterfactuals are deterministic. A positive
@@ -930,7 +933,7 @@ class Composer():
         data_config = self._config.data
         self._data.prepare_adatas(data_config.layer, data_config.copy_adata, data_config.memory_mode)
         self._data.drop_dataset()
-        self._data.set_memory_mode(data_config.memory_mode)
+        self._data.set_training_memory_mode(data_config.memory_mode)
         self.prepared_data = False
 
     def initialize_features(self):
@@ -956,8 +959,8 @@ class Composer():
 
     def prepare_data(self):
         """
-        Build the training dataset in the Composer's memory mode, once: it is kept, and later calls return it until
-        initialize_features (or new training AnnDatas) makes it stale.
+        Build the training dataset in the training memory mode (the Composer's memory_mode; see piano.core.devices),
+        once: it is kept, and later calls return it until initialize_features (or new training AnnDatas) makes it stale.
         """
         if not self.initialized_features:
             print("Warning: Features not initialized. Calling self.initialize_features()")
@@ -1033,9 +1036,10 @@ class Composer():
           covariates. On a Composer without training AnnDatas (loaded by Composer.load, or a copy) the checks against
           them (cells and memory mode) are not run; the cells are checked again when train() starts.
         - Everything is checked before anything changes, so a call that raises leaves the Composer as it was.
-        - memory_mode is taken in any case and, without a CUDA GPU, a GPU memory mode falls back to the CPU one with a
-          warning, as at creation. It cannot change after prepare_data() (which built the training data in the old memory
-          mode), nor to or from 'backed' after initialize_features() (which kept other AnnDatas for backed mode).
+        - memory_mode, the training memory mode (piano.core.devices), is taken in any case and, without a CUDA GPU, a
+          GPU memory mode falls back to the CPU one with a warning, as at creation. It cannot change after
+          prepare_data() (which built the training data in the old training memory mode), nor to or from 'backed' after
+          initialize_features() (which kept other AnnDatas for backed mode).
         - device: a CUDA device without a GPU falls back to the CPU, with a warning, as in Composer.load; a CUDA index
           this machine does not have raises a ValueError. A built model moves to the new device, also after
           prepare_data() (a GPU memory mode keeps its data on the GPU and moves each batch to the device). With
@@ -1084,11 +1088,11 @@ class Composer():
         return config
 
     def _set_config(self, config):
-        """Set the Composer's Config, already checked; the training data follow a new memory mode."""
+        """Set the Composer's Config, already checked; the training data follow a new training memory mode."""
         changes_memory_mode = config.data.memory_mode != self.memory_mode
         self._config = config
         if changes_memory_mode and self._data is not None:
-            self._data.set_memory_mode(config.data.memory_mode)
+            self._data.set_training_memory_mode(config.data.memory_mode)
 
     def _check_training_device(self, device):
         """
@@ -1111,9 +1115,10 @@ class Composer():
 
     def _check_training_settings_order(self, new_memory_mode):
         """
-        Raise if new_memory_mode changes the memory mode after a pipeline step that fixed it: the training dataset
-        (prepare_data) is built in one memory mode, and initialize_features keeps other AnnDatas for backed mode than for
-        the in-memory ones. The device may change at any time: training moves each batch to the device.
+        Raise if new_memory_mode changes the training memory mode (piano.core.devices) after a pipeline step that fixed
+        it: the training dataset (prepare_data) is built in one training memory mode, and initialize_features keeps
+        other AnnDatas for backed mode than for the in-memory ones. The device may change at any time: training moves
+        each batch to the device.
         """
         if new_memory_mode != self.memory_mode and self._has_training_dataset():
             raise ValueError(
@@ -1317,10 +1322,10 @@ ENCODING_ATTRIBUTES = {
     'obs_decoding_dict': (lambda encodings: encodings.decoding, dict),
     'sparse_continuous_covariates_dict': (lambda encodings: encodings.sparse, dict),
     'counterfactual_categorical_covariates': (
-        lambda encodings: encodings.counterfactual_covariates[:encodings.n_categorical_dims], lambda: None,
+        lambda encodings: encodings.marginal_counterfactual_values[:encodings.n_categorical_dims], lambda: None,
     ),
-    'counterfactual_covariates': (lambda encodings: encodings.counterfactual_covariates, lambda: None),
-    'categorical_mask': (lambda encodings: encodings.categorical_mask, lambda: None),
+    'counterfactual_covariates': (lambda encodings: encodings.marginal_counterfactual_values, lambda: None),
+    'categorical_mask': (lambda encodings: encodings.marginal_counterfactual_mask, lambda: None),
     'input_size': (lambda encodings: len(encodings.var_names), None),
     'n_categorical_covariate_dims': (lambda encodings: encodings.n_categorical_dims, None),
     'n_continuous_covariate_dims': (lambda encodings: encodings.n_continuous_dims, None),

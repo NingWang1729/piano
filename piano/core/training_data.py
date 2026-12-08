@@ -82,7 +82,7 @@ class Encodings:
         return self.n_categorical_dims + self.n_continuous_dims + self.n_sparse_dims
 
     @property
-    def counterfactual_covariates(self):
+    def marginal_counterfactual_values(self):
         """
         get_counterfactual's 'marginal' covariates (float32): each category of a categorical covariate 1/n (n its number
         of categories), zeros for the continuous and sparse continuous covariates.
@@ -91,7 +91,7 @@ class Encodings:
         return np.array(categorical + [0.0] * (self.n_continuous_dims + self.n_sparse_dims), dtype=np.float32)
 
     @property
-    def categorical_mask(self):
+    def marginal_counterfactual_mask(self):
         """
         get_counterfactual's 'marginal' mask (float32): 0 for the categorical columns, which the counterfactual values
         replace, and 1 for the continuous and sparse continuous columns, which keep the cells' own values.
@@ -147,7 +147,7 @@ def encode_covariates(adatas, config, encode_categorical):
     )
 
 
-def must_copy_counts(adata, copy_adata):
+def _must_copy_counts(adata, copy_adata):
     """
     Whether the training AnnData built from in-memory AnnData adata must copy its counts rather than share them:
     with copy_adata, or if adata is a view.
@@ -216,8 +216,9 @@ class TrainingData:
         self.adatas = list(adatas)
         # Whether prepare_adatas ran, so a second call changes nothing
         self._adatas_prepared = False
-        # The training memory mode (set_memory_mode), the only memory mode whose dataset is kept
-        self._memory_mode = None
+        # The training memory mode (set_training_memory_mode; piano.core.devices), the only memory mode whose dataset is
+        # kept
+        self._training_memory_mode = None
         self._dataset = None
 
     @property
@@ -233,16 +234,17 @@ class TrainingData:
         """
         Replace the caller's training AnnDatas by the AnnDatas training reads, once (a second call changes nothing, even
         with other arguments):
-        - memory_mode: 'backed' AnnDatas are used as they are (their counts stay on disk); in any other memory mode each
-          AnnData is replaced by one with only X, obs and var, obs and var always copied;
+        - memory_mode, the training memory mode (piano.core.devices): 'backed' AnnDatas are used as they are (their
+          counts stay on disk); in any other memory mode each AnnData is replaced by one with only X, obs and var, obs
+          and var always copied;
         - layer: the layer that holds the counts (None: X), which become the new AnnData's X;
         - copy_adata: copy the counts; otherwise they are shared with the caller's AnnData, unless it is a view, whose
-          counts are always copied (must_copy_counts).
+          counts are always copied (_must_copy_counts).
         """
         if self._adatas_prepared:
             return
         if memory_mode != 'backed':
-            self.adatas = [_training_adata(adata, layer, must_copy_counts(adata, copy_adata)) for adata in self.adatas]
+            self.adatas = [_training_adata(adata, layer, _must_copy_counts(adata, copy_adata)) for adata in self.adatas]
         self._adatas_prepared = True
 
     def has_prepared_adatas(self):
@@ -253,20 +255,23 @@ class TrainingData:
         """Drop the kept training dataset (stale, e.g. after the encodings changed), so the next dataset() builds it."""
         self._dataset = None
 
-    def set_memory_mode(self, memory_mode):
+    def set_training_memory_mode(self, memory_mode):
         """
-        Make memory_mode the training memory mode. Raises RuntimeError if a dataset of another memory mode is kept (the
-        Composer refuses a memory mode change after prepare_data first).
+        Make memory_mode the training memory mode (piano.core.devices). Raises RuntimeError if a training dataset of
+        another training memory mode is kept (the Composer refuses that change after prepare_data first).
         """
-        if self.has_dataset() and memory_mode != self._memory_mode:
+        if self.has_dataset() and memory_mode != self._training_memory_mode:
             raise RuntimeError(
-                f"The training dataset was built in memory_mode='{self._memory_mode}', so the training memory mode "
-                f"cannot change to '{memory_mode}'"
+                f"The training dataset was built in memory_mode='{self._training_memory_mode}', so the training memory "
+                f"mode cannot change to '{memory_mode}'"
             )
-        self._memory_mode = memory_mode
+        self._training_memory_mode = memory_mode
 
     def check_memory_mode(self, memory_mode):
-        """Raise ValueError unless memory_mode can read every training AnnData; the error names the first it cannot."""
+        """
+        Raise ValueError unless memory_mode (a training or inference memory mode, piano.core.devices) can read every
+        training AnnData; the error names the first it cannot.
+        """
         # Only the memory mode is checked: the counts were checked when the AnnDatas were given
         for index, adata in enumerate(self.adatas):
             check_adata_memory_mode(adata, index, memory_mode)
@@ -281,21 +286,22 @@ class TrainingData:
 
     def dataset(self, config, encodings):
         """
-        The training dataset, in the training memory mode (set_memory_mode): built on the first call, then kept and
-        returned by later calls. config gives the stratify column and the other settings; its memory_mode is not read.
-        A caller wanting another memory mode uses inference_dataset.
+        The training dataset, in the training memory mode (set_training_memory_mode): built on the first call, then kept
+        and returned by later calls. config gives the stratify column and the other settings; its memory_mode is not
+        read. A caller wanting another memory mode uses inference_dataset.
         """
         if not self.has_dataset():
-            self._dataset = self._build_dataset(self._memory_mode, config, encodings)
+            self._dataset = self._build_dataset(self._training_memory_mode, config, encodings)
         return self.kept_dataset()
 
     def inference_dataset(self, memory_mode, config, encodings):
         """
-        The dataset of the training cells for one inference call in memory_mode: the kept training dataset when one is
-        kept in memory_mode (has_dataset() and memory_mode is the training memory mode), else a new one that is not kept
-        (built after checking that memory_mode can read the training AnnDatas; ValueError otherwise).
+        The dataset of the training cells for one inference call in memory_mode, the call's inference memory mode
+        (piano.core.devices): the kept training dataset when one is kept in memory_mode (has_dataset() and memory_mode
+        is the training memory mode), else a new one that is not kept (built after checking that memory_mode can read
+        the training AnnDatas; ValueError otherwise).
         """
-        if self.has_dataset() and memory_mode == self._memory_mode:
+        if self.has_dataset() and memory_mode == self._training_memory_mode:
             return self.kept_dataset()
         self.check_memory_mode(memory_mode)
         return self._build_dataset(memory_mode, config, encodings)

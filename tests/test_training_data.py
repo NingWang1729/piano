@@ -172,7 +172,7 @@ def prepared_training_data(adatas, **changes):
     config = make_config(n_cells=sum(adata.n_obs for adata in adatas), **changes)
     data = TrainingData(adatas)
     data.prepare_adatas(config.data.layer, config.data.copy_adata, config.data.memory_mode)
-    data.set_memory_mode(config.data.memory_mode)
+    data.set_training_memory_mode(config.data.memory_mode)
     return data, config
 
 
@@ -239,7 +239,9 @@ def test_encodings_hold_sparse_covariate_categories():
     encodings = encode([make_adata()], **SPARSE)
     assert encodings.sparse == {'drug': (3, {1: 0, 2: 1, 3: 2})}
     assert encodings.n_sparse_dims == 3
-    np.testing.assert_array_equal(encodings.categorical_mask, np.array([0, 0, 0, 1, 1, 1], dtype=np.float32))
+    np.testing.assert_array_equal(
+        encodings.marginal_counterfactual_mask, np.array([0, 0, 0, 1, 1, 1], dtype=np.float32),
+    )
 
 
 def test_encodings_compute_the_covariate_sizes():
@@ -253,11 +255,12 @@ def test_encodings_compute_the_covariate_sizes():
     assert all(type(size) is int for size in sizes[1:])
 
 
-def test_encodings_give_the_counterfactual_covariates_and_mask():
+def test_encodings_give_the_marginal_counterfactual_values_and_mask():
     encodings = encode([make_adata()], **PIANO)
-    assert encodings.counterfactual_covariates.dtype == np.float32 and encodings.categorical_mask.dtype == np.float32
-    np.testing.assert_array_equal(encodings.counterfactual_covariates, PIANO_COUNTERFACTUAL)
-    np.testing.assert_array_equal(encodings.categorical_mask, PIANO_MASK)
+    assert encodings.marginal_counterfactual_values.dtype == np.float32
+    assert encodings.marginal_counterfactual_mask.dtype == np.float32
+    np.testing.assert_array_equal(encodings.marginal_counterfactual_values, PIANO_COUNTERFACTUAL)
+    np.testing.assert_array_equal(encodings.marginal_counterfactual_mask, PIANO_MASK)
 
 
 def test_encodings_store_builtins():

@@ -215,11 +215,11 @@ def test_counterfactual_mask_and_values_of_a_dict(covariates, expected_mask, exp
 
 
 def test_marginal_categorical_values_equal_the_marginal_covariates(inference):
-    # covariates='marginal' (the encodings' mask and counterfactual covariates) is 'marginal' for every categorical key
+    # covariates='marginal' (the encodings' marginal mask and values) is 'marginal' for every categorical key
     encodings = make_encodings(make_config(**ALL_COVARIATES))
     mask, values = inference.counterfactual_mask_and_values({'cls': 'marginal', 'tissue': 'marginal'}, encodings)
-    np.testing.assert_array_equal(mask, encodings.categorical_mask)
-    np.testing.assert_array_equal(values, encodings.counterfactual_covariates)
+    np.testing.assert_array_equal(mask, encodings.marginal_counterfactual_mask)
+    np.testing.assert_array_equal(values, encodings.marginal_counterfactual_values)
     np.testing.assert_array_equal(values[:3], np.full(3, 1 / 3, dtype=np.float32))
 
 
@@ -239,8 +239,8 @@ def test_marginal_mask_and_values_are_the_encodings(inference):
     encodings = make_encodings(make_config(**ALL_COVARIATES))
     mask, values = inference.counterfactual_mask_and_values('marginal', encodings)
     assert mask.dtype == np.float32 and values.dtype == np.float32
-    np.testing.assert_array_equal(mask, encodings.categorical_mask)
-    np.testing.assert_array_equal(values, encodings.counterfactual_covariates)
+    np.testing.assert_array_equal(mask, encodings.marginal_counterfactual_mask)
+    np.testing.assert_array_equal(values, encodings.marginal_counterfactual_values)
 
 
 @pytest.mark.parametrize('labels', [np.array(['x', 'y']), pd.Series(['x', 'y']), pd.Categorical(['x', 'y'])],
