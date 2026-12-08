@@ -23,7 +23,6 @@ import math
 import numbers
 import os
 import pickle
-import random
 import time
 from collections.abc import Iterable
 from contextlib import nullcontext
@@ -56,6 +55,7 @@ from piano.core.devices import (
     available_memory_mode, canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device,
     has_cpu_fallback, inference_num_workers, sampler_device,
 )
+from piano.core.random_state import loader_generator, seed_everything, seed_worker, seeded_cpu_generator
 from piano.core.torch_settings import matmul_precision, scvi_tools_backend_settings, set_deterministic
 from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics
 from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
@@ -1762,15 +1762,17 @@ class Composer():
         return replacement_block
 
     def set_determinism(self, deterministic: bool = None, random_seed: int = None):
+        """
+        Reseed and set torch's determinism flags from deterministic and random_seed (each None: the Composer's own
+        setting; given: stored as the setting). Returns the DataLoader's (worker_init_fn, generator): (None, None)
+        without determinism.
+        """
         if random_seed is None:
             random_seed = self.random_seed
         else:
             self.random_seed = random_seed
         if random_seed is not None:
-            random.seed(random_seed)
-            np.random.seed(random_seed)
-            torch.manual_seed(random_seed)
-            torch.cuda.manual_seed_all(random_seed)
+            seed_everything(random_seed)
 
         if deterministic is None:
             deterministic = self.deterministic
@@ -1783,19 +1785,10 @@ class Composer():
             print("Note: deterministic=True sets the environment variable CUBLAS_WORKSPACE_CONFIG=':4096:8', which deterministic GPU training needs (set it yourself to choose another value)", flush=True)
             if torch.cuda.is_initialized():
                 warn("CUDA is already in use in this process: if it already ran GPU matrix products, deterministic GPU training fails; set CUBLAS_WORKSPACE_CONFIG=':4096:8' before starting Python, or use deterministic=False")
+
         if not deterministic:
             return None, None
-
-        # Deterministic workers
-        def seed_worker(worker_id):
-            worker_seed = torch.initial_seed() % 2 ** 32
-            np.random.seed(worker_seed)
-            random.seed(worker_seed)
-        dataloader_generator = torch.Generator()
-        if random_seed is not None:
-            dataloader_generator.manual_seed(random_seed)
-
-        return seed_worker, dataloader_generator
+        return seed_worker, loader_generator(random_seed)
 
     # ======================
     # Plumbing: Internal API
@@ -1953,18 +1946,14 @@ class Composer():
         # The mode's model factory draws the initial weights from torch's current RNG; its spec draws nothing
         spec = self._get_model_spec(model_kwargs)
         build_model = MODE_PRESETS[self.mode].build_model
-        if self.random_seed is None:
+        # Parameters are created on the CPU and moved to the device below, so only the CPU generator is seeded (a fork
+        # with a random_seed; the caller's generator with random_seed=None)
+        with seeded_cpu_generator(self.random_seed) as cpu_generator_state:
             self.model = build_model(spec)
-        else:
-            # Parameters are created on the CPU and moved to the device below, so only the CPU generator is seeded;
-            # devices=[] leaves the CUDA generators out of the fork (and avoids fork_rng's warning on several GPUs).
-            # The generator's own manual_seed is used, as torch.manual_seed would also reseed every CUDA generator
-            with torch.random.fork_rng(devices=[]):
-                torch.random.default_generator.manual_seed(self.random_seed)
-                self.model = build_model(spec)
-                if self.exact:
-                    # A numpy copy, which a Composer pickle may hold (see _COMPOSER_PICKLE_GLOBALS)
-                    self.exact_training_rng_state = torch.random.default_generator.get_state().numpy()
+            if self.exact:
+                # A numpy copy, which a Composer pickle may hold (see _COMPOSER_PICKLE_GLOBALS); exact mode needs a
+                # random_seed, so this is the seeded fork's state
+                self.exact_training_rng_state = cpu_generator_state()
         # The weights are built on the CPU above and moved afterwards, so they do not depend on the device
         self._move_model_to_device(self.device)
         print(

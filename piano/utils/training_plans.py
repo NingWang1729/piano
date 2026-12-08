@@ -50,6 +50,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from piano.core.config import canonical_early_stopping_metric
+from piano.core.random_state import exact_random_state
 from piano.core.torch_settings import scvi_tools_backend_settings
 from piano.utils.scvi_mode import (
     SCVI_ADAM_EPS, SCVI_TRAIN_FRACTION, ScviEarlyStopping, scvi_kl_weight, scvi_split, scvi_split_sizes,
@@ -409,10 +410,11 @@ class ExactScviTrainingPlan(ScviTrainingPlan):
     @contextmanager
     def training_context(cls, composer):
         """
-        The context exact training runs in: the random state of building the model (_exact_random_state) and
-        scvi-tools' backend settings.
+        Train from the random state of building the model (prepare_model), with this device's CUDA generator seeded with
+        random_seed, as scvi-tools' training (exact_random_state), and with scvi-tools' backend settings.
         """
-        with cls._exact_random_state(composer), scvi_tools_backend_settings():
+        random_state = exact_random_state(composer.exact_training_rng_state, composer.random_seed, composer.device)
+        with random_state, scvi_tools_backend_settings():
             yield
 
     @classmethod
@@ -424,20 +426,3 @@ class ExactScviTrainingPlan(ScviTrainingPlan):
         train_loader = composer._get_exact_subset_loader(train_indices, shuffle=True, drop_last=composer.drop_last)
         validation_loader = composer._get_exact_subset_loader(validation_indices, shuffle=False, drop_last=False)
         return train_loader, validation_loader
-
-    @staticmethod
-    @contextmanager
-    def _exact_random_state(composer):
-        """
-        Inside the with block, torch's CPU generator is in its state after building the model (prepare_model) and this
-        device's CUDA generator is seeded with random_seed, as after scvi.settings.seed and scvi.model.SCVI(...):
-        training draws (shuffling, dropout, posterior samples) then follow scvi-tools'. The caller's generators are
-        restored on exit, so training is repeatable and leaves the caller's random state unchanged.
-        """
-        cuda_devices = [torch.device(composer.device)] if torch.device(composer.device).type == 'cuda' else []
-        with torch.random.fork_rng(devices=cuda_devices):
-            torch.random.default_generator.set_state(torch.from_numpy(composer.exact_training_rng_state))
-            if cuda_devices:
-                with torch.cuda.device(cuda_devices[0]):
-                    torch.cuda.manual_seed(composer.random_seed)
-            yield

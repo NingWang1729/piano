@@ -262,6 +262,9 @@ leads with the model classes. In short (the detailed entries follow):
 - Compiled GPU training in scVI mode with a `batch_key` of a single category (and the default per-gene-and-batch
   dispersion) failed with "CUDA error: misaligned address" in torch.compile's max-autotune matmul benchmarking. Outside
   exact mode, `EtudeSCVI` now takes the only batch's inverse dispersions without a matmul; the values are unchanged.
+- `deterministic=True` with `num_workers > 0` failed to start the DataLoader workers under the spawn and forkserver
+  start methods (the default on macOS and Windows, and on Linux from Python 3.14), because their seed function could
+  not be pickled. It is now a module-level function, which pickles.
 
 ## [0.2.3] - 2026-12-05
 

@@ -24,7 +24,6 @@ import inspect
 import io
 import numbers
 import os
-import random
 import re
 import sys
 import warnings
@@ -43,6 +42,7 @@ from piano.core.devices import (
     LOAD_MEMORY_MODE_FALLBACK_WARNING, canonical_device, default_device, load_device, train_device,
     training_memory_mode,
 )
+from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
 from piano.utils.composer import Composer
 
 # scvi-tools' training plan keywords (train(plan_kwargs=...)) that the model classes take, and the Composer setting
@@ -97,30 +97,6 @@ def _write_epoch_lines_to(composer, file):
         yield
     finally:
         composer.__dict__.pop('_epoch_line_file', None)
-
-
-@contextlib.contextmanager
-def _keep_global_random_state(cuda_devices=()):
-    """
-    Restore the global random generators on exit as they were on entry: Python's random, numpy's legacy generator,
-    torch's CPU generator and those of cuda_devices. The Composer reseeds them (every CUDA device's too) from the
-    model's seed when it is created and when training starts, which must not reach the caller.
-    """
-    python_state, numpy_state = random.getstate(), np.random.get_state()
-    try:
-        with torch.random.fork_rng(devices=list(cuda_devices)):
-            yield
-    finally:
-        random.setstate(python_state)
-        np.random.set_state(numpy_state)
-
-
-def _cuda_devices_to_restore(uses_cuda):
-    """
-    Every CUDA device, if the call uses CUDA or CUDA is initialized already; else none, so that CUDA is not initialized
-    just to read its generators (the Composer's seeding of CUDA is then queued by torch for when CUDA starts).
-    """
-    return range(torch.cuda.device_count()) if uses_cuda or torch.cuda.is_initialized() else ()
 
 
 # The Composer's warning for latents of an untrained model, which the model classes leave out: their latents before
@@ -199,7 +175,8 @@ class _ComposerModel:
         self._history = None
         # None until train() picks the CPU or GPU memory mode for the accelerator
         self._memory_mode = None if memory_mode is None else canonical_memory_mode(memory_mode)
-        with _discard_composer_prints(), _keep_global_random_state(_cuda_devices_to_restore(uses_cuda=False)):
+        # The Composer reseeds the global generators from random_seed (here and in train()); keep that from the caller
+        with _discard_composer_prints(), keep_global_random_state(cuda_devices_to_restore(uses_cuda=False)):
             # None: the memory mode train() picks on this machine's default device ('GPU' with a CUDA GPU, else 'CPU'),
             # so that building without a GPU does not warn about a GPU memory mode the user did not ask for
             default_memory_mode = training_memory_mode(None, 'auto', default_device())
@@ -338,9 +315,9 @@ class _ComposerModel:
         self._composer._show_progress_bar = show_minibatch_progress
         # The caller's stdout, taken before _discard_composer_prints replaces it, so the lines reach Jupyter or a log
         epoch_line_file = sys.stdout if show_training_output else None
-        cuda_devices = _cuda_devices_to_restore(uses_cuda=torch.device(device).type == 'cuda')
+        cuda_devices = cuda_devices_to_restore(uses_cuda=torch.device(device).type == 'cuda')
         with (_write_epoch_lines_to(self._composer, epoch_line_file), _discard_composer_prints(),
-              _keep_global_random_state(cuda_devices)):
+              keep_global_random_state(cuda_devices)):
             if not self._composer.prepared_data:
                 self._composer.prepare_data()
             self._composer.train()
