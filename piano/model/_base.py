@@ -35,7 +35,6 @@ import torch
 
 from piano import __version__
 from piano._settings import settings
-from piano._warnings import warn
 from piano.model import _files
 from piano.core.adata_checks import (
     checked_adata_list, check_adatas_for_trained_model, check_same_genes_as_model, check_training_labels,
@@ -443,24 +442,8 @@ class _ComposerModel:
         _files.check_prefix(prefix)
         if save_anndata:
             self._check_can_save_anndata()
-        dir_path = os.path.abspath(os.fspath(dir_path))
-        _files.check_is_not_a_file(dir_path)
         names = _files.get_save_file_names(prefix, save_anndata)
-        earlier_names = _files.get_saved_file_names(dir_path, prefix)
-        replaced_names = earlier_names if overwrite else []
-        blocking_names = _files.get_blocking_file_names(dir_path, names, replaced_names)
-        if blocking_names:
-            # overwrite=True would save in place only if every blocking file is an earlier save's
-            overwrite_would_replace = (not overwrite and
-                                       not _files.get_blocking_file_names(dir_path, names, earlier_names))
-            hint = ("Pass overwrite=True to replace the earlier save" if overwrite_would_replace else
-                    "overwrite=True replaces only files that an earlier save there wrote")
-            existing, dir_path = dir_path, _files.make_folder_beside(dir_path)
-            warn(f"{existing} already holds {', '.join(blocking_names)}: the model was saved to {dir_path} instead, "
-                 f"leaving those files unchanged. {hint}")
-        else:
-            os.makedirs(dir_path, exist_ok=True)
-            _files.remove_saved_files(dir_path, replaced_names)
+        dir_path = _files.prepare_save_folder(dir_path, prefix, names, overwrite)
 
         with _discard_composer_prints():
             self._composer.save(_files.get_save_path(dir_path, prefix, 'composer'))

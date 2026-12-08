@@ -27,6 +27,8 @@ import os
 import numpy as np
 import pandas as pd
 
+from piano._warnings import warn
+
 # The files of a save, each name after save()'s prefix: the info file (class, constructor arguments, the model class's
 # own state and the files the save wrote; JSON, written last), the wrapped Composer (Composer.save's pickle) and, with
 # save_anndata, the AnnData
@@ -138,6 +140,41 @@ def check_holds_save(dir_path, prefix):
                                   "with scvi-tools, or train it again with piano.model")
     raise FileNotFoundError(f"{dir_path} holds no model saved by piano ({prefix + SAVE_FILES['info']} is missing): "
                             "check dir_path and prefix")
+
+
+def prepare_save_folder(dir_path, prefix, names, overwrite):
+    """
+    Make the folder for a save and return its absolute path.
+
+    The folder is dir_path, created if missing. With overwrite, the files of the earlier save there are removed first.
+    If dir_path already holds one of these files and this save may not replace it, the save goes to a new folder beside
+    dir_path instead, with a warning that names it.
+
+    :param prefix: The save's file name prefix.
+    :param names: The names of the files the save writes.
+    :raises ValueError: if dir_path is a file.
+    """
+    dir_path = os.path.abspath(os.fspath(dir_path))
+    check_is_not_a_file(dir_path)
+    earlier_names = get_saved_file_names(dir_path, prefix)
+    replaced_names = earlier_names if overwrite else []
+    blocking_names = get_blocking_file_names(dir_path, names, replaced_names)
+
+    # Nothing in the way: save in dir_path, after removing the save this one replaces
+    if not blocking_names:
+        os.makedirs(dir_path, exist_ok=True)
+        remove_saved_files(dir_path, replaced_names)
+        return dir_path
+
+    # Files in the way: save beside dir_path. overwrite=True would have saved in place only if every blocking file is
+    # an earlier save's, so the hint says so only then
+    overwrite_would_replace = not overwrite and not get_blocking_file_names(dir_path, names, earlier_names)
+    hint = ("Pass overwrite=True to replace the earlier save" if overwrite_would_replace else
+            "overwrite=True replaces only files that an earlier save there wrote")
+    beside = make_folder_beside(dir_path)
+    warn(f"{dir_path} already holds {', '.join(blocking_names)}: the model was saved to {beside} instead, leaving "
+         f"those files unchanged. {hint}")
+    return beside
 
 
 # The entries of an info file, with their types
