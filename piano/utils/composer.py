@@ -294,13 +294,9 @@ def build_etude(spec):
         'n_total_covariate_dims': spec.n_total_covariate_dims,
         'input_size': spec.input_size,
     }
-    match spec.parameterization:
-        case 'ksi-psi':
-            return Etude(**model_kwargs)
-        case 'mu-theta':
-            return EtudeMuTheta(**model_kwargs)
-        case _:  # Checked at Composer creation; reachable for a Composer pickled before that check
-            Composer._canonical_parameterization(spec.parameterization)
+    # The parameterization is checked at Composer creation, so the lookup finds its model
+    models = {'ksi-psi': Etude, 'mu-theta': EtudeMuTheta}
+    return models[spec.parameterization](**model_kwargs)
 
 
 def build_etude_scvi(spec):
@@ -332,31 +328,14 @@ class ModePreset(NamedTuple):
 
 
 # Each mode's preset, by the canonical mode name. A Composer stores only that name (Composer.mode) and looks its preset up
-# when it builds or trains the model, so a Composer pickle holds no factory or plan (see _COMPOSER_PICKLE_GLOBALS) and
-# pickles of earlier versions load as before
+# when it builds or trains the model, so a Composer pickle holds no factory or plan (see _COMPOSER_PICKLE_GLOBALS)
 MODE_PRESETS = {
     'piano': ModePreset(build_model=build_etude, training_plan=PianoTrainingPlan),
     'scvi': ModePreset(build_model=build_etude_scvi, training_plan=ScviTrainingPlan),
 }
 
 
-# Defaults of the Composer attributes added since piano 0.2.x, which __setstate__ fills in for Composers pickled before
-# they existed. This is the mechanism for new attributes: add each with the value that keeps an older Composer's behaviour.
-# An attribute whose old behaviour depends on other attributes (n_adv_annealing_epochs) is derived in __setstate__ instead
-NEW_ATTRIBUTE_DEFAULTS = {
-    'layer': None,  # Counts from X
-    '_holds_own_training_adatas': False,  # Pickled Composers hold no training AnnDatas
-    'dispersion': 'gene-batch',  # scVI mode's only inverse dispersion before the setting existed
-    'checkpoint_epochs': None,  # No epoch checkpoints: Composers pickled by piano 0.2.0 predate the setting
-    'train_size': None,  # scVI's default split, the only one before the setting existed (PIANO mode has none)
-}
-
-
 class Composer():
-    # Composers pickled before exact scVI mode existed were not exact
-    exact = False
-    # Composers pickled before history existed have none
-    history = None
     # Private output settings of the model classes (piano.model): the folder under outdir that training writes its
     # files to (None: outdir itself, their checkpoint_dir), whether each epoch shows a progress bar over its minibatches
     # (their show_minibatch_progress), and the file each epoch's line goes to in the model classes' form,
@@ -1504,13 +1483,6 @@ class Composer():
 
         return state
 
-    def __setstate__(self, state):
-        # Composers pickled by older versions lack the attributes added since: they get the defaults that keep their behaviour
-        self.__dict__.update({**NEW_ATTRIBUTE_DEFAULTS, **state})
-        # Before n_adv_annealing_epochs existed, PIANO mode's adversary warmed up over n_annealing_epochs; scVI mode has none
-        if 'n_adv_annealing_epochs' not in state:
-            self.n_adv_annealing_epochs = self.n_annealing_epochs if self.mode == 'piano' else None
-
     def __getstate__(self):
         state = self._state_without_data()
 
@@ -2414,12 +2386,6 @@ class Composer():
         # Start from the Composer's model kwargs, updated by the keyword arguments
         model_kwargs = {**self.model_kwargs, **model_kwargs}
 
-        # Only NB and ZINB have a model
-        match self.distribution:
-            case 'nb' | 'zinb':
-                pass
-            case _:
-                raise NotImplementedError('ERROR: Only NB and ZINB distributions are currently supported.')
         # The mode's model factory draws the initial weights from torch's current RNG; its spec draws nothing
         spec = self._get_model_spec(model_kwargs)
         build_model = MODE_PRESETS[self.mode].build_model

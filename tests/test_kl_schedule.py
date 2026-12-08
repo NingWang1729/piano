@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import json
-import pickle
 import re
 import subprocess
 import sys
@@ -228,17 +227,6 @@ def test_configure_training_raises_and_changes_nothing(mode, value, error):
 # ---------------------------------------------------------------------------
 # Saved Composers keep their adversary schedule
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('mode, expected', [('piano', 7), ('scvi', None)])
-def test_composer_pickled_before_the_setting_keeps_its_adversary_schedule(mode, expected):
-    # Before the setting existed, PIANO mode's adversary warmed up over n_annealing_epochs; scVI mode has no adversary
-    pianist = make_composer(mode, n_annealing_epochs=7)
-    state = pianist.__getstate__()
-    del state['n_adv_annealing_epochs']
-    old = Composer.__new__(Composer)
-    old.__setstate__(pickle.loads(pickle.dumps(state)))
-    assert old.n_adv_annealing_epochs == expected
-
-
 def test_saved_composer_keeps_its_n_adv_annealing_epochs(tmp_path):
     pianist = make_composer(n_annealing_epochs=7, n_adv_annealing_epochs=3)
     pianist.prepare_model()

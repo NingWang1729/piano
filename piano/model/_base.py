@@ -663,7 +663,6 @@ class _ComposerModel:
         _files.check_holds_save(dir_path, prefix)
         info = _files.read_info(dir_path, prefix)
         cls._check_saved_class(info['class'], dir_path)
-        cls._check_saved_attributes(info['attributes'], dir_path)
         device = _get_device(accelerator, _get_load_gpu_index(device), 'device', device, '{}', "device='auto'")
 
         # The model is restored from the save, not built again: no constructor, no new weights
@@ -688,14 +687,6 @@ class _ComposerModel:
         if saved_class != cls.__name__:
             raise ValueError(f"{dir_path} holds a piano.model.{saved_class} model, not a piano.model.{cls.__name__}: "
                              f"load it with piano.model.{saved_class}.load")
-
-    @classmethod
-    def _check_saved_attributes(cls, saved_attributes, dir_path):
-        """Raise a ValueError if the save in dir_path lacks an attribute this class restores (_saved_attributes)."""
-        missing = [name for name in cls._saved_attributes if name not in saved_attributes]
-        if missing:
-            raise ValueError(f"The save in {dir_path} lacks {', '.join(missing)}, which this version of piano "
-                             "restores: it was written by another version; save the model again with this one")
 
     def _read_saved_adata(self, dir_path, prefix):
         """The AnnData of the save with prefix in dir_path, read backed for a model in memory_mode 'backed'."""

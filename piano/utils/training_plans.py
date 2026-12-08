@@ -35,9 +35,9 @@ piano.utils.composer). A plan provides
 - train(composer, early_stopping_metric): train the Composer's model (called by Composer.train).
 
 Plans hold no state: their methods are static and read the Composer's settings and data, which the Composer keeps. So a
-Composer stores only its mode, from which it looks its plan up, and a Composer pickle holds no plan: pickles stay small,
-need no new unpickling allowlist entry, and pickles of earlier versions load as before. Data and inference rules (the
-categorical covariates, the encoding of categories, inference) stay in the Composer, and inference never calls a plan.
+Composer stores only its mode, from which it looks its plan up, and a Composer pickle holds no plan: pickles stay small
+and need no new unpickling allowlist entry. Data and inference rules (the categorical covariates, the encoding of
+categories, inference) stay in the Composer, and inference never calls a plan.
 The plans call the Composer's helpers (checkpoints, loaders, printing) through the Composer instance, also those whose
 bodies are here (composer._initialize_training(), composer._get_warmup(), composer._train_scvi(),
 composer._scvi_optimizer()): callers and tests replace or patch these Composer attributes, so the round trip must stay.

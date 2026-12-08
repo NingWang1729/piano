@@ -363,25 +363,14 @@ def test_load_model_to_the_same_gpu_does_not_warn(trained_composer, device):
 # ---------------------------------------------------------------------------
 # Pickles of a Composer trained on a GPU load on a machine without one
 #
-# Composer.save on master 60e255c pickles the live model with its CUDA tensors, and unpickling them failed without a GPU
-# ("Attempting to deserialize object on a CUDA device"). The GPU tests below train on the GPU and load in a fresh process
-# that sees no GPU (CUDA_VISIBLE_DEVICES=''), as on a CPU-only node. They pickle the Composer with the __getstate__ of
-# master 60e255c (master_getstate), which keeps the live model, as older versions of piano did.
+# The GPU tests below train on the GPU and load in a fresh process that sees no GPU (CUDA_VISIBLE_DEVICES=''), as on a
+# CPU-only node.
 # ---------------------------------------------------------------------------
-def master_getstate(self):
-    """Composer.__getstate__ of master 60e255c: it keeps the live model, with its CUDA tensors after GPU training."""
-    state = self.__dict__.copy()
-    for _ in ['adata', 'train_adataset', 'train_adata_loader']:
-        state[_] = None
-    state['_init_params'] = {**state['_init_params'], 'adata': None}
-    return state
-
-
-def save_gpu_composer_like_master(memory_mode, tmp_path, monkeypatch):
+def save_gpu_composer(memory_mode, tmp_path):
     """
-    Train a Composer on the GPU in memory_mode and pickle it as older versions of piano did, with its model's CUDA
-    tensors. Return the paths of the pickle, the model checkpoint and the query data (the training data, written to an
-    h5ad file in this test's tmp_path), and whether the query data is read backed.
+    Train a Composer on the GPU in memory_mode and save it. Return the paths of the pickle, the model checkpoint and the
+    query data (the training data, written to an h5ad file in this test's tmp_path), and whether the query data is read
+    backed.
     """
     adata = make_adata()
     adata.write_h5ad(tmp_path / 'adata.h5ad')
@@ -390,9 +379,7 @@ def save_gpu_composer_like_master(memory_mode, tmp_path, monkeypatch):
     pianist = train_composer(tmp_path, memory_mode, adata)
     assert all(parameter.is_cuda for parameter in pianist.model.parameters())
 
-    with monkeypatch.context() as patch:
-        patch.setattr(Composer, '__getstate__', master_getstate)
-        pianist.save(tmp_path / 'pianist.pkl')
+    pianist.save(tmp_path / 'pianist.pkl')
 
     return {
         'pickle': str(tmp_path / 'pianist.pkl'), 'checkpoint': checkpoint_of(pianist),
@@ -415,7 +402,7 @@ def run_without_gpu(script, argument):
 
 
 # Loads the pickle with and without the model checkpoint, and embeds and reconstructs the query data with the memory_mode
-# given (None uses the Composer's); reports the memory mode warnings, any CUDA tensor left in the Composer and the results
+# given (None uses the Composer's); reports the memory mode warnings and the results
 LOAD_AND_RUN_INFERENCE_SCRIPT = '''
 import json
 import sys
@@ -430,26 +417,6 @@ args = json.loads(sys.argv[1])
 assert not torch.cuda.is_available()
 
 
-def find_cuda_tensors(obj, path, seen, found):
-    # Append to found the path of each CUDA tensor in obj, a tensor, module, dict or sequence, and in what it holds
-    if id(obj) in seen:
-        return
-    seen.add(id(obj))
-    if isinstance(obj, torch.Tensor):
-        if obj.is_cuda:
-            found.append(path)
-    elif isinstance(obj, torch.nn.Module):
-        for name, tensor in [*obj.named_parameters(), *obj.named_buffers()]:
-            if tensor.is_cuda:
-                found.append(f'{path}.{name}')
-    elif isinstance(obj, dict):
-        for key, value in obj.items():
-            find_cuda_tensors(value, f'{path}[{key!r}]', seen, found)
-    elif isinstance(obj, (list, tuple, set)):
-        for index, value in enumerate(obj):
-            find_cuda_tensors(value, f'{path}[{index}]', seen, found)
-
-
 def memory_mode_warnings(record):
     return [str(warning.message) for warning in record if 'memory_mode' in str(warning.message)]
 
@@ -461,8 +428,6 @@ for checkpoint in [None, args['checkpoint']]:
         warnings.simplefilter('always')
         pianist = Composer.load(args['pickle'], model_checkpoint_path=checkpoint)
     load_warnings = memory_mode_warnings(record)
-    cuda_tensors = []
-    find_cuda_tensors(pianist.__dict__, 'pianist', set(), cuda_tensors)
 
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
@@ -470,7 +435,7 @@ for checkpoint in [None, args['checkpoint']]:
         counterfactual = pianist.get_counterfactual(query, memory_mode=args['memory_mode'])
 
     results['with_checkpoint' if checkpoint else 'without_checkpoint'] = {
-        'load_warnings': load_warnings, 'cuda_tensors': cuda_tensors, 'memory_mode': pianist.memory_mode,
+        'load_warnings': load_warnings, 'memory_mode': pianist.memory_mode,
         'inference_warnings': memory_mode_warnings(record),
         'latent_shape': list(latent.shape), 'counterfactual_shape': list(counterfactual.shape),
     }
@@ -483,25 +448,8 @@ def load_and_run_inference_without_gpu(paths, memory_mode):
     return run_without_gpu(LOAD_AND_RUN_INFERENCE_SCRIPT, json.dumps({**paths, 'memory_mode': memory_mode}))
 
 
-@GPU
-@pytest.mark.parametrize('memory_mode', MEMORY_MODES)
-def test_gpu_pickle_saved_by_older_versions_loads_without_gpu(memory_mode, tmp_path, monkeypatch):
-    paths = save_gpu_composer_like_master(memory_mode, tmp_path, monkeypatch)
-    # Inference in the Composer's own memory mode needs a SparseGPU Composer to fall back at load (tested below), so this
-    # test passes the CPU memory mode explicitly for SparseGPU
-    inference_memory_mode = 'SparseCPU' if memory_mode == 'SparseGPU' else None
-
-    # Previously failed in pickle.load with "Attempting to deserialize object on a CUDA device"
-    results = load_and_run_inference_without_gpu(paths, inference_memory_mode)
-
-    for result in results.values():
-        assert result['cuda_tensors'] == []
-        assert result['latent_shape'][0] == N_CELLS
-        assert result['counterfactual_shape'] == [N_CELLS, N_GENES]
-
-
-# Unit coverage of the mapping only (old GPU pickles are tested above, on GPU nodes): the pickled tensors are loaded with
-# torch.load(map_location=<the load device>), as torch's own unpickling passes no map_location
+# Unit coverage of the mapping only: the pickled tensors are loaded with torch.load(map_location=<the load device>), as
+# torch's own unpickling passes no map_location
 def test_load_maps_pickled_tensors_to_the_load_device(trained_composer_without_gpu, tmp_path, monkeypatch):
     trained_composer_without_gpu.save(tmp_path / 'pianist.pkl')
     map_locations = []
@@ -632,11 +580,10 @@ def test_load_without_gpu_falls_back_to_cpu_memory_mode(
 
 @GPU
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
-def test_gpu_pickle_runs_inference_in_its_memory_mode_without_gpu(memory_mode, tmp_path, monkeypatch):
-    paths = save_gpu_composer_like_master(memory_mode, tmp_path, monkeypatch)
+def test_gpu_pickle_runs_inference_in_its_memory_mode_without_gpu(memory_mode, tmp_path):
+    paths = save_gpu_composer(memory_mode, tmp_path)
     expected_memory_mode = {'GPU': 'CPU', 'SparseGPU': 'SparseCPU'}.get(memory_mode, memory_mode)
 
-    # Previously failed in pickle.load with "Attempting to deserialize object on a CUDA device"
     results = load_and_run_inference_without_gpu(paths, None)
 
     for result in results.values():

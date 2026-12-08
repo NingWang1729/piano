@@ -358,21 +358,6 @@ def test_save_keeps_train_size_and_the_loaded_model_splits_by_its_own(tmp_path):
     assert split_sizes(loaded) == (180, 20)
 
 
-def test_save_of_an_older_version_without_train_size_trains_on_the_default_split(tmp_path):
-    # The save's Composer pickle rewritten without train_size, as an older version of piano wrote it
-    adata = make_adata(n_cells=200)
-    make_trained_model('SCVI', adata).save(str(tmp_path / 'model'))
-    composer_path = tmp_path / 'model' / 'composer.pkl'
-    pianist = Composer.load(composer_path, device='cpu')
-    del pianist.__dict__['train_size']
-    del pianist._init_params['train_size']
-    pianist.save(composer_path)
-
-    loaded = load('SCVI', tmp_path / 'model', adata=adata)
-    loaded.train(**{**TRAIN, 'max_epochs': 1})
-    assert loaded.is_trained and split_sizes(loaded) == (180, 20)
-
-
 # ---------------------------------------------------------------------------
 # Saving where a save exists: without overwrite, a new save beside it; with overwrite=True, in place
 # ---------------------------------------------------------------------------
@@ -665,19 +650,6 @@ def test_save_beside_takes_the_next_free_name(tmp_path, monkeypatch):
 
     assert returned == str(tmp_path / 'model_20260101_000000_1')
     assert os.listdir(tmp_path / 'model_20260101_000000') == []
-
-
-def test_load_of_a_save_without_a_saved_attribute_raises(tmp_path):
-    # A save written by another version of piano that lacks a value this version restores gives a clear error
-    adata = make_adata()
-    make_model('SCVI', adata).save(str(tmp_path / 'model'))
-    info_path = tmp_path / 'model' / 'piano_model.json'
-    info = json.loads(info_path.read_text())
-    del info['attributes']['_history']
-    info_path.write_text(json.dumps(info))
-
-    with pytest.raises(ValueError, match='_history'):
-        load('SCVI', tmp_path / 'model', adata=adata)
 
 
 # ---------------------------------------------------------------------------

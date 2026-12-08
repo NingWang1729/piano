@@ -269,13 +269,6 @@ def test_invalid_dispersion_raises(dispersion, error):
         EtudeSCVI.state_dict_from_scvi({}, dispersion=dispersion)
 
 
-def test_model_pickled_before_dispersion_existed_has_one_per_gene_and_batch():
-    # A model pickled before the setting existed reads the class default, which was its only dispersion
-    model = EtudeSCVI(N_GENES, 3, **ARCH)
-    del model.dispersion
-    assert model.dispersion == 'gene-batch'
-
-
 # ---------------------------------------------------------------------------
 # Continuous covariates, as scvi-tools: raw values appended to the latent at the decoder's input only (not to the
 # encoder, nor to the deeper decoder layers, which get only the categorical one-hots)
@@ -704,9 +697,6 @@ def test_exact_is_kept_with_the_model():
     model = EtudeSCVI(N_GENES, 3, exact=True, **ARCH)
     assert model.exact and not EtudeSCVI(N_GENES, 3, **ARCH).exact
     assert copy.deepcopy(model).exact
-    # A model pickled before the flag existed reads the class default: not exact
-    del model.exact
-    assert model.exact is False
 
 
 # ---------------------------------------------------------------------------
