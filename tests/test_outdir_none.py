@@ -25,6 +25,7 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+import piano.core.training_output as training_output
 from piano import Composer
 
 N_CELLS = 200
@@ -89,13 +90,13 @@ def test_outdir_none_loads_the_best_weights(tmp_path, monkeypatch):
     pianist.prepare_data()
     pianist.prepare_model()
     first_epoch_weights = {}
-    print_epoch_losses = pianist._print_epoch_losses
-    # Records the first epoch's weights when that epoch ends
+    format_piano_losses = training_output.format_piano_losses
+    # Records the first epoch's weights when that epoch ends (training formats the epoch's losses once, at its end)
     def keep_first_epoch_weights(*args, **kwargs):
         if not first_epoch_weights:
             first_epoch_weights.update(copy.deepcopy(pianist.model.state_dict()))
-        return print_epoch_losses(*args, **kwargs)
-    pianist._print_epoch_losses = keep_first_epoch_weights
+        return format_piano_losses(*args, **kwargs)
+    monkeypatch.setattr(training_output, 'format_piano_losses', keep_first_epoch_weights)
     training_step = pianist.model.training_step
     # Adds 1e6 to the 'ref' loss in every epoch after the first
     def training_step_with_later_epochs_worse(batch, kld_weight, adv_weight):

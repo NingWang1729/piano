@@ -252,7 +252,7 @@ def help_default(entry_point, option):
 
 def composer_n_adv_annealing_epochs(entry_point, args):
     """
-    The n_adv_annealing_epochs of the Composer the script trains: Composer.train, which the script's model class calls,
+    The n_adv_annealing_epochs of the Composer the script trains: Composer._train, which the script's model class calls,
     prints it (to the real stdout, as the model classes discard the Composer's prints) and stops the script there, so
     nothing is trained.
     """
@@ -263,11 +263,11 @@ def composer_n_adv_annealing_epochs(entry_point, args):
         class TrainingStarted(Exception):
             pass
 
-        def record_composer(pianist):
+        def record_composer(pianist, *args, **kwargs):
             print(json.dumps(pianist.n_adv_annealing_epochs), file=sys.__stdout__, flush=True)
             raise TrainingStarted
 
-        piano.Composer.train = record_composer
+        piano.Composer._train = record_composer
         sys.argv = {['entry_point', *args]!r}
         try:
             {RUN_ENTRY_POINTS[entry_point]}

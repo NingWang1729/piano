@@ -38,7 +38,7 @@ from piano._settings import settings
 from piano._warnings import warn
 from piano.model import _files
 from piano.core.adata_checks import check_adatas_for_trained_model, check_same_genes_as_model, check_training_labels
-from piano.core.config import canonical_memory_mode
+from piano.core.config import canonical_memory_mode, check_is_bool
 from piano.core.devices import (
     LOAD_MEMORY_MODE_FALLBACK_WARNING, default_device, load_device, train_device, training_memory_mode,
 )
@@ -59,13 +59,11 @@ TRAINING_SETTINGS = (
     'max_epochs', 'batch_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight', 'n_annealing_epochs',
     'early_stopping', 'patience', 'min_delta',
 )
-# The Composer's private output settings that the model classes set on their Composer to control training output (the
-# folder training files go to, and the minibatch progress bar), with the values the model classes give it when they
-# build or load it (training files go in checkpoint_dir itself; no bar, as train()'s default show_minibatch_progress,
-# which train() sets each call). The Composer class holds the defaults, which a saved Composer pickle keeps, so that
-# Composer.load on it gives a plain Composer. The file of the epoch lines is set only during train()
-# (_write_epoch_lines_to)
-MODEL_CLASS_OUTPUT_SETTINGS = {'_checkpoint_subfolder': None, '_show_progress_bar': False}
+# The output settings every train() call gives (with show_epoch_lines and show_minibatch_progress, from the call's
+# arguments): epoch lines in the model classes' form, numbered from 1, training files in checkpoint_dir itself, and
+# none of the Composer's notes. They go into the call's Config only, never the Composer's, so a saved Composer pickle
+# loads as a plain Composer
+MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None, 'composer_notes': False}
 # The batch size the model classes build their Composer with, a placeholder: the constructor takes no batch size. Right
 # after creation the constructor replaces it with the class's default train() batch size (unchecked, so construction
 # works on fewer cells), which an untrained save's pickle keeps, and train() always sets its own, which
@@ -79,25 +77,11 @@ PLACEHOLDER_BATCH_SIZE = 1
 def _discard_composer_prints():
     """
     Discard what is printed to stdout inside the with block: the Composer's progress notes, which the model classes keep
-    quiet (their epoch lines go to the stdout of the train() call, taken before this block; see _write_epoch_lines_to).
-    Warnings are not printed, so they still show.
+    quiet (their epoch lines go to the stdout of the train() call, taken before this block). Warnings are not printed,
+    so they still show.
     """
     with contextlib.redirect_stdout(io.StringIO()):
         yield
-
-
-@contextlib.contextmanager
-def _write_epoch_lines_to(composer, file):
-    """
-    Have composer write the model classes' line of each epoch to file (None: no lines) inside the with block. On exit,
-    also on an exception, the setting is removed from the instance, so the Composer class's default (None) shows again
-    and a file never reaches a pickle or save().
-    """
-    composer._epoch_line_file = file
-    try:
-        yield
-    finally:
-        composer.__dict__.pop('_epoch_line_file', None)
 
 
 # The Composer's warning for latents of an untrained model, which the model classes leave out: their latents before
@@ -114,26 +98,6 @@ def _quiet_inference():
     with _discard_composer_prints(), warnings.catch_warnings():
         warnings.filterwarnings('ignore', message=UNTRAINED_MODEL_WARNING)
         yield
-
-
-def _set_model_class_output_settings(composer):
-    """Set the model classes' output settings (MODEL_CLASS_OUTPUT_SETTINGS) on composer."""
-    for name, value in MODEL_CLASS_OUTPUT_SETTINGS.items():
-        setattr(composer, name, value)
-
-
-@contextlib.contextmanager
-def _use_composer_default_output_settings(composer):
-    """
-    Give composer the Composer class's defaults of the model classes' output settings (MODEL_CLASS_OUTPUT_SETTINGS)
-    inside the with block, and its own values back on exit, also on an exception.
-    """
-    own_values = {name: composer.__dict__.pop(name) for name in MODEL_CLASS_OUTPUT_SETTINGS
-                  if name in composer.__dict__}
-    try:
-        yield
-    finally:
-        composer.__dict__.update(own_values)
 
 
 def _is_accepted(value, accepted_values):
@@ -197,7 +161,6 @@ class _ComposerModel:
             # Settings train() takes when not given (batch_size, here the class default, is always given); max_epochs
             # is the mode's default for these cells (scVI's heuristic counts all cells, as scvi-tools)
             self._default_training_settings = {name: getattr(self._composer, name) for name in TRAINING_SETTINGS}
-            _set_model_class_output_settings(self._composer)
             # The model is built and kept on the CPU until train(); requested directly, as
             # configure_training(device='cpu') would also check the CPU compiler for a device that may not train
             self._composer._request_device(torch.device('cpu'))
@@ -290,7 +253,9 @@ class _ComposerModel:
             'datamodule': (datamodule, (None,)), 'trainer_config': (trainer_config, (None,)),
         })
         show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
-        self._check_is_bool('show_minibatch_progress', show_minibatch_progress)
+        # Checked here, as the settings object checks it, so that a bad value raises before configure_training changes
+        # the Composer's settings
+        check_is_bool('show_minibatch_progress', show_minibatch_progress)
         self._check_progress_settings_agree(show_minibatch_progress, show_training_output)
         training_settings = {
             **self._default_training_settings, 'batch_size': batch_size, 'early_stopping': early_stopping,
@@ -317,15 +282,19 @@ class _ComposerModel:
             **training_settings, device=device, memory_mode=memory_mode, outdir=checkpoint_dir,
             checkpoint_epochs=checkpoint_epochs,
         )
-        self._composer._show_progress_bar = show_minibatch_progress
+        # This call's output settings, in this call's Config only. enable_progress_bar is taken as true or false, as
+        # before (it is not checked to be a bool)
+        output = self._composer._config.replace(
+            **MODEL_CLASS_OUTPUT, show_epoch_lines=bool(show_training_output),
+            show_minibatch_progress=show_minibatch_progress,
+        ).output
         # The caller's stdout, taken before _discard_composer_prints replaces it, so the lines reach Jupyter or a log
-        epoch_line_file = sys.stdout if show_training_output else None
+        stream = sys.stdout
         cuda_devices = cuda_devices_to_restore(uses_cuda=self._composer.device.type == 'cuda')
-        with (_write_epoch_lines_to(self._composer, epoch_line_file), _discard_composer_prints(),
-              keep_global_random_state(cuda_devices)):
+        with _discard_composer_prints(), keep_global_random_state(cuda_devices):
             if not self._composer.prepared_data:
                 self._composer.prepare_data()
-            self._composer.train()
+            self._composer._train(output, stream)
         self._record_history()
 
     def _check_training_memory_mode_unchanged(self, memory_mode):
@@ -397,12 +366,6 @@ class _ComposerModel:
                                           f"{', '.join(TRAINER_KWARGS_SETTINGS)}")
         return {TRAINER_KWARGS_SETTINGS[key]: value for key, value in trainer_kwargs.items()
                 if key in TRAINER_KWARGS_SETTINGS}
-
-    @staticmethod
-    def _check_is_bool(name, value):
-        """Raise if the argument name is not a bool (e.g. the string 'False', which would count as true)."""
-        if not isinstance(value, bool):
-            raise ValueError(f"{name} must be True or False, not {value!r}")
 
     @staticmethod
     def _check_progress_settings_agree(show_minibatch_progress, show_training_output):
@@ -496,8 +459,7 @@ class _ComposerModel:
             os.makedirs(dir_path, exist_ok=True)
             _files.remove_saved_files(dir_path, replaced_names)
 
-        # The pickle holds the Composer's default output settings, so Composer.load on it gives a plain Composer
-        with _discard_composer_prints(), _use_composer_default_output_settings(self._composer):
+        with _discard_composer_prints():
             self._composer.save(_files.get_save_path(dir_path, prefix, 'composer'))
         if save_anndata:
             self._adata.write_h5ad(_files.get_save_path(dir_path, prefix, 'adata'))
@@ -559,7 +521,6 @@ class _ComposerModel:
             # GPU memory mode falls back to the CPU one is not the user's concern
             warnings.filterwarnings('ignore', message=re.escape(LOAD_MEMORY_MODE_FALLBACK_WARNING.partition('{')[0]))
             model._composer = Composer.load(_files.get_save_path(dir_path, prefix, 'composer'), device=device)
-        _set_model_class_output_settings(model._composer)
         if adata is None and _files.saved_anndata(info, prefix):
             adata = model._read_saved_adata(dir_path, prefix)
         model._set_adata(adata)

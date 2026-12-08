@@ -20,12 +20,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # caller's stdout, "Epoch n/N: " (n counted from 1 within each call, N = max_epochs) with the mode's losses and the
 # epoch's time, and nothing else of the Composer's notes; the minibatch progress bar (stderr) is off unless
 # show_minibatch_progress=True, and then labeled with the same "Epoch n/N"; enable_progress_bar=False turns off all
-# training output, so asking for the bar with it is a ValueError. None of this changes a training number, and the
-# setting does not stay on the model's Composer after train(). The plain Composer prints as before.
+# training output, so asking for the bar with it is a ValueError. None of this changes a training number, and train()
+# keeps none of its output on the model's Composer. The plain Composer prints as before.
 
 import io
 import pickle
 import re
+import shutil
 import sys
 
 import anndata as ad
@@ -133,9 +134,9 @@ def assert_no_progress_bar(stderr):
 
 def assert_no_output_file_kept(composer):
     """
-    The model's Composer keeps no output file once train() returned or raised. Checked by behavior, since the private
-    setting's name is the implementation's: the Composer still pickles (a captured or real stdout cannot be pickled,
-    so a file left on it would break save()), and none of its attributes is a file object (a StringIO would pickle).
+    The model's Composer keeps no output file once train() returned or raised (the stream is an argument of the
+    call): the Composer still pickles (a captured or real stdout cannot be pickled, so a file left on it would break
+    save()), and none of its attributes is a file object (a StringIO would pickle).
     """
     pickle.dumps(composer)
     assert not [name for name, value in vars(composer).items() if isinstance(value, io.IOBase)]
@@ -295,8 +296,8 @@ def test_early_stopping_prints_fewer_lines_counted_to_max_epochs(capfd):
 
 @pytest.mark.parametrize('name', CLASS_NAMES)
 def test_second_train_call_counts_its_epochs_from_one(name, capfd):
-    # "Epoch n/N" counts within each call (the history goes on counting, the lines do not), and the setting is gone
-    # from the Composer after each call
+    # "Epoch n/N" counts within each call (the history goes on counting, the lines do not), and no output file is
+    # left on the Composer after each call
     model = make_model(name)
     model.train(**TRAIN)
     assert_no_output_file_kept(model._composer)
@@ -321,8 +322,26 @@ def test_loaded_model_prints_epoch_lines_and_keeps_no_output_file(name, tmp_path
     assert_no_output_file_kept(loaded._composer)
 
 
+@pytest.mark.parametrize('name', CLASS_NAMES)
+def test_output_settings_of_a_call_do_not_carry_into_the_next(name, tmp_path, capfd):
+    # Each call gives its own output settings: a call with the bar leaves the next call at the defaults (lines, no
+    # bar). checkpoint_dir is a training setting every call gives (as before the change, coverage): a call with one
+    # leaves the next, without one, writing no files, also not into the first call's folder (removed in between)
+    model = make_model(name)
+    model.train(**TRAIN, show_minibatch_progress=True, checkpoint_dir=str(tmp_path / 'first'))
+    first = capfd.readouterr()
+    shutil.rmtree(tmp_path / 'first')
+    model.train(**{**TRAIN, 'max_epochs': 2})
+    second = capfd.readouterr()
+
+    assert PROGRESS_BAR.search(first.err)
+    assert_no_progress_bar(second.err)
+    assert_epoch_lines(second.out, 2, 2, FIELDS[name])
+    assert list(tmp_path.iterdir()) == []
+
+
 # ---------------------------------------------------------------------------
-# The output file is not left on the Composer, also when training raises
+# train() keeps no output file on the Composer, also when training raises
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('name', CLASS_NAMES)
 def test_no_output_file_is_kept_after_train(name, tmp_path):
@@ -341,8 +360,7 @@ def fail_to_compile(self, *args, **kwargs):
 @pytest.mark.parametrize('name', CLASS_NAMES)
 def test_no_output_file_is_kept_after_train_raises(name, tmp_path, capfd, monkeypatch):
     # Training fails after it started (the training step cannot be built, patched on the class so that the Composer
-    # instance itself is unchanged): the setting is removed on the way out too, so the model still saves, and a later
-    # train() prints its lines as usual
+    # instance itself is unchanged): the model still saves, and a later train() prints its lines as usual
     model = make_model(name)
     with monkeypatch.context() as patch, pytest.raises(RuntimeError, match='training failed'):
         patch.setattr(Composer, '_compile_train_step', fail_to_compile)

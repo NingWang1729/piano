@@ -20,9 +20,8 @@ import copy
 import inspect
 import io
 import math
-import os
 import pickle
-import time
+import sys
 from collections.abc import Iterable
 from dataclasses import fields
 from typing import Iterable, Literal, Union, List
@@ -33,7 +32,6 @@ import pandas as pd
 import torch
 from torch.cuda import nvtx
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
-from tqdm import tqdm
 
 from piano._warnings import warn
 from piano.models.base_models import Etude
@@ -44,7 +42,8 @@ from piano.core.adata_checks import (
     unseen_categorical_values, unseen_sparse_categories, warn_unseen_categorical_values, warn_unseen_sparse_categories,
 )
 from piano.core.config import (
-    LOSS_KEYS, Config, build_config, canonical_memory_mode, check_sparse_continuous_covariate_keys, warn_creation_notes,
+    LOSS_KEYS, PER_CALL_OUTPUT_SETTINGS, Config, build_config, canonical_memory_mode,
+    check_sparse_continuous_covariate_keys, warn_creation_notes,
 )
 # Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
 from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: F401
@@ -59,6 +58,7 @@ from piano.core.model_factory import DEFAULT_INFERENCE_BATCH_SIZE  # noqa: F401
 from piano.core.random_state import loader_generator, seed_everything, seed_worker
 from piano.core.torch_settings import matmul_precision, set_deterministic
 from piano.core.training_data import TrainingData, encode_covariates, query_dataset, sampler_device
+from piano.core.training_output import epoch_label, minibatches, note
 from piano.utils.scvi_mode import ScviEpochMetrics
 from piano.utils.training_plans import PianoTrainingPlan
 
@@ -223,15 +223,6 @@ def _check_no_removed_gene_arguments(arguments):
 
 
 class Composer():
-    # Private output settings of the model classes (piano.model): the folder under outdir that training writes its
-    # files to (None: outdir itself, their checkpoint_dir), whether each epoch shows a progress bar over its minibatches
-    # (their show_minibatch_progress), and the file each epoch's line goes to in the model classes' form,
-    # "Epoch n/N: <losses>, Time: <seconds> s" (_write_epoch_line). With None, a plain Composer's default, no such line
-    # is written and the progress bars count epochs from 0, as before; the model classes set a file only during
-    # train() and remove it afterwards, so it never reaches a pickle
-    _checkpoint_subfolder = 'checkpoints'
-    _show_progress_bar = True
-    _epoch_line_file = None
     # The losses of PIANO mode's training epochs, which early stopping can monitor
     LOSS_KEYS = LOSS_KEYS
 
@@ -1426,11 +1417,20 @@ class Composer():
         the training loss that early stopping monitors; scVI mode monitors the validation ELBO, as scVI does, so it must
         keep the default there.
         """
+        # The Composer's own output settings (its Config's), with the epoch lines on stdout as its notes
+        return self._train(self._config.output, sys.stdout, early_stopping_metric)
+
+    def _train(self, output, stream, early_stopping_metric='ref'):
+        """
+        Train the model (train()) with output, the output settings of this call (a Config's output group, the
+        Composer's own or a model class's), writing the epoch lines to stream (a runtime argument, not a setting). The
+        model classes call it with their output; nothing of it stays on the Composer.
+        """
         # The settings may have changed where the cells were not checked (e.g. while no training AnnData was attached)
         if self._data is not None:
             self._check_settings_fit_cells(self._config)
         with matmul_precision(self.matmul_precision):
-            return model_implementation(self._config.model).plan.train(self, early_stopping_metric)
+            return model_implementation(self._config.model).plan.train(self, early_stopping_metric, output, stream)
 
     def _prepare_for_training(self):
         """
@@ -1448,38 +1448,15 @@ class Composer():
         """PIANO mode's training loader and optimizer; return the optimizer and the batches and cells per epoch (PianoTrainingPlan._initialize_training)."""
         return PianoTrainingPlan._initialize_training(self)
 
-    def _make_checkpoint_dir(self):
-        """
-        Create the checkpoint folder, outdir/checkpoints (outdir itself for the model classes, see
-        _checkpoint_subfolder); with outdir=None, none (checkpoint_path stays None).
-        """
-        if not self._has_outdir():
-            self.checkpoint_path = None
-            return
-        if self._checkpoint_subfolder is None:
-            self.checkpoint_path = self.outdir
-        else:
-            self.checkpoint_path = f'{self.outdir}/{self._checkpoint_subfolder}'
-        os.makedirs(f'{self.checkpoint_path}', exist_ok=True)
-
-    def _has_outdir(self):
-        """Return True if the Composer has an outdir for training's files (outdir/checkpoints); outdir=None writes none."""
-        return self.outdir is not None
-
-    def _save_initial_weights(self):
-        """Save the weights before training (model_epoch=-1.pt) if save_initial_weights or epoch checkpoints are on."""
-        nvtx.range_push("Save model weights")
-        if self.save_initial_weights or self.checkpoint_every_n_epochs is not None:
-            torch.save(self.model.state_dict(), f'{self.checkpoint_path}/model_epoch=-1.pt')
-            print(f'Model saved at {self.checkpoint_path}/model_epoch=-1.pt', flush=True)
-        nvtx.range_pop()  # "Save model weights"
-
     # ======================
     # scVI mode training
     # ======================
-    def _train_scvi(self):
-        """Train in scVI mode (the plan's _train_epochs): called by the plan's train, inside its training_context."""
-        return model_implementation(self._config.model).plan._train_epochs(self)
+    def _train_scvi(self, output, stream):
+        """
+        Train in scVI mode (the plan's _train_epochs) with the call's output settings, writing epoch lines to stream:
+        called by the plan's train, inside its training_context.
+        """
+        return model_implementation(self._config.model).plan._train_epochs(self, output, stream)
 
     def _record_history(self, metrics):
         """Append an epoch's metrics (name: value) to self.history, which holds a list of per-epoch values per name."""
@@ -1518,14 +1495,15 @@ class Composer():
         """scVI's optimizer for the model (the plan's _build_optimizer)."""
         return model_implementation(self._config.model).plan._build_optimizer(self)
 
-    def _train_scvi_epoch(self, train_step, optimizer, train_loader, kld_weight, epoch_idx):
+    def _train_scvi_epoch(self, train_step, optimizer, train_loader, kld_weight, epoch_idx, output):
         """
-        Train one epoch; return its training metrics, as scvi-tools names them (scvi_mode.ScviEpochMetrics).
-        Raises RuntimeError if they are not finite, since training would then go on with broken weights.
+        Train one epoch, with the minibatch bar of the call's output settings; return its training metrics, as
+        scvi-tools names them (scvi_mode.ScviEpochMetrics). Raises RuntimeError if they are not finite, since training
+        would then go on with broken weights.
         """
         metrics = ScviEpochMetrics(self.device)
-        for batch in tqdm(train_loader, desc=f"{self._get_epoch_label(epoch_idx)}: ", unit="batch", total=len(train_loader),
-                          disable=not self._show_progress_bar):
+        label = epoch_label(epoch_idx, self.max_epochs, output)
+        for batch in minibatches(train_loader, label, output):
             batch = batch.to(device=self.device, non_blocking=True)  # For non-GPU memory modes
             metrics.add(train_step(self.model, optimizer, batch, kld_weight=kld_weight, adv_weight=None), batch.shape[0])
         means = metrics.compute('train', n_cells=len(self.train_indices))
@@ -1563,7 +1541,8 @@ class Composer():
         self.model.train()
         return metrics.compute('validation', n_cells=len(self.validation_indices))
 
-    def _compile_train_step(self, training_metric='total', dynamic=None):
+    def _compile_train_step(self, output, training_metric='total', dynamic=None):
+        """The training step, compiled if compile_model; notes which (output: the call's output settings)."""
         nvtx.range_push("Compile train step")
 
         def train_step(model, optimizer, batch, kld_weight, adv_weight, training_metric=training_metric):
@@ -1582,105 +1561,17 @@ class Composer():
         if self.compile_model:
             mode = TORCH_COMPILE_MODES[self.device.type]
             compiled_train_step = torch.compile(train_step, mode=mode, dynamic=dynamic)  # , fullgraph=True)
-            print(f"Compiling the training step (torch.compile mode '{mode}'), in the first epoch", flush=True)
+            note(output, f"Compiling the training step (torch.compile mode '{mode}'), in the first epoch")
         else:
             compiled_train_step = train_step
-            print('Compilation turned off (compile_model=False)', flush=True)
+            note(output, 'Compilation turned off (compile_model=False)')
 
         nvtx.range_pop()  # "Compile train step"
 
         return compiled_train_step
 
-    def _print_epoch_losses(self, epoch_losses, kld_weight, adv_weight, flush=False):
-        nvtx.range_push("Print epoch losses")
-        msg = 'Epoch ' + self._format_epoch_losses(epoch_losses, kld_weight, adv_weight)
-        print(msg, flush=flush)
-        nvtx.range_pop()  # "Print epoch losses"
-
-        return msg
-
-    def _format_epoch_losses(self, epoch_losses, kld_weight, adv_weight):
-        """PIANO mode's epoch losses and weights, as both its printed line and the model classes' line show them."""
-        loss_text = ', '.join(f"{k.capitalize()}: {epoch_losses[k]:.3f}" for k in self.LOSS_KEYS)
-        return f"{loss_text}, KLD weight: {kld_weight:.6f}, ADV weight: {adv_weight:.6f}"
-
-    def _get_epoch_label(self, epoch_idx):
-        """
-        The epoch's label in progress bars: "Epoch n/N", counted from 1 while a model class writes its epoch lines (as
-        they are), else from 0, as the plain Composer always has.
-        """
-        epoch_number = epoch_idx if self._epoch_line_file is None else epoch_idx + 1
-        return f"Epoch {epoch_number}/{self.max_epochs}"
-
-    def _write_epoch_line(self, epoch_idx, fields, epoch_start):
-        """
-        Write the model classes' line of the epoch to _epoch_line_file, if set: "Epoch n/N: " (n counted from 1, N the
-        maximum number of epochs), the fields (the epoch's losses, formatted by the caller first, which waits for the
-        GPU) and the seconds since epoch_start (a time.perf_counter() value). Flushed, so it shows at once in logs.
-        """
-        if self._epoch_line_file is None:
-            return
-        seconds = time.perf_counter() - epoch_start
-        print(f"{self._get_epoch_label(epoch_idx)}: {fields}, Time: {seconds:.1f} s", file=self._epoch_line_file,
-              flush=True)
-
-    def _save_model_checkpoint(self, epoch_idx):
-        nvtx.range_push("Possibly saving model checkpoint")
-        if self.checkpoint_every_n_epochs is not None and (epoch_idx + 1) % self.checkpoint_every_n_epochs == 0:
-            torch.save(self.model.state_dict(), f'{self.checkpoint_path}/model_epoch={epoch_idx}.pt')
-        # checkpoint_epochs counts epochs trained (1-based), unlike the 0-based epoch index of model_epoch=<idx>.pt
-        n_epochs_trained = epoch_idx + 1
-        if self.checkpoint_epochs is not None and n_epochs_trained in self.checkpoint_epochs:
-            torch.save(self.model.state_dict(), f'{self.checkpoint_path}/model_epochs={n_epochs_trained}.pt')
-            print(f'Model after {n_epochs_trained} epochs saved to {self.checkpoint_path}/model_epochs={n_epochs_trained}.pt', flush=True)
-        nvtx.range_pop()  # "Possibly saving model checkpoint"
-
-    def _save_last_model(self, epoch_idx):
-        """
-        Save the weights of the last epoch trained (after early stopping too) to model_last.pt, whatever the options: in
-        PIANO mode the final model is the best epoch, which can be an earlier one. Weights only, as load_model reads them.
-        Nothing with outdir=None.
-        """
-        if not self._has_outdir():
-            return
-        torch.save(self.model.state_dict(), f'{self.checkpoint_path}/model_last.pt')
-        # Counted in epochs trained (1-based), as model_epochs=<N>.pt and best_epoch are
-        print(f'Model of the last epoch, after {epoch_idx + 1} epochs, saved to {self.checkpoint_path}/model_last.pt', flush=True)
-
-    def _warn_unsaved_checkpoint_epochs(self, n_epochs_trained):
-        """
-        Warn about the checkpoint_epochs that training did not reach, so had no weights to save: early stopping stopped
-        it first (every checkpoint epoch is at most max_epochs).
-        """
-        if self.checkpoint_epochs is None:
-            return
-        unsaved = sorted(epoch for epoch in self.checkpoint_epochs if epoch > n_epochs_trained)
-        if not unsaved:
-            return
-        warn(
-            f"checkpoint_epochs {unsaved} were not saved: training stopped after {n_epochs_trained} epochs (early "
-            f"stopping). The last epoch's weights are in {self.checkpoint_path}/model_last.pt"
-        )
-
-    def _save_best_model(self, best_model_weights):
-        """
-        With checkpoint_epochs, save the weights of the best epoch (self.best_epoch, a number of epochs trained) to
-        model_best.pt: in PIANO mode by the early stopping metric, in scVI mode by the validation ELBO.
-        """
-        if self.checkpoint_epochs is None:
-            return
-        # Only in scVI mode, when the validation ELBO was not finite in any epoch (in PIANO mode no finite loss raises in
-        # _save_trained_model first). Training itself worked and its model is saved, so warn rather than fail the run
-        if best_model_weights is None:
-            warn(
-                "model_best.pt was not saved: the validation ELBO was not finite (NaN or infinite) in any epoch, so there "
-                f"is no best epoch (best_epoch stays None). The last epoch's weights are in {self.checkpoint_path}/model_last.pt"
-            )
-            return
-        torch.save(best_model_weights, f'{self.checkpoint_path}/model_best.pt')
-        print(f'Best model, after {self.best_epoch} epochs, saved to {self.checkpoint_path}/model_best.pt', flush=True)
-
-    def _early_stopping(self, n_epochs_no_improvement, curr_loss, prev_loss):
+    def _early_stopping(self, n_epochs_no_improvement, curr_loss, prev_loss, output):
+        """PIANO mode's early stopping: whether to stop after this epoch; notes why (output: the call's settings)."""
         nvtx.range_push("Checking for early stopping")
         if not self.early_stopping:
             return False
@@ -1688,19 +1579,23 @@ class Composer():
         trigger_early_stopping = False
         curr_delta = prev_loss - curr_loss
         if curr_delta >= self.min_delta:
-            print(f'Epoch improvement of {curr_delta:.3f} >= min_delta of {self.min_delta:.3f}')
+            note(output, f'Epoch improvement of {curr_delta:.3f} >= min_delta of {self.min_delta:.3f}')
             prev_loss.fill_(curr_loss)
             n_epochs_no_improvement.zero_()
         else:
             n_epochs_no_improvement.fill_(n_epochs_no_improvement + 1)
             if n_epochs_no_improvement >= self.patience:
-                print(f'No improvement in the last {self.patience} epochs. Early stopping')
+                note(output, f'No improvement in the last {self.patience} epochs. Early stopping')
                 trigger_early_stopping = True
         nvtx.range_pop()  # "Checking for early stopping"
 
         return trigger_early_stopping
 
-    def _save_trained_model(self, best_model_weights, best_epoch=None):
+    def _save_trained_model(self, best_model_weights, checkpoints, description):
+        """
+        Write the final model's files (checkpoints: the call's CheckpointFiles; description: the plan's words for the
+        final model in its note), then use best_model_weights as the model's weights and mark it trained.
+        """
         # No best weights means no epoch had a finite loss (max_epochs < 1 is rejected when the Composer is created); saving
         # None would only fail when it is loaded
         if best_model_weights is None:
@@ -1709,25 +1604,13 @@ class Composer():
                 "Check that counts and covariates are finite, or lower lr if training diverged"
             )
         nvtx.range_push("Save model and var_names")
-        # With outdir=None the weights and var_names stay in the Composer only
-        if self._has_outdir():
-            self._save_trained_model_files(best_model_weights, best_epoch)
+        # With outdir=None (no folder) the weights and var_names stay in the Composer only
+        checkpoints.save_final(best_model_weights, self.var_names, description)
 
         # Use the best weights from here on too, so results in this session match the saved checkpoint (with an outdir)
         self.model.load_state_dict(best_model_weights)
         self.trained_model = True
         nvtx.range_pop()  # "Save model and var_names"
-
-    def _save_trained_model_files(self, best_model_weights, best_epoch):
-        """Write var_names.csv and the final model's weights (model_checkpoint.pt) to the checkpoint folder."""
-        self.var_names.to_series().to_csv(
-            f'{self.checkpoint_path}/var_names.csv',
-            index=False,
-            header=False,
-        )
-        torch.save(best_model_weights, f'{self.checkpoint_path}/model_checkpoint.pt')
-        if best_epoch is not None:
-            print(f'Best model at epoch {best_epoch} saved to {self.checkpoint_path}/model_checkpoint.pt', flush=True)
 
     # ======================
     # Internal utilities
@@ -1848,10 +1731,14 @@ def _setting_property(group, name):
 
 
 def _add_setting_properties(cls):
-    """Add a property to cls for each setting of the Config, but those cls derives itself (categorical_covariate_keys)."""
+    """
+    Add a property to cls for each setting of the Config, but those cls derives itself (categorical_covariate_keys) and
+    the per-call output settings (PER_CALL_OUTPUT_SETTINGS), which the Composer does not take: it trains with their
+    defaults.
+    """
     for group in fields(Config):
         for setting in fields(group.type):
-            if setting.name not in vars(cls):
+            if setting.name not in vars(cls) and setting.name not in PER_CALL_OUTPUT_SETTINGS:
                 setattr(cls, setting.name, _setting_property(group.name, setting.name))
 
 

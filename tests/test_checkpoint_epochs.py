@@ -31,6 +31,7 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+import piano.core.training_output as training_output
 from piano import Composer
 
 N_CELLS = 200
@@ -252,7 +253,7 @@ def test_epoch_n_checkpoint_gives_the_latent_of_an_n_epoch_run(tmp_path, mode):
     np.testing.assert_array_equal(latent, expected)
 
 
-def test_piano_mode_best_model_is_the_final_saved_model(tmp_path):
+def test_piano_mode_best_model_is_the_final_saved_model(tmp_path, monkeypatch):
     pianist = make_composer(tmp_path, checkpoint_epochs=[1], checkpoint_every_n_epochs=1)
     pianist.initialize_features()
     pianist.prepare_data()
@@ -260,13 +261,14 @@ def test_piano_mode_best_model_is_the_final_saved_model(tmp_path):
 
     # Make every epoch after the first look worse in the loss that picks the best epoch ('ref'), so the best epoch is the
     # first, not the last; training itself follows the 'total' loss and is unchanged (as in test_training_checkpoints.py)
+    # Epochs are counted where training ends each one: it formats the epoch's losses once
     finished_epochs = 0
-    print_epoch_losses = pianist._print_epoch_losses
+    format_piano_losses = training_output.format_piano_losses
     def count_finished_epochs(*args, **kwargs):
         nonlocal finished_epochs
         finished_epochs += 1
-        return print_epoch_losses(*args, **kwargs)
-    pianist._print_epoch_losses = count_finished_epochs
+        return format_piano_losses(*args, **kwargs)
+    monkeypatch.setattr(training_output, 'format_piano_losses', count_finished_epochs)
 
     training_step = pianist.model.training_step
     def training_step_with_later_epochs_worse(batch, kld_weight, adv_weight):
@@ -277,6 +279,8 @@ def test_piano_mode_best_model_is_the_final_saved_model(tmp_path):
     pianist.model.training_step = training_step_with_later_epochs_worse
 
     pianist.train()
+    # The epoch counter saw every epoch (max_epochs=3, no early stopping), so later epochs were made worse
+    assert finished_epochs == pianist.max_epochs
     # best_epoch counts epochs trained (1-based)
     assert pianist.best_epoch == 1
     best = checkpoint(tmp_path, 'model_best.pt')

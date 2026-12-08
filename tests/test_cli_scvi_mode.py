@@ -101,7 +101,7 @@ def without_rapids_env(tmp_path):
 def resolved_settings(entry_point, args):
     """
     The settings of the Composer the script trains, after it filled in its mode's defaults, and its number of genes.
-    A fresh interpreter wraps Composer.train, which the script's model class calls once its Composer is configured: the
+    A fresh interpreter wraps Composer._train, which the script's model class calls once its Composer is configured: the
     settings are printed as JSON (to the real stdout, as the model classes discard the Composer's prints), and the
     script stops there, so nothing is trained.
     """
@@ -112,7 +112,7 @@ def resolved_settings(entry_point, args):
         class TrainingStarted(Exception):
             pass
 
-        def record_composer(pianist):
+        def record_composer(pianist, *args, **kwargs):
             settings = {{key: getattr(pianist, key) for key in ['mode', 'exact', 'compile_model', 'batch_key', 'max_epochs',
                         'batch_size', 'lr', 'weight_decay', 'max_kld_weight', 'n_annealing_epochs', 'early_stopping',
                         'min_delta', 'patience', 'matmul_precision']}}
@@ -121,7 +121,7 @@ def resolved_settings(entry_point, args):
             print(json.dumps(settings), file=sys.__stdout__, flush=True)
             raise TrainingStarted
 
-        piano.Composer.train = record_composer
+        piano.Composer._train = record_composer
         sys.argv = {['entry_point', *args]!r}
         try:
             {RUN_ENTRY_POINTS[entry_point]}

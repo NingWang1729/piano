@@ -22,6 +22,7 @@ import pandas as pd
 import torch
 from scipy.sparse import csr_matrix
 
+import piano.core.training_output as training_output
 from piano import Composer
 
 N_CELLS = 400
@@ -47,22 +48,22 @@ def make_composer(adata, outdir, **kwargs):
                     batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir), **kwargs)
 
 
-def test_model_after_training_is_the_saved_best_model(tmp_path, capsys):
+def test_model_after_training_is_the_saved_best_model(tmp_path, capsys, monkeypatch):
     pianist = make_composer(make_adata(), tmp_path, max_epochs=4)
     pianist.initialize_features()
     pianist.prepare_data()
     pianist.prepare_model(**pianist.model_kwargs)
 
     # Make every epoch after the first look worse in the loss that picks the best epoch ('ref'), so the best epoch is 0, not
-    # the last; training itself follows the 'total' loss and is unchanged. Epochs are counted where Composer ends each one
-    # (_print_epoch_losses), so this does not depend on the number of cells or the batch size
+    # the last; training itself follows the 'total' loss and is unchanged. Epochs are counted where training ends each
+    # one (it formats the epoch's losses once), so this does not depend on the number of cells or the batch size
     finished_epochs = 0
-    print_epoch_losses = pianist._print_epoch_losses
+    format_piano_losses = training_output.format_piano_losses
     def count_finished_epochs(*args, **kwargs):
         nonlocal finished_epochs
         finished_epochs += 1
-        return print_epoch_losses(*args, **kwargs)
-    pianist._print_epoch_losses = count_finished_epochs
+        return format_piano_losses(*args, **kwargs)
+    monkeypatch.setattr(training_output, 'format_piano_losses', count_finished_epochs)
 
     training_step = pianist.model.training_step
     def training_step_with_later_epochs_worse(batch, kld_weight, adv_weight):
@@ -73,6 +74,8 @@ def test_model_after_training_is_the_saved_best_model(tmp_path, capsys):
     pianist.model.training_step = training_step_with_later_epochs_worse
 
     pianist.train()
+    # The epoch counter saw every epoch (no early stopping), so later epochs were made worse
+    assert finished_epochs == pianist.max_epochs
     assert 'Best model at epoch 0 ' in capsys.readouterr().out
     saved = torch.load(f'{tmp_path}/checkpoints/model_checkpoint.pt', weights_only=True)
     # Previously the model kept the last epoch's weights while the checkpoint held the best epoch's
