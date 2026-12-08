@@ -45,16 +45,18 @@ class AnnDataset(Dataset):
         self, adata, memory_mode: Literal['GPU', 'CPU'] = 'GPU',
         categorical_covariate_keys=(), continuous_covariate_keys=(),
         obs_encoding_dict=None, obs_decoding_dict=None,
-        stratify_column=None, unlabeled='Unknown',
+        stratify_column=None, unlabeled='Unknown', notes=True,
     ):
         self._initialize_metadata(memory_mode, adata.obs, unlabeled, obs_encoding_dict, obs_decoding_dict)
         self._initialize_stratification(stratify_column)
 
-        # Counts are stored densely as uint16 when they are integers, else as float32 (see to_stored_dense)
+        # Counts are stored densely as uint16 when they are integers, else as float32 (see to_stored_dense, which
+        # prints its notes only if notes is True)
         if isinstance(adata.X, np.ndarray):
-            counts = to_stored_dense(adata.X)
+            counts = to_stored_dense(adata.X, notes=notes)
         elif isinstance(adata.X, (csr_matrix, csc_matrix, csr_array, csc_array)):
-            counts = to_stored_csr(adata.X).toarray()  # Converts only the stored values, then fills in the zeros
+            # Converts only the stored values, then fills in the zeros
+            counts = to_stored_csr(adata.X, notes=notes).toarray()
         else:
             raise TypeError(f"adata.X is a {type(adata.X).__name__}; GPU and CPU memory modes take a numpy array or a scipy sparse matrix")
         self.counts = counts_to_tensor(counts)
@@ -241,30 +243,34 @@ def _notice_duplicate_entries(n_duplicates):
             "summed, as scipy does, in a copy of adata.X. To avoid the copy, call adata.X.sum_duplicates() first", flush=True,
         )
 
-def to_stored_csr(X):
+def to_stored_csr(X, notes=True):
     """
     Convert counts (any scipy sparse format, or dense) to the CSR matrix that sparse memory modes store.
 
     The stored values are checked first, whatever their dtype: if every one is an integer (e.g. raw counts stored as
-    float32), counts are stored as uint16 to save memory, clipped to 65535 with a warning (_clip_to_uint16); if any value
-    is not an integer, all are stored as float32, unrounded, with a note. Duplicate entries are summed first, with a note
-    (_sum_duplicate_entries). X is left unchanged. Backed mode clips values above 65535 as it reads them instead, in any
-    file (see BackedAnnDataset).
+    float32), counts are stored as uint16 to save memory, clipped to 65535 with a warning (_clip_to_uint16); if any
+    value is not an integer, all are stored as float32, unrounded, with a note. Duplicate entries are summed first, with
+    a note (_sum_duplicate_entries). With notes=False, the notes are not printed. Warnings always are. X is left
+    unchanged. Backed mode clips values above 65535 as it reads them instead, in any file (see BackedAnnDataset).
     """
     X, n_duplicates = _sum_duplicate_entries(csr_matrix(X))
-    _notice_duplicate_entries(n_duplicates)
+    if notes:
+        _notice_duplicate_entries(n_duplicates)
     n_non_integer = _count_non_integers(X.data)
     if n_non_integer > 0:
-        _notice_float32_storage(n_non_integer)
+        if notes:
+            _notice_float32_storage(n_non_integer)
         data = X.data.astype(np.float32)  # A copy, even if X.data is float32 already (X may share it with adata.X)
     else:
         data, n_clipped = _clip_to_uint16(X.data)
         _warn_about_clipping(n_clipped)
     return csr_matrix((data, X.indices.copy(), X.indptr.copy()), shape=X.shape)  # Copies: X may share them with adata.X
 
-def to_stored_dense(X, chunk_size=8192):
+def to_stored_dense(X, chunk_size=8192, notes=True):
     """
-    Convert dense counts to the array that GPU and CPU memory modes store, with the same rules as to_stored_csr.
+    Convert dense counts to the array that GPU and CPU memory modes store.
+
+    The rules and notes are those of to_stored_csr. With notes=False, the notes are not printed, but warnings still are.
 
     The values are checked first, whatever their dtype: if every one is an integer (e.g. raw counts stored as float32),
     counts are stored as uint16 to save memory, clipped to 65535 with a warning; if any value is not an integer, all are
@@ -274,7 +280,8 @@ def to_stored_dense(X, chunk_size=8192):
     chunks = [slice(start, start + chunk_size) for start in range(0, X.shape[0], chunk_size)]
     n_non_integer = sum(_count_non_integers(np.asarray(X[rows])) for rows in chunks)
     if n_non_integer > 0:
-        _notice_float32_storage(n_non_integer)
+        if notes:
+            _notice_float32_storage(n_non_integer)
         return np.array(X, dtype=np.float32)  # Always a copy, so adata.X stays unchanged
 
     counts = np.empty(X.shape, dtype=np.uint16)
@@ -302,7 +309,7 @@ class SparseGPUAnnDataset(AnnDataset):
         self, adata, memory_mode: Literal['SparseGPU'] = 'SparseGPU',
         categorical_covariate_keys=(), continuous_covariate_keys=(),
         obs_encoding_dict=None, obs_decoding_dict=None,
-        stratify_column=None, unlabeled='Unknown',
+        stratify_column=None, unlabeled='Unknown', notes=True,
     ):
         assert memory_mode == 'SparseGPU', "ERROR: SparseGPUAnnDataset only supports SparseGPU memory mode"
         assert torch.cuda.is_available(), "ERROR: SparseGPUAnnDataset requires having a CUDA GPU available"
@@ -311,7 +318,7 @@ class SparseGPUAnnDataset(AnnDataset):
 
         # Initialize augmented data tensor with adata.obs
         # Counts are stored as CSR, uint16 when they are integers, else float32 (see to_stored_csr)
-        self.sparse_data = _import_sparse_triton_matrix()(to_stored_csr(adata.X))
+        self.sparse_data = _import_sparse_triton_matrix()(to_stored_csr(adata.X, notes=notes))
         covariates = self._initialize_covariates([], categorical_covariate_keys, continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
         self.aug_data = self._stack_covariates(covariates)
         self._move_to_gpu()
@@ -339,7 +346,7 @@ class SparseCPUAnnDataset(AnnDataset):
         sparse_continuous_covariate_keys=(),
         obs_encoding_dict=None, obs_decoding_dict=None,
         sparse_continuous_covariates_dict=None,
-        stratify_column=None, unlabeled='Unknown',
+        stratify_column=None, unlabeled='Unknown', notes=True,
     ):
         """
         Only SparseCPUAnnDataset supports sparse_continuous_covariate_keys!
@@ -351,7 +358,7 @@ class SparseCPUAnnDataset(AnnDataset):
 
         # Initialize augmented data tensor with adata.obs
         # Counts are stored as CSR, uint16 when they are integers, else float32 (see to_stored_csr)
-        self.sparse_data = to_stored_csr(adata.X)
+        self.sparse_data = to_stored_csr(adata.X, notes=notes)
 
         covariates = self._initialize_covariates([], categorical_covariate_keys, continuous_covariate_keys, sparse_continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict, sparse_continuous_covariates_dict)
         self.aug_data = self._stack_covariates(covariates)

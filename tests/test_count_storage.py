@@ -90,6 +90,20 @@ def test_non_integer_counts_are_stored_as_float32_unrounded(to_input, capsys):
     assert np.array_equal(X.toarray() if hasattr(X, 'toarray') else X, counts)
 
 
+@pytest.mark.parametrize('convert', [to_stored_csr, to_stored_dense])
+def test_notes_false_stores_the_same_counts_without_a_note(convert, capsys):
+    # notes=False (piano's model classes) leaves out the note on non-integer counts; the counts are stored as with notes
+    counts = np.array([[0, 3, *NON_INTEGERS]], dtype=np.float32)
+    with_notes = convert(counts)
+    capsys.readouterr()
+
+    without_notes = convert(counts, notes=False)
+
+    assert capsys.readouterr().out == ''
+    stored = [array.toarray() if hasattr(array, 'toarray') else array for array in (with_notes, without_notes)]
+    assert stored[0].dtype == stored[1].dtype and np.array_equal(stored[0], stored[1])
+
+
 @pytest.mark.parametrize('chunk_size', [1, 2, 8192])
 @pytest.mark.parametrize('non_integer', [False, True], ids=['integers', 'non_integers'])
 def test_dense_storage_matches_csr_storage(non_integer, chunk_size, capsys):

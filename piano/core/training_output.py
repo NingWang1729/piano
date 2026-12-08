@@ -67,13 +67,13 @@ def format_scvi_losses(metrics, kld_weight):
 
 def write_epoch_line(output, stream, epoch_idx, max_epochs, epoch_start, *, composer_text, model_class_text):
     """
-    Write the epoch's line to stream if output.show_epoch_lines, in output.epoch_line_format, and flush it so it shows
+    Write the epoch's line to stream if output.print_epoch_lines, in output.epoch_line_format, and flush it so it shows
     at once in logs. The Composer's form is "Epoch <composer_text>", as it always printed; the model classes' form is
     "Epoch n/N: <model_class_text>, Time: <seconds> s" (epoch_label; the seconds since epoch_start, a
     time.perf_counter() value). Each text is the epoch's losses as that form shows them, formatted by the caller (which
     waits for the GPU).
     """
-    if not output.show_epoch_lines:
+    if not output.print_epoch_lines:
         return
     nvtx.range_push("Print epoch losses")
     if output.epoch_line_format == 'model class':
@@ -86,8 +86,8 @@ def write_epoch_line(output, stream, epoch_idx, max_epochs, epoch_start, *, comp
 
 
 def note(output, text):
-    """Print text, one of the Composer's notes while training, to stdout if output.composer_notes."""
-    if output.composer_notes:
+    """Print text, one of the Composer's notes while training, to stdout if output.print_notes."""
+    if output.print_notes:
         print(text, flush=True)
 
 
@@ -110,7 +110,7 @@ def _checkpoint_folder(output):
 class CheckpointFiles:
     """
     The files of one training call, in _checkpoint_folder(output), with the Composer's note about each when
-    output.composer_notes. With outdir=None, the settings object allows no option that saves checkpoints, and nothing
+    output.print_notes. With outdir=None, the settings object allows no option that saves checkpoints, and nothing
     is written.
     """
 

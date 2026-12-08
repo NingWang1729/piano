@@ -51,7 +51,7 @@ COVARIATES = {'piano': {'categorical_covariate_keys': ['batch']}, 'scvi': {'batc
 # composer-form epoch lines (0-based "Epoch 0/N" labels), the minibatch bar, the Composer's notes, files in
 # outdir/checkpoints
 COMPOSER_OUTPUT = {
-    'show_epoch_lines': True, 'epoch_line_format': 'composer', 'show_minibatch_progress': True, 'composer_notes': True,
+    'print_epoch_lines': True, 'epoch_line_format': 'composer', 'show_minibatch_progress': True, 'print_notes': True,
     'checkpoint_subfolder': 'checkpoints',
 }
 # The fields OutputConfig had before the per-call ones, with plain values (no files) for direct construction
@@ -90,7 +90,7 @@ def make_output(**changes):
 
 def model_class_output(**changes):
     """The output of a model class's call: model-class lines (1-based), no bar, no notes, files in outdir itself."""
-    return make_output(epoch_line_format='model class', show_minibatch_progress=False, composer_notes=False,
+    return make_output(epoch_line_format='model class', show_minibatch_progress=False, print_notes=False,
                        checkpoint_subfolder=None, **changes)
 
 
@@ -121,7 +121,7 @@ def test_replace_sets_a_calls_output_settings_and_leaves_the_config():
     replaced = config.replace(**{name: getattr(output, name) for name in COMPOSER_OUTPUT})
 
     assert replaced.output.epoch_line_format == 'model class' and replaced.output.checkpoint_subfolder is None
-    assert not replaced.output.show_minibatch_progress and not replaced.output.composer_notes
+    assert not replaced.output.show_minibatch_progress and not replaced.output.print_notes
     # The other groups are kept, and the Config that was replaced is unchanged
     assert (replaced.model, replaced.data, replaced.training) == (config.model, config.data, config.training)
     assert config.output.epoch_line_format == 'composer'
@@ -129,9 +129,9 @@ def test_replace_sets_a_calls_output_settings_and_leaves_the_config():
 
 # Bad values of the per-call output settings: each raises a ValueError naming the setting and the value
 INVALID_OUTPUT = {
-    'show_epoch_lines': 'False',
+    'print_epoch_lines': 'False',
     'show_minibatch_progress': 1,
-    'composer_notes': None,
+    'print_notes': None,
     'epoch_line_format': 'scvi-tools',
     'checkpoint_subfolder': '',
 }
@@ -198,9 +198,9 @@ def test_model_class_epoch_line_is_numbered_from_one_and_timed():
 
 
 @pytest.mark.parametrize('output', [make_output, model_class_output], ids=['composer', 'model_class'])
-def test_no_epoch_line_without_show_epoch_lines(output, capsys):
+def test_no_epoch_line_without_print_epoch_lines(output, capsys):
     stream = io.StringIO()
-    write_epoch_line(output(show_epoch_lines=False), stream, 0, 3, 0.0, composer_text='a', model_class_text='b')
+    write_epoch_line(output(print_epoch_lines=False), stream, 0, 3, 0.0, composer_text='a', model_class_text='b')
     assert stream.getvalue() == ''
     assert capsys.readouterr().out == ''
 

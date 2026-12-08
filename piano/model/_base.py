@@ -59,11 +59,11 @@ TRAINING_SETTINGS = (
     'max_epochs', 'batch_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight', 'n_annealing_epochs',
     'early_stopping', 'patience', 'min_delta',
 )
-# The output settings every train() call gives (with show_epoch_lines and show_minibatch_progress, from the call's
+# The output settings every train() call gives (with print_epoch_lines and show_minibatch_progress, from the call's
 # arguments): epoch lines in the model classes' form, numbered from 1, training files in checkpoint_dir itself, and
 # none of the Composer's notes. They go into the call's Config only, never the Composer's, so a saved Composer pickle
 # loads as a plain Composer
-MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None, 'composer_notes': False}
+MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None, 'print_notes': False}
 # The batch size the model classes build their Composer with, a placeholder: the constructor takes no batch size. Right
 # after creation the constructor replaces it with the class's default train() batch size (unchecked, so construction
 # works on fewer cells), which an untrained save's pickle keeps, and train() always sets its own, which
@@ -317,7 +317,7 @@ class _ComposerModel:
         # This call's output settings, in this call's Config only. enable_progress_bar is taken as true or false, as
         # before (it is not checked to be a bool)
         output = self._composer._config.replace(
-            **MODEL_CLASS_OUTPUT, show_epoch_lines=bool(show_training_output),
+            **MODEL_CLASS_OUTPUT, print_epoch_lines=bool(show_training_output),
             show_minibatch_progress=show_minibatch_progress,
         ).output
         # The caller's stdout, taken before _discard_composer_prints replaces it, so the lines reach Jupyter or a log

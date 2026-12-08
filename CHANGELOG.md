@@ -118,6 +118,8 @@ leads with the model classes. In short (the detailed entries follow):
   written as before.
 - `--show_minibatch_progress True/False` in the command-line scripts (default False) shows the progress bar over each
   epoch's minibatches, labeled with the epoch lines' `Epoch n/N`.
+- `notes=False` in `to_stored_csr`, `to_stored_dense` and the in-memory dataset classes of `piano.utils.data` leaves
+  out their notes on how the counts are stored (warnings are still given); piano's model classes use it.
 
 ### Changed
 

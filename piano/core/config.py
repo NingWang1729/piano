@@ -61,7 +61,7 @@ EPOCH_LINE_FORMATS = ('composer', 'model class')
 # The output settings each training call gives: fields of OutputConfig, but no Composer argument or attribute. The
 # Composer always trains with their defaults (its output as before); the model classes give theirs in each train() call
 PER_CALL_OUTPUT_SETTINGS = (
-    'show_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'composer_notes', 'checkpoint_subfolder',
+    'print_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'print_notes', 'checkpoint_subfolder',
 )
 
 # Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
@@ -541,18 +541,21 @@ class OutputConfig:
     # Numbers of trained epochs, as a tuple of ints; checked by Config against max_epochs
     checkpoint_epochs: tuple | None
     # Each epoch's line on the call's stream, in the form of EPOCH_LINE_FORMATS (also the numbering of the bar's label)
-    show_epoch_lines: bool = True
+    print_epoch_lines: bool = True
     epoch_line_format: str = 'composer'
     # A progress bar over each epoch's minibatches, on stderr
     show_minibatch_progress: bool = True
-    # The Composer's notes while training (settings, compilation, files saved, early stopping), on stdout
-    composer_notes: bool = True
+    # Notes are informational messages piano prints on stdout, such as the settings a training call uses, duplicate
+    # count entries being summed or counts being stored as float32. They are not warnings, which are always shown. This
+    # setting prints the Composer's notes while training (settings, compilation, files saved, early stopping) and the
+    # datasets' notes on the stored counts
+    print_notes: bool = True
     # The folder under outdir that training writes its files to; None: outdir itself
     checkpoint_subfolder: str | None = 'checkpoints'
 
     def __post_init__(self):
         _check_checkpoint_every_n_epochs(self.checkpoint_every_n_epochs)
-        for name in ('show_epoch_lines', 'show_minibatch_progress', 'composer_notes'):
+        for name in ('print_epoch_lines', 'show_minibatch_progress', 'print_notes'):
             check_is_bool(name, getattr(self, name))
         _check_epoch_line_format(self.epoch_line_format)
         _check_checkpoint_subfolder(self.checkpoint_subfolder)
