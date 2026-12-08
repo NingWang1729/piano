@@ -41,8 +41,8 @@ from types import MappingProxyType
 import numpy as np
 
 from piano._warnings import warn
+from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, scvi_max_epochs
 from piano.models.scvi_models import EtudeSCVI
-from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, scvi_max_epochs
 
 # Modes a Composer trains in (mode=..., any case): PIANO's model, or scVI's
 MODES = ('piano', 'scvi')

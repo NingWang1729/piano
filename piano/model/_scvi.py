@@ -20,9 +20,9 @@ import numpy as np
 import pandas as pd
 
 from piano._warnings import warn
+from piano.core.scvi_mode import scvi_kl_weight, scvi_max_epochs
 from piano.model._base import _ComposerModel
 from piano.utils.data import count_batches
-from piano.utils.scvi_mode import scvi_kl_weight, scvi_max_epochs
 
 # scvi-tools logs the KL weight once every this many training steps (its history's kl_weight entry)
 KL_WEIGHT_LOG_STEPS = 10

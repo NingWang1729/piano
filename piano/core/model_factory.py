@@ -29,12 +29,12 @@ from typing import Callable
 from piano.core.adata_checks import check_exact_categorical_labels, check_one_adata
 from piano.core.config import implementation_name
 from piano.core.random_state import seeded_cpu_generator
+from piano.core.scvi_mode import SCVI_INFERENCE_BATCH_SIZE
 from piano.core.torch_settings import scvi_tools_backend_settings
+from piano.core.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
 from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
-from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE
-from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
 
 # Cells per minibatch of the Composer's get_latent_representation, unless given (exact scVI mode:
 # scvi_mode.SCVI_INFERENCE_BATCH_SIZE, scvi-tools' own)
@@ -82,7 +82,7 @@ class ModelImplementation:
     # The torch module class, and the function giving its keyword arguments: (model kwargs, Config, Encodings) -> dict
     network: type
     network_arguments: Callable
-    # The training plan class (piano.utils.training_plans), which holds no state
+    # The training plan class (piano.core.training_plans), which holds no state
     plan: type
     # The covariate numbering (piano.utils.covariates), passed to training_data.encode_covariates
     encode_categorical: Callable

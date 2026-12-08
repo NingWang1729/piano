@@ -46,11 +46,11 @@ from torch.utils.data import DataLoader
 from piano.core import training_output
 from piano.core.config import canonical_early_stopping_metric
 from piano.core.random_state import exact_random_state
-from piano.core.torch_settings import scvi_tools_backend_settings
-from piano.core.training_output import CheckpointFiles, epoch_label, minibatches, note, write_epoch_line
-from piano.utils.scvi_mode import (
+from piano.core.scvi_mode import (
     SCVI_ADAM_EPS, ScviEarlyStopping, scvi_kl_weight, scvi_split,
 )
+from piano.core.torch_settings import scvi_tools_backend_settings
+from piano.core.training_output import CheckpointFiles, epoch_label, minibatches, note, write_epoch_line
 
 
 class PianoTrainingPlan:

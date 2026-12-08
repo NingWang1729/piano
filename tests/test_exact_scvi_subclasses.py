@@ -64,7 +64,7 @@ def exact_module_class():
 
 
 def exact_plan_class():
-    from piano.utils.training_plans import ExactScviTrainingPlan
+    from piano.core.training_plans import ExactScviTrainingPlan
     return ExactScviTrainingPlan
 
 

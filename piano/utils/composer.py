@@ -56,11 +56,13 @@ from piano.core.model_factory import build_network, model_implementation
 # Re-exported for users, who import it from here (a public name of piano.utils.composer in piano 0.2)
 from piano.core.model_factory import DEFAULT_INFERENCE_BATCH_SIZE  # noqa: F401
 from piano.core.random_state import loader_generator, seed_everything, seed_worker
+from piano.core.scvi_mode import ScviEpochMetrics
+# Re-exported for users, as the signature comment below cites it here (its own module is package-private)
+from piano.core.scvi_mode import SCVI_DEFAULTS  # noqa: F401
 from piano.core.torch_settings import matmul_precision, set_deterministic
 from piano.core.training_data import TrainingData, encode_covariates, query_dataset, sampler_device
 from piano.core.training_output import epoch_label, minibatches, note
-from piano.utils.scvi_mode import ScviEpochMetrics
-from piano.utils.training_plans import PianoTrainingPlan
+from piano.core.training_plans import PianoTrainingPlan
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
@@ -278,7 +280,7 @@ class Composer():
         # (NB or ZINB likelihood, from distribution; inverse dispersion from dispersion), with scVI's training (Adam,
         # mean loss, per-epoch KL warmup, 90/10 training/validation split (train_size), optional early stopping on the
         # validation ELBO, last epoch's weights) and, for the settings left as None below, scVI's defaults
-        # (piano.utils.scvi_mode.SCVI_DEFAULTS), which users may override. They differ from scvi-tools' in the
+        # (piano.utils.composer.SCVI_DEFAULTS), which users may override. They differ from scvi-tools' in the
         # architecture (3 hidden layers of 256 units and 32 latent dimensions instead of 1 x 128 and 10), the batch size
         # (512 instead of 128) and the matmul precision (TF32 instead of FP32). Settings without a counterpart in scVI
         # raise at creation unless left at their default. batch_key (scVI mode only) is the batch column: one-hot in the
