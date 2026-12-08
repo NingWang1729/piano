@@ -516,7 +516,7 @@ def test_training_runs_at_the_composers_matmul_precision(tmp_path, matmul_precis
     pianist.prepare_data()
     pianist.prepare_model()
     seen = []
-    monkeypatch.setattr(pianist, '_train_scvi', lambda: seen.append(torch.get_float32_matmul_precision()))
+    monkeypatch.setattr(pianist, '_train_scvi', lambda *args: seen.append(torch.get_float32_matmul_precision()))
     # A caller setting different from both choices, so the scope is visible either way
     previous = torch.get_float32_matmul_precision()
     torch.set_float32_matmul_precision('medium')

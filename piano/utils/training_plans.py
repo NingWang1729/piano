@@ -16,8 +16,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Training plans: how a Composer trains its model, one class per recipe, chosen by the Composer's implementation (the plan
-of its row of MODEL_IMPLEMENTATIONS in piano.core.model_factory). A plan provides
-train(composer, early_stopping_metric): train the Composer's model (called by Composer.train).
+of its row of MODEL_IMPLEMENTATIONS in piano.core.model_factory). A plan provides train(composer, early_stopping_metric,
+output, stream): train the Composer's model (called by Composer.train), writing what the call's output settings (output,
+a Config's output group) ask for through piano.core.training_output, with the epoch lines on stream.
 
 The mode's defaults and the checks of setting values alone are piano.core.config's; the checks of the settings against
 the number of training cells (scVI mode's split included) are piano.core.adata_checks'. Plans hold no state: their
@@ -26,7 +27,7 @@ looks its plan up from its settings (MODEL_IMPLEMENTATIONS), and a Composer pick
 need no new unpickling allowlist entry. Class methods call the plan's other methods through cls, so a subclass's
 override runs (ExactScviTrainingPlan overrides the hooks training_context and loaders). Data and inference rules (the
 categorical covariates, the encoding of categories, inference) stay in the Composer, and inference never calls a plan.
-The plans call the Composer's helpers (checkpoints, loaders, printing) through the Composer instance, also those whose
+The plans call the Composer's helpers (loaders, the training step) through the Composer instance, also those whose
 bodies are here (composer._initialize_training(), composer._get_warmup(), composer._train_scvi(),
 composer._scvi_optimizer()): callers and tests replace or patch these Composer attributes, so the round trip must stay.
 The plans' private helpers back those thin Composer methods and are not part of the contract.
@@ -40,11 +41,13 @@ from contextlib import contextmanager, nullcontext
 import torch
 from torch.cuda import nvtx
 from torch.utils.data import DataLoader
-from tqdm import tqdm
 
+# The module, not its names: tests wrap training_output.format_piano_losses to see each epoch's losses where it ends
+from piano.core import training_output
 from piano.core.config import canonical_early_stopping_metric
 from piano.core.random_state import exact_random_state
 from piano.core.torch_settings import scvi_tools_backend_settings
+from piano.core.training_output import CheckpointFiles, epoch_label, minibatches, note, write_epoch_line
 from piano.utils.scvi_mode import (
     SCVI_ADAM_EPS, ScviEarlyStopping, scvi_kl_weight, scvi_split,
 )
@@ -58,8 +61,11 @@ class PianoTrainingPlan:
     """
 
     @staticmethod
-    def train(composer, early_stopping_metric):
-        """Train the Composer's model for up to max_epochs epochs, keeping the best epoch's weights (Composer.train)."""
+    def train(composer, early_stopping_metric, output, stream):
+        """
+        Train the Composer's model for up to max_epochs epochs, keeping the best epoch's weights (Composer.train), with
+        the call's output settings (output), writing the epoch lines to stream.
+        """
         # Check the metric before any training, checkpoint or NVTX range
         early_stopping_metric = canonical_early_stopping_metric(early_stopping_metric)
 
@@ -67,7 +73,8 @@ class PianoTrainingPlan:
 
         # Through the Composer instance, which callers may patch (see the module docstring), as the calls below
         optimizer, n_batches, n_samples = composer._initialize_training()
-        compiled_train_step = composer._compile_train_step()
+        checkpoints = PianoTrainingPlan._start_output(composer, output)
+        compiled_train_step = composer._compile_train_step(output)
         prev_loss = torch.tensor(torch.inf, dtype=torch.float32, device=composer.device)
         n_epochs_no_improvement = torch.zeros((), dtype=torch.float32, device=composer.device)
 
@@ -85,11 +92,8 @@ class PianoTrainingPlan:
 
             nvtx.range_push(f"Train mini-batch {0}")
             nvtx.range_push(f"Load first mini-batch")
-            for batch_idx, batch in tqdm(
-                enumerate(composer.train_adata_loader),
-                desc=f"{composer._get_epoch_label(epoch_idx)}: ", unit="batch",
-                total=len(composer.train_adata_loader), disable=not composer._show_progress_bar,
-            ):
+            label = epoch_label(epoch_idx, composer.max_epochs, output)
+            for batch_idx, batch in enumerate(minibatches(composer.train_adata_loader, label, output)):
                 batch = batch.to(device=composer.device, non_blocking=True) # For non-GPU memory modes
                 nvtx.range_pop()  # "Load first mini-batch"; "Load next mini-batch"
 
@@ -114,26 +118,28 @@ class PianoTrainingPlan:
             nvtx.range_pop()  # Clear "Load next mini-batch"
             nvtx.range_pop()  # Clear "Train mini-batch {batch_idx + 1}"
 
-            composer._print_epoch_losses(epoch_losses, kld_weight_, adv_weight_)
-            composer._write_epoch_line(epoch_idx, composer._format_epoch_losses(epoch_losses, kld_weight_, adv_weight_),
-                                       epoch_start)
-            composer._save_model_checkpoint(epoch_idx)
+            # Both forms of the line show the same losses (formatting them waits for the GPU)
+            losses_text = training_output.format_piano_losses(epoch_losses, kld_weight_, adv_weight_)
+            write_epoch_line(output, stream, epoch_idx, composer.max_epochs, epoch_start, composer_text=losses_text,
+                             model_class_text=losses_text)
+            checkpoints.save_epoch(epoch_idx, composer.model)
             if epoch_losses[early_stopping_metric] < best_loss:
                 best_epoch = epoch_idx
                 best_loss.fill_(epoch_losses[early_stopping_metric])
                 best_model_weights = copy.deepcopy(composer.model.state_dict())
             nvtx.range_pop()  # "Train epoch {0}"; "Train epoch {epoch_idx + 1}"
 
-            if composer._early_stopping(n_epochs_no_improvement, epoch_losses[early_stopping_metric], prev_loss):
+            metric_loss = epoch_losses[early_stopping_metric]
+            if composer._early_stopping(n_epochs_no_improvement, metric_loss, prev_loss, output):
                 break
             nvtx.range_push(f"Train epoch {epoch_idx + 1}")
         nvtx.range_pop()  # Extra "Train epoch {epoch_idx + 1}"
         # The last epoch's weights first: the final model below is the best epoch, which can be an earlier one
-        composer._save_last_model(epoch_idx)
-        composer._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1)
-        composer._save_trained_model(best_model_weights, best_epoch=best_epoch)
+        checkpoints.save_last(epoch_idx, composer.model)
+        checkpoints.warn_unsaved(n_epochs_trained=epoch_idx + 1)
+        composer._save_trained_model(best_model_weights, checkpoints, f'Best model at epoch {best_epoch}')
         composer.best_epoch = best_epoch + 1
-        composer._save_best_model(best_model_weights)
+        checkpoints.save_best(best_model_weights, composer.best_epoch)
 
         nvtx.range_pop()  # "Train model"
 
@@ -142,16 +148,13 @@ class PianoTrainingPlan:
     @staticmethod
     def _initialize_training(composer):
         """
-        Build the training loader and the optimizer (AdamW) and save the initial weights if asked; return the optimizer
-        and the batches and cells per epoch (Composer._initialize_training). Prepares the data and the model first if
-        needed.
+        Build the training loader and the optimizer (AdamW); return the optimizer and the batches and cells per epoch
+        (Composer._initialize_training). Prepares the data and the model first if needed.
         """
         # Here, not in train: tests call composer._initialize_training() directly
         composer._prepare_for_training()
 
         nvtx.range_push("Initialize training")
-
-        composer._make_checkpoint_dir()
 
         # Prepare dataloaders
         nvtx.range_push("Prepare Dataloaders")
@@ -172,16 +175,29 @@ class PianoTrainingPlan:
         nvtx.range_pop()  # "Prepare Dataloaders"
 
         nvtx.range_push("Prepare optimizer")
-        print(f'Training started using device={composer.device} and memory_mode={composer.memory_mode} with up to {composer.max_epochs} epochs and random seed {composer.random_seed} for run version: {composer.run_name}', flush=True)
         optimizer = torch.optim.AdamW(composer.model.parameters(), lr=composer.lr, weight_decay=composer.weight_decay)
         composer.model.train()  # Set to training mode, as opposed to .eval()
         nvtx.range_pop()  # "Prepare optimizer"
 
-        composer._save_initial_weights()
-
         nvtx.range_pop()  # "Initialize training"
 
         return optimizer, n_batches, n_samples
+
+    @staticmethod
+    def _start_output(composer, output):
+        """
+        Start the call's output once its loader and optimizer are built: the checkpoint folder (the Composer's
+        checkpoint_path), the note of the training settings and the initial weights if asked; return the call's
+        CheckpointFiles.
+        """
+        checkpoints = CheckpointFiles(output)
+        checkpoints.make_folder()
+        composer.checkpoint_path = checkpoints.folder
+        note(output, f'Training started using device={composer.device} and memory_mode={composer.memory_mode} with '
+                     f'up to {composer.max_epochs} epochs and random seed {composer.random_seed} for run version: '
+                     f'{composer.run_name}')
+        checkpoints.save_initial(composer.model)
+        return checkpoints
 
     @staticmethod
     def _get_warmup(epoch, batch_idx=0, n_batches=1, min_weight=0, max_weight=1.0, n_annealing_epochs=400):
@@ -206,8 +222,11 @@ class ScviTrainingPlan:
     """
 
     @classmethod
-    def train(cls, composer, early_stopping_metric):
-        """Train in scVI mode (Composer.train), inside the plan's training_context."""
+    def train(cls, composer, early_stopping_metric, output, stream):
+        """
+        Train in scVI mode (Composer.train), inside the plan's training_context, with the call's output settings
+        (output), writing the epoch lines to stream.
+        """
         if early_stopping_metric != 'ref':
             raise ValueError(
                 "early_stopping_metric cannot be chosen in scVI mode, whose early stopping monitors the validation ELBO, "
@@ -217,7 +236,7 @@ class ScviTrainingPlan:
         composer._prepare_for_training()
         # Through the Composer instance, which callers may patch (see the module docstring)
         with cls.training_context(composer):
-            return composer._train_scvi()
+            return composer._train_scvi(output, stream)
 
     @classmethod
     def training_context(cls, composer):
@@ -225,29 +244,32 @@ class ScviTrainingPlan:
         return nullcontext()
 
     @staticmethod
-    def _format_epoch_losses(metrics, kld_weight):
+    def _write_epoch_line(output, stream, epoch_idx, max_epochs, metrics, fields, epoch_start):
         """
-        scVI mode's epoch losses (the training reconstruction loss and KL divergence) and KL weight, as both the
-        Composer's printed line and the model classes' line show them.
+        Write scVI mode's epoch line: the Composer's form shows the 0-based epoch and fields (format_scvi_losses, and
+        the validation ELBO when scored), the model classes' form adds the training loss first.
         """
-        return (f"Reconstruction: {metrics['reconstruction_loss_train']:.3f}, KL: {metrics['kl_local_train']:.3f}, "
-                f"KLD weight: {kld_weight:.6f}")
+        write_epoch_line(output, stream, epoch_idx, max_epochs, epoch_start,
+                         composer_text=f"{epoch_idx} {fields}",
+                         model_class_text=f"Loss: {metrics['train_loss']:.3f}, {fields}")
 
     @classmethod
-    def _train_epochs(cls, composer):
+    def _train_epochs(cls, composer, output, stream):
         """
         Train as scvi-tools' SCVI.train: on the training cells of scVI's split, with scVI's optimizer and the KL weight of
         each epoch (scvi_kl_weight), and with early_stopping, score the validation set after each epoch and stop as
         scVI's early stopping does (scvi_mode.ScviEarlyStopping). Keeps the last epoch's weights, as scVI does. With
         checkpoint_epochs, also score the validation set every epoch and save the lowest validation ELBO's weights to
         model_best.pt. Each epoch's metrics, computed as scvi-tools' (scvi_mode.ScviEpochMetrics), go to composer.history.
+        What the call writes follows its output settings (output), with the epoch lines on stream.
         """
         composer.best_epoch = None  # Known only when the validation ELBO is scored
         composer.history = {}
         nvtx.range_push("Train model (scVI mode)")
         optimizer, train_loader, validation_loader = cls._initialize_training(composer)
+        checkpoints = cls._start_output(composer, output)
         # dynamic=False: one compiled graph per minibatch shape (full and the last partial batch), both kept after epoch 0
-        compiled_train_step = composer._compile_train_step(training_metric='loss', dynamic=False)
+        compiled_train_step = composer._compile_train_step(output, training_metric='loss', dynamic=False)
         kld_weight = torch.zeros((), dtype=torch.float32, device=composer.device)
         early_stopping = ScviEarlyStopping(composer.min_delta, composer.patience)
         # With checkpoint_epochs, the epoch of the lowest validation ELBO is kept for model_best.pt (no min_delta)
@@ -256,14 +278,13 @@ class ScviTrainingPlan:
             epoch_start = time.perf_counter()
             kld_weight.fill_(scvi_kl_weight(epoch_idx, composer.n_annealing_epochs, composer.min_kld_weight, composer.max_kld_weight))
             # Through the Composer instance, which callers may patch (see the module docstring)
-            metrics = composer._train_scvi_epoch(compiled_train_step, optimizer, train_loader, kld_weight, epoch_idx)
-            fields = cls._format_epoch_losses(metrics, kld_weight)
-            composer._save_model_checkpoint(epoch_idx)
+            metrics = composer._train_scvi_epoch(compiled_train_step, optimizer, train_loader, kld_weight, epoch_idx,
+                                                 output)
+            fields = training_output.format_scvi_losses(metrics, kld_weight)
+            checkpoints.save_epoch(epoch_idx, composer.model)
             if not composer.early_stopping and composer.checkpoint_epochs is None:
                 composer._record_history(metrics)
-                print(f"Epoch {epoch_idx} {fields}", flush=True)
-                # The model classes' line adds the training loss, which the Composer's line leaves out
-                composer._write_epoch_line(epoch_idx, f"Loss: {metrics['train_loss']:.3f}, {fields}", epoch_start)
+                cls._write_epoch_line(output, stream, epoch_idx, composer.max_epochs, metrics, fields, epoch_start)
                 continue
 
             # Without early stopping the validation set is scored only to find the best epoch, so it must not use up the
@@ -273,8 +294,7 @@ class ScviTrainingPlan:
             composer._record_history(metrics)
             validation_elbo = metrics['elbo_validation']
             fields += f", Validation ELBO: {validation_elbo:.3f}"
-            print(f"Epoch {epoch_idx} {fields}", flush=True)
-            composer._write_epoch_line(epoch_idx, f"Loss: {metrics['train_loss']:.3f}, {fields}", epoch_start)
+            cls._write_epoch_line(output, stream, epoch_idx, composer.max_epochs, metrics, fields, epoch_start)
             if composer.checkpoint_epochs is not None and validation_elbo < lowest_validation_elbo:
                 lowest_validation_elbo, composer.best_epoch = validation_elbo, epoch_idx + 1
                 best_model_weights = copy.deepcopy(composer.model.state_dict())
@@ -283,14 +303,13 @@ class ScviTrainingPlan:
             if composer.early_stopping and early_stopping.should_stop():
                 reason = (f'No improvement of the validation ELBO in the last {composer.patience} epochs'
                           if early_stopping.last_elbo_is_finite else 'The validation ELBO is not finite')
-                print(f'{reason}. Early stopping', flush=True)
+                note(output, f'{reason}. Early stopping')
                 break
-        composer._save_last_model(epoch_idx)
-        composer._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1)
-        composer._save_trained_model(copy.deepcopy(composer.model.state_dict()))
-        if composer._has_outdir():  # With outdir=None nothing was saved
-            print(f'Model of the last epoch ({epoch_idx}) saved to {composer.checkpoint_path}/model_checkpoint.pt', flush=True)
-        composer._save_best_model(best_model_weights)
+        checkpoints.save_last(epoch_idx, composer.model)
+        checkpoints.warn_unsaved(n_epochs_trained=epoch_idx + 1)
+        composer._save_trained_model(copy.deepcopy(composer.model.state_dict()), checkpoints,
+                                     f'Model of the last epoch ({epoch_idx})')
+        checkpoints.save_best(best_model_weights, composer.best_epoch)
         nvtx.range_pop()  # "Train model (scVI mode)"
 
         return composer.model
@@ -298,23 +317,32 @@ class ScviTrainingPlan:
     @classmethod
     def _initialize_training(cls, composer):
         """Split the cells as scVI does (train_indices, validation_indices), then build their loaders and the optimizer."""
-        composer._make_checkpoint_dir()
-
         # scVI's split; the validation loader reads its cells in order, as scVI's does
         composer.train_indices, composer.validation_indices = scvi_split(
             len(composer.train_adataset), composer.train_size, composer.batch_size, composer.drop_last,
             composer.random_seed)
         train_loader, validation_loader = cls.loaders(composer, composer.train_indices, composer.validation_indices)
-
-        print(
-            f'Training in scVI mode on {len(composer.train_indices)} cells ({len(composer.validation_indices)} for validation) using '
-            f'device={composer.device} and memory_mode={composer.memory_mode} with up to {composer.max_epochs} epochs and random seed '
-            f'{composer.random_seed} for run version: {composer.run_name}', flush=True,
-        )
         composer.model.train()
         optimizer = composer._scvi_optimizer()  # Through the Composer instance, which callers may patch
-        composer._save_initial_weights()
         return optimizer, train_loader, validation_loader
+
+    @staticmethod
+    def _start_output(composer, output):
+        """
+        Start the call's output once the split, loaders and optimizer are built: the checkpoint folder (the Composer's
+        checkpoint_path), the note of the training settings and the initial weights if asked; return the call's
+        CheckpointFiles.
+        """
+        checkpoints = CheckpointFiles(output)
+        checkpoints.make_folder()
+        composer.checkpoint_path = checkpoints.folder
+        n_train, n_validation = len(composer.train_indices), len(composer.validation_indices)
+        note(output, f'Training in scVI mode on {n_train} cells ({n_validation} for validation) using '
+                     f'device={composer.device} and memory_mode={composer.memory_mode} with up to '
+                     f'{composer.max_epochs} epochs and random seed {composer.random_seed} for run version: '
+                     f'{composer.run_name}')
+        checkpoints.save_initial(composer.model)
+        return checkpoints
 
     @classmethod
     def loaders(cls, composer, train_indices, validation_indices):

@@ -55,6 +55,14 @@ MATMUL_PRECISIONS = ('highest', 'high')
 PARAMETERIZATIONS = ('ksi-psi', 'mu-theta')
 # The losses of PIANO mode's training epochs, which early stopping can monitor (Composer.train(early_stopping_metric))
 LOSS_KEYS = ('total', 'elbo', 'nll', 'kld', 'adv', 'ref')
+# The forms of a training call's epoch lines (piano.core.training_output): the Composer's, and the model classes'
+# ("Epoch n/N: <losses>, Time: <seconds> s", n counted from 1)
+EPOCH_LINE_FORMATS = ('composer', 'model class')
+# The output settings each training call gives: fields of OutputConfig, but no Composer argument or attribute. The
+# Composer always trains with their defaults (its output as before); the model classes give theirs in each train() call
+PER_CALL_OUTPUT_SETTINGS = (
+    'show_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'composer_notes', 'checkpoint_subfolder',
+)
 
 # Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
 PIANO_DEFAULTS = {
@@ -289,6 +297,26 @@ def _check_checkpoint_epochs(checkpoint_epochs, max_epochs):
         raise ValueError(f"checkpoint_epochs must not repeat an epoch: {shown!r}")
 
 
+def check_is_bool(name, value):
+    """Raise if the setting name is not a bool (e.g. the string 'False', which would count as true)."""
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be True or False, not {value!r}")
+
+
+def _check_epoch_line_format(epoch_line_format):
+    """Raise for an epoch line form other than EPOCH_LINE_FORMATS'."""
+    if epoch_line_format not in EPOCH_LINE_FORMATS:
+        formats = ', '.join(repr(name) for name in EPOCH_LINE_FORMATS)
+        raise ValueError(f"epoch_line_format must be one of {formats}, not {epoch_line_format!r}")
+
+
+def _check_checkpoint_subfolder(checkpoint_subfolder):
+    """Raise unless checkpoint_subfolder is None (files in outdir itself) or a folder name."""
+    if checkpoint_subfolder is not None and (not isinstance(checkpoint_subfolder, str) or not checkpoint_subfolder):
+        raise ValueError("checkpoint_subfolder must be a folder name (a non-empty str) or None, not "
+                         f"{checkpoint_subfolder!r}")
+
+
 def _check_checkpoint_options_have_outdir(outdir, save_initial_weights, checkpoint_every_n_epochs, checkpoint_epochs):
     """Raise if an option that saves checkpoint files is on while outdir=None, which writes no files."""
     if outdir is not None:
@@ -502,16 +530,32 @@ class TrainingConfig:
 
 @dataclass(frozen=True, kw_only=True)
 class OutputConfig:
-    """What training writes: the folder (None: no files), the run name and the checkpoints."""
+    """
+    What training writes: the folder (None: no files), the run name and the checkpoints, and how a training call shows
+    its progress (PER_CALL_OUTPUT_SETTINGS, with the Composer's output as their defaults).
+    """
     outdir: str | None
     run_name: str
     save_initial_weights: bool
     checkpoint_every_n_epochs: int | None
     # Numbers of trained epochs, as a tuple of ints; checked by Config against max_epochs
     checkpoint_epochs: tuple | None
+    # Each epoch's line on the call's stream, in the form of EPOCH_LINE_FORMATS (also the numbering of the bar's label)
+    show_epoch_lines: bool = True
+    epoch_line_format: str = 'composer'
+    # A progress bar over each epoch's minibatches, on stderr
+    show_minibatch_progress: bool = True
+    # The Composer's notes while training (settings, compilation, files saved, early stopping), on stdout
+    composer_notes: bool = True
+    # The folder under outdir that training writes its files to; None: outdir itself
+    checkpoint_subfolder: str | None = 'checkpoints'
 
     def __post_init__(self):
         _check_checkpoint_every_n_epochs(self.checkpoint_every_n_epochs)
+        for name in ('show_epoch_lines', 'show_minibatch_progress', 'composer_notes'):
+            check_is_bool(name, getattr(self, name))
+        _check_epoch_line_format(self.epoch_line_format)
+        _check_checkpoint_subfolder(self.checkpoint_subfolder)
         if self.outdir is not None:
             object.__setattr__(self, 'outdir', os.fspath(self.outdir))
         _store_builtins(self)

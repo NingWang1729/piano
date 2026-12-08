@@ -285,17 +285,30 @@ def test_loaded_model_writes_training_files_into_checkpoint_dir(tmp_path):
     assert all(os.path.isfile(tmp_path / 'checkpoints' / name) for name in files)
 
 
-def test_saved_composer_pickle_loads_as_a_plain_composer(tmp_path):
-    # The private output settings the model class sets on its Composer (e.g. training files in checkpoint_dir itself)
-    # are not in the saved pickle: Composer.load on it gives the Composer defaults, and the saved model keeps its own
-    # output settings
+@pytest.mark.parametrize('class_name', CLASSES)
+def test_saved_composer_pickle_loads_as_a_plain_composer(class_name, tmp_path, capfd):
+    # The output settings of the model class's train() calls (training files in checkpoint_dir itself, its own epoch
+    # lines, no notes, no minibatch bar) are not in the saved pickle: the Composer that Composer.load gives trains with
+    # the Composer's output (files in outdir/checkpoints, its notes and lines, the bar labeled from epoch 0), and the
+    # saved model keeps its own output
     adata = make_adata()
-    model = make_trained_model('SCVI', adata)
+    model = make_model(class_name, adata)
+    model.train(**TRAIN, checkpoint_dir=str(tmp_path / 'model_checkpoints'))
     model.save(str(tmp_path / 'model'))
 
     pianist = Composer.load(tmp_path / 'model' / 'composer.pkl', device='cpu')
+    # A loaded Composer holds no training AnnDatas and has no public way to take new ones; the model classes' load()
+    # attaches them with this private method, so the test does the same to train the loaded Composer
+    pianist._set_training_adatas([adata])
+    pianist.configure_training(outdir=str(tmp_path / 'composer'), max_epochs=1)
+    capfd.readouterr()
+    pianist.train()
+    captured = capfd.readouterr()
 
-    assert '_checkpoint_subfolder' not in vars(pianist) and '_show_progress_bar' not in vars(pianist)
+    assert 'model_last.pt' in os.listdir(tmp_path / 'composer' / 'checkpoints')
+    assert 'Training ' in captured.out and 'saved to' in captured.out
+    assert 'Epoch 1/1:' not in captured.out and 'Time:' not in captured.out
+    assert 'Epoch 0/1: ' in captured.err
     model.train(**{**TRAIN, 'max_epochs': 1}, checkpoint_dir=str(tmp_path / 'checkpoints'))
     assert 'model_last.pt' in os.listdir(tmp_path / 'checkpoints')
 
