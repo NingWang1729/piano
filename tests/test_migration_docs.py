@@ -50,8 +50,8 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano
+from piano.core.config import PIANO_DEFAULTS
 from piano.utils.scvi_mode import SCVI_DEFAULTS
-from piano.utils.training_plans import PIANO_DEFAULTS
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 README = os.path.join(REPO_ROOT, 'README.md')

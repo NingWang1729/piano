@@ -1,0 +1,721 @@
+"""
+PIANO: Probabilistic Inference Autoencoder Networks for multi-Omics
+Copyright (C) 2025 Ning Wang
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+The settings object: every setting of a Composer, held and checked in one place.
+
+Four frozen groups (ModelConfig, DataConfig, TrainingConfig, OutputConfig) make one frozen Config. Field names are the
+Composer's argument names. Each check of a setting value alone (no AnnData) lives here, in three places:
+
+- each group's __post_init__: the rules of its own fields, their canonical spelling (any-case names) and builtin
+  values (numpy scalars become int, float or bool; covariate key lists become tuples; outdir a str);
+- Config.__post_init__: the rules across groups, scVI mode's and exact scVI mode's included; it stores train_size as a
+  float and checkpoint_epochs as a tuple of ints;
+- build_config: creation only, filling in the mode's defaults (DEFAULTS_BY_VARIANT) and returning the creation notes
+  (warnings that must fire once, at creation, not at every change).
+
+Every Config(...) and Config.replace(...) runs the first two, so a value set at creation or changed later is checked by
+the same code, with the same messages. Checks that need the AnnDatas (columns, cell counts) are not here.
+"""
+
+import dataclasses
+import numbers
+import os
+import warnings
+from dataclasses import dataclass
+from types import MappingProxyType
+
+import numpy as np
+
+from piano._warnings import warn
+from piano.models.scvi_models import EtudeSCVI
+from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, scvi_max_epochs
+
+# Modes a Composer trains in (mode=..., any case): PIANO's model, or scVI's
+MODES = ('piano', 'scvi')
+# Memory modes, in their canonical spelling (memory_mode=..., any case)
+MEMORY_MODES = ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed')
+# Float32 matmul precisions a Composer accepts (torch.set_float32_matmul_precision): 'highest' is full FP32, 'high' allows
+# TF32 on Ampere and newer GPUs. 'medium' (bf16, which changes results also on the CPU) is not offered
+MATMUL_PRECISIONS = ('highest', 'high')
+# PIANO mode's NB parameterizations
+PARAMETERIZATIONS = ('ksi-psi', 'mu-theta')
+# The losses of PIANO mode's training epochs, which early stopping can monitor (Composer.train(early_stopping_metric))
+LOSS_KEYS = ('total', 'elbo', 'nll', 'kld', 'adv', 'ref')
+
+# Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
+PIANO_DEFAULTS = {
+    # 3 hidden layers of 256 units; for larger datasets such as whole-brain integrations, 4 x 512 is recommended
+    'n_hidden': 256,
+    'n_layers': 3,
+    'latent_size': 32,
+    'adversarial': True,
+    'max_epochs': 50,
+    'batch_size': 512,
+    'lr': 2e-4,
+    'weight_decay': 0.0,
+    # scVI's KL schedule: annealed to 1.0 over 400 epochs, fixed rather than max_epochs, so training longer or shorter
+    # keeps the schedule. Up to epoch 200 it gives the same weights as 0.5 over 200 epochs when min_kld_weight is 0
+    'max_kld_weight': 1.0,
+    'n_annealing_epochs': 400,
+    # The adversary's warm-up (when min_adv_weight is below max_adv_weight), fixed as the KL's and kept at its earlier 200
+    'n_adv_annealing_epochs': 200,
+    'drop_last': True,
+    'early_stopping': False,
+    'min_delta': 1.0,
+    'patience': 5,
+    'matmul_precision': 'high',
+}
+# Settings that have no meaning in scVI mode, which uses scVI's own values: they must keep their default, which is the
+# default of their field below (the same as the Composer's signature default)
+SCVI_MODE_FIXED_SETTINGS = (
+    'batchnorm_eps', 'batchnorm_momentum', 'epsilon', 'min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate',
+)
+
+# The settings left as None that each variant fills in, by variant name (variant_name): the mode's defaults, and whether
+# to compile the training step (exact scVI mode's training is bit-identical to scvi-tools' only uncompiled)
+DEFAULTS_BY_VARIANT = {
+    'piano-ksi-psi': {**PIANO_DEFAULTS, 'compile_model': True},
+    'piano-mu-theta': {**PIANO_DEFAULTS, 'compile_model': True},
+    'scvi': {**SCVI_DEFAULTS, 'compile_model': True},
+    'scvi-exact': {**EXACT_SCVI_DEFAULTS, 'compile_model': False},
+}
+
+# The settings that make up the model kwargs (Composer.model_kwargs), the network's constructor settings
+MODEL_KWARGS_SETTINGS = (
+    'n_hidden', 'n_layers', 'latent_size', 'adversarial', 'dropout_rate', 'decoder_dropout_rate', 'batchnorm_eps',
+    'batchnorm_momentum', 'epsilon', 'distribution',
+)
+
+
+# ---------------------------------------------------------------------------
+# Value rules, each raising with the message a Composer gives for it
+# ---------------------------------------------------------------------------
+def canonical_mode(mode):
+    """Return the canonical (lowercase) spelling of mode given in any case ('scVI' gives 'scvi'), raising for others."""
+    if not isinstance(mode, str) or mode.lower() not in MODES:
+        raise ValueError(f"mode must be 'piano' or 'scvi' (in any case), not {mode!r}")
+    return mode.lower()
+
+
+def canonical_memory_mode(memory_mode):
+    """
+    Return the canonical spelling of a memory mode given in any case ('cpu' gives 'CPU'), which the rest of the code
+    compares against. An unknown memory mode raises here, as it would otherwise only fail when the data is prepared.
+    """
+    canonical_names = {mode.lower(): mode for mode in MEMORY_MODES}
+    if not isinstance(memory_mode, str) or memory_mode.lower() not in canonical_names:
+        raise ValueError(f"memory_mode must be one of {MEMORY_MODES} (in any case), not '{memory_mode}'")
+    return canonical_names[memory_mode.lower()]
+
+
+def canonical_dispersion(dispersion):
+    """
+    Return the canonical (lowercase) spelling of a dispersion given in any case ('Gene' gives 'gene'), raising for one
+    EtudeSCVI does not have (NotImplementedError for scvi-tools' others, ValueError otherwise).
+    """
+    if not isinstance(dispersion, str):
+        raise ValueError(f'dispersion must be one of {EtudeSCVI.DISPERSIONS} (in any case), not {dispersion!r}')
+    EtudeSCVI._check_dispersion(dispersion.lower())
+    return dispersion.lower()
+
+
+def canonical_parameterization(parameterization):
+    """
+    Return the canonical (lowercase) spelling of a parameterization given in any case ('Mu-Theta' gives 'mu-theta').
+    A parameterization without a model raises here, rather than training a different model than requested.
+    """
+    if not isinstance(parameterization, str) or parameterization.lower() not in PARAMETERIZATIONS:
+        raise ValueError(f"parameterization must be one of {PARAMETERIZATIONS} (in any case), not '{parameterization}'")
+    return parameterization.lower()
+
+
+def canonical_distribution(distribution):
+    """Return the canonical (lowercase) spelling of a count distribution, raising for one the models do not have."""
+    distribution = distribution.lower()
+    if distribution not in ('nb', 'zinb'):
+        raise NotImplementedError('ERROR: Only NB and ZINB distributions are currently supported')
+    return distribution
+
+
+def canonical_matmul_precision(matmul_precision):
+    """Return the canonical (lowercase) spelling of a float32 matmul precision given in any case ('HIGH' gives 'high')."""
+    if not isinstance(matmul_precision, str) or matmul_precision.lower() not in MATMUL_PRECISIONS:
+        raise ValueError(f"matmul_precision must be one of {MATMUL_PRECISIONS} (in any case), not {matmul_precision!r}")
+    return matmul_precision.lower()
+
+
+def canonical_early_stopping_metric(early_stopping_metric):
+    """
+    Return the canonical (lowercase) name of an early stopping metric given in any case ('REF' gives 'ref').
+    An unknown name raises here, before training, rather than after a whole epoch.
+    """
+    if not isinstance(early_stopping_metric, str) or early_stopping_metric.lower() not in LOSS_KEYS:
+        raise ValueError(f"early_stopping_metric must be one of {LOSS_KEYS} (in any case), not '{early_stopping_metric}'")
+    return early_stopping_metric.lower()
+
+
+def check_exact_needs_scvi_mode(mode, exact):
+    """Raise for exact=True outside scVI mode (mode in canonical spelling); also used by the command-line scripts."""
+    if exact and mode != 'scvi':
+        raise ValueError("exact=True reproduces scvi-tools' training, so it needs mode='scvi': set mode='scvi', or "
+                         "leave exact=False")
+
+
+def check_layer_memory_mode(layer, memory_mode):
+    """Raise if memory_mode cannot read counts from layer: backed mode reads them from X on disk."""
+    if layer is not None and memory_mode == 'backed':
+        raise ValueError(
+            f"layer={layer!r} cannot be used with memory_mode='backed': backed mode reads counts from X on disk: "
+            "write the counts layer to X, or use an in-memory memory mode"
+        )
+
+
+def check_sparse_continuous_covariate_keys(sparse_continuous_covariate_keys, memory_mode):
+    """
+    Raise an error if sparse continuous covariates are used in a memory mode other than SparseCPU.
+
+    The model counts them toward its covariate size in every memory mode, but only SparseCPU datasets supply them, so
+    other modes would fail at the first batch with a shape error ("mat1 and mat2 shapes cannot be multiplied").
+    """
+    if sparse_continuous_covariate_keys and memory_mode != 'SparseCPU':
+        raise ValueError(
+            f"sparse_continuous_covariate_keys is only supported in SparseCPU memory mode, not in {memory_mode} mode: "
+            "use memory_mode='SparseCPU', or leave sparse_continuous_covariate_keys empty"
+        )
+
+
+def _check_layer_name(layer):
+    """Raise unless layer is the name of a layer (a str), or None for X."""
+    if layer is not None and not isinstance(layer, str):
+        raise ValueError(
+            f"layer must be the name of the layer that holds the raw counts (a str), or None to use X, not {layer!r}"
+        )
+
+
+def _check_num_workers(num_workers, memory_mode):
+    """
+    Raise an error for DataLoader worker processes in a GPU memory mode.
+
+    GPU and SparseGPU datasets hold CUDA tensors, which forked worker processes cannot use. memory_mode is the mode
+    actually used, after any fallback to a CPU memory mode on a machine without a CUDA GPU.
+    """
+    if memory_mode in ('GPU', 'SparseGPU') and num_workers > 0:
+        raise ValueError(
+            f"num_workers must be 0 in memory_mode='{memory_mode}' (the data is held on the GPU and worker processes "
+            f"cannot use CUDA), not {num_workers}: use num_workers=0, or memory_mode='CPU', 'SparseCPU' or 'backed'"
+        )
+
+
+def _check_decoder_dropout_rate(decoder_dropout_rate):
+    """Raise unless decoder_dropout_rate is None (same as dropout_rate) or a dropout probability in [0, 1]."""
+    if decoder_dropout_rate is None:
+        return
+    # bool is a subclass of int, but True is not a probability; NaN fails both comparisons
+    is_number = isinstance(decoder_dropout_rate, numbers.Real) and not isinstance(decoder_dropout_rate, bool)
+    if not is_number or not 0 <= decoder_dropout_rate <= 1:
+        raise ValueError(
+            f"decoder_dropout_rate must be None or a number in [0, 1], not {decoder_dropout_rate!r}: "
+            "use None for the decoder to use dropout_rate too"
+        )
+
+
+def _check_max_epochs(max_epochs):
+    """Raise an error if training would run no epochs, which leaves no trained weights to save."""
+    if max_epochs < 1:
+        raise ValueError(f"max_epochs must be at least 1, not {max_epochs}")
+
+
+def _check_annealing_epochs(name, n_epochs):
+    """
+    Raise an error for a negative number of annealing epochs, given as the setting name; 0 means no annealing (maximum
+    weight from the start).
+    """
+    if n_epochs < 0:
+        raise ValueError(f"{name} must be 0 (no annealing) or more, not {n_epochs}")
+
+
+def _check_checkpoint_every_n_epochs(checkpoint_every_n_epochs):
+    """Raise an error for a checkpoint interval below 1 epoch; None turns periodic checkpoints off."""
+    if checkpoint_every_n_epochs is not None and checkpoint_every_n_epochs < 1:
+        raise ValueError(
+            f"checkpoint_every_n_epochs must be at least 1, not {checkpoint_every_n_epochs}: "
+            "use None to save no periodic checkpoints"
+        )
+
+
+def is_integer(value):
+    """Return True if value is an integer (Python's or numpy's), not a bool (which Python counts as an integer)."""
+    return isinstance(value, numbers.Integral) and not isinstance(value, (bool, np.bool_))
+
+
+def _check_checkpoint_epochs(checkpoint_epochs, max_epochs):
+    """
+    Raise a ValueError unless checkpoint_epochs is None or a list (or tuple) of distinct integers from 1 to max_epochs:
+    the numbers of trained epochs after which to save the weights.
+    """
+    if checkpoint_epochs is None:
+        return
+    # Messages show the epochs as the list a Composer takes; a Config stores them as a tuple
+    shown = list(checkpoint_epochs) if isinstance(checkpoint_epochs, tuple) else checkpoint_epochs
+    if not isinstance(checkpoint_epochs, (list, tuple)) or len(checkpoint_epochs) == 0:
+        raise ValueError(
+            f"checkpoint_epochs must be a non-empty list of epoch numbers (e.g. [50, 100]) or None, not {shown!r}"
+        )
+    for epoch in checkpoint_epochs:
+        # True or False is no epoch number
+        if not is_integer(epoch):
+            raise ValueError(f"checkpoint_epochs must hold integers, not {epoch!r} in {shown!r}")
+        if not 1 <= epoch <= max_epochs:
+            raise ValueError(
+                f"checkpoint_epochs must be from 1 to max_epochs={max_epochs} (numbers of trained epochs), not {epoch} "
+                f"in {shown!r}"
+            )
+    if len(set(checkpoint_epochs)) != len(checkpoint_epochs):
+        raise ValueError(f"checkpoint_epochs must not repeat an epoch: {shown!r}")
+
+
+def _check_checkpoint_options_have_outdir(outdir, save_initial_weights, checkpoint_every_n_epochs, checkpoint_epochs):
+    """Raise if an option that saves checkpoint files is on while outdir=None, which writes no files."""
+    if outdir is not None:
+        return
+    # Each option: whether it is on, and the setting that turns it off
+    options = {
+        'save_initial_weights': (bool(save_initial_weights), 'save_initial_weights=False'),
+        'checkpoint_every_n_epochs': (checkpoint_every_n_epochs is not None, 'checkpoint_every_n_epochs=None'),
+        'checkpoint_epochs': (checkpoint_epochs is not None, 'checkpoint_epochs=None'),
+    }
+    for option, (is_on, off_setting) in options.items():
+        if is_on:
+            raise ValueError(
+                f"{option} saves weights to files, but outdir=None writes none: give an outdir, or set {off_setting}"
+            )
+
+
+def _check_exact_random_seed(random_seed):
+    """Raise unless random_seed is a seed scvi-tools accepts (scvi.settings.seed): an integer from 0 to 2**32 - 1."""
+    if not is_integer(random_seed) or not 0 <= random_seed < 2**32:
+        raise ValueError(f"exact=True reproduces a seeded scvi-tools run, so random_seed must be an integer from 0 to "
+                         f"2**32 - 1 (scvi.settings.seed), not {random_seed!r}")
+
+
+def _is_train_fraction(train_size):
+    """
+    Return True if train_size is a number above 0 and at most 1. Only int, float and numpy integer and floating scalars
+    count as numbers: bools (also numpy's) are refused, unlike in scvi-tools, which reads True as 1.0, and so are other
+    number types (e.g. fractions.Fraction), which a Composer pickle could not load.
+    """
+    # bool is a subclass of int; np.bool_ is not a numpy integer
+    is_number = isinstance(train_size, (int, float, np.integer, np.floating)) and not isinstance(train_size, bool)
+    # NaN fails the comparison too
+    return is_number and 0 < train_size <= 1
+
+
+def _check_scvi_train_size(train_size):
+    """Raise for a train_size scVI mode cannot take: anything but None or a number above 0 and at most 1."""
+    if train_size is not None and not _is_train_fraction(train_size):
+        raise ValueError(
+            f"train_size must be None (scVI's default split, {SCVI_TRAIN_FRACTION:.0%} of the cells for training) "
+            f"or a number above 0 and at most 1, not {train_size!r}"
+        )
+
+
+def _check_piano_train_size(train_size):
+    """Raise for any train_size but None: PIANO mode trains on all cells."""
+    if train_size is not None:
+        raise ValueError(
+            f"train_size is for mode='scvi': PIANO mode trains on all cells and holds none out for validation, so "
+            f"it cannot take train_size={train_size!r}: leave train_size as None or set mode='scvi'"
+        )
+
+
+def _check_scvi_fixed_settings(group):
+    """Raise for a setting of SCVI_MODE_FIXED_SETTINGS in group (a settings group) that is not at its field default."""
+    for group_field in dataclasses.fields(group):
+        if group_field.name in SCVI_MODE_FIXED_SETTINGS and getattr(group, group_field.name) != group_field.default:
+            raise ValueError(
+                f"{group_field.name} has no meaning in scVI mode, which uses scVI's own values: leave it at its default"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Builtin values: what a group stores, so saved settings hold plain Python values
+# ---------------------------------------------------------------------------
+def _as_builtin(value):
+    """value with numpy scalars as Python's (np.int64(3) gives 3, np.float32 a float, np.bool_ a bool)."""
+    return value.item() if isinstance(value, np.generic) else value
+
+
+def _as_tuple(values):
+    """A list (or tuple) of values as a tuple, its numpy scalars and inner lists (pairs) as builtins; None stays None."""
+    if values is None:
+        return None
+    return tuple(_as_tuple(value) if isinstance(value, (list, tuple)) else _as_builtin(value) for value in values)
+
+
+def _store_builtins(group, tuple_fields=()):
+    """
+    Set each field of the frozen group to its builtin value (_as_builtin), the fields named in tuple_fields to tuples
+    (_as_tuple). object.__setattr__ is the documented way for a frozen dataclass to set its own fields in __post_init__.
+    """
+    for group_field in dataclasses.fields(group):
+        value = getattr(group, group_field.name)
+        stored = _as_tuple(value) if group_field.name in tuple_fields else _as_builtin(value)
+        object.__setattr__(group, group_field.name, stored)
+
+
+# ---------------------------------------------------------------------------
+# The settings groups and the Config
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True, kw_only=True)
+class ModelConfig:
+    """The network's settings, and the mode and implementation (exact) they are built for."""
+    mode: str
+    exact: bool
+    n_hidden: int
+    n_layers: int
+    latent_size: int
+    adversarial: bool
+    dropout_rate: float
+    distribution: str
+    parameterization: str
+    dispersion: str
+    # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): their defaults are the Composer's, which scVI mode requires
+    decoder_dropout_rate: float | None = 0.0
+    batchnorm_eps: float = 1e-5
+    batchnorm_momentum: float = 1e-1
+    epsilon: float = 1e-5
+
+    def __post_init__(self):
+        object.__setattr__(self, 'mode', canonical_mode(self.mode))
+        check_exact_needs_scvi_mode(self.mode, self.exact)
+        # The mode's rules first, as they name the mode: a value another mode takes gets the mode's message
+        if self.mode == 'piano':
+            self._check_piano_settings()
+        else:
+            self._check_scvi_settings()
+        _check_decoder_dropout_rate(self.decoder_dropout_rate)
+        object.__setattr__(self, 'distribution', canonical_distribution(self.distribution))
+        object.__setattr__(self, 'parameterization', canonical_parameterization(self.parameterization))
+        object.__setattr__(self, 'dispersion', canonical_dispersion(self.dispersion))
+        _store_builtins(self)
+
+    def _check_piano_settings(self):
+        """Raise for a dispersion other than the default, which PIANO mode cannot apply."""
+        # Compared as text in any case, so scVI mode's other dispersions get this error too, not scVI mode's
+        if str(self.dispersion).lower() != 'gene-batch':
+            raise ValueError(
+                "dispersion is for mode='scvi'; PIANO's model has its own inverse dispersion: leave dispersion at its "
+                "default ('gene-batch') or set mode='scvi'"
+            )
+
+    def _check_scvi_settings(self):
+        """Raise for the network settings that have no meaning in scVI's model."""
+        if self.adversarial:
+            raise ValueError("scVI mode has no adversarial training: leave adversarial as None or set it to False")
+        if str(self.parameterization).lower() != 'ksi-psi':
+            raise ValueError(
+                "parameterization chooses PIANO's NB parameterization; scVI mode uses scVI's: leave parameterization at its default"
+            )
+        _check_scvi_fixed_settings(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class DataConfig:
+    """How the training data are read: the counts, the covariates, the memory mode and the sampling of minibatches."""
+    layer: str | None
+    copy_adata: bool
+    # scVI mode's batch column; the categorical covariates as given, without it (see Config.categorical_covariate_keys)
+    batch_key: str | None
+    categorical_covariate_keys: tuple
+    continuous_covariate_keys: tuple
+    # Pairs (category column, value column)
+    sparse_continuous_covariate_keys: tuple
+    unlabeled: str
+    memory_mode: str
+    num_workers: int
+    stratify_column: str | None
+    samples_per_class: int | None
+    shuffle: bool
+    drop_last: bool
+
+    def __post_init__(self):
+        object.__setattr__(self, 'memory_mode', canonical_memory_mode(self.memory_mode))
+        _check_layer_name(self.layer)
+        check_layer_memory_mode(self.layer, self.memory_mode)
+        _check_num_workers(self.num_workers, self.memory_mode)
+        # None (no covariates) is stored as an empty tuple
+        for name in ('categorical_covariate_keys', 'continuous_covariate_keys', 'sparse_continuous_covariate_keys'):
+            object.__setattr__(self, name, getattr(self, name) or ())
+        _store_builtins(self, tuple_fields=(
+            'categorical_covariate_keys', 'continuous_covariate_keys', 'sparse_continuous_covariate_keys'))
+
+
+@dataclass(frozen=True, kw_only=True)
+class TrainingConfig:
+    """How the network is trained: epochs, minibatches, optimizer, schedules, early stopping, precision and seeding."""
+    max_epochs: int
+    batch_size: int
+    # scVI's training fraction, or None; checked by Config, which knows the mode
+    train_size: float | None
+    lr: float
+    weight_decay: float
+    min_kld_weight: float
+    max_kld_weight: float
+    n_annealing_epochs: int
+    # None in scVI mode, which has no adversary; checked by Config, which knows the mode
+    n_adv_annealing_epochs: int | None
+    early_stopping: bool
+    patience: int
+    min_delta: float
+    compile_model: bool
+    matmul_precision: str
+    deterministic: bool
+    random_seed: int | None
+    # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): their defaults are the Composer's, which scVI mode requires
+    min_adv_weight: float = 0.50
+    max_adv_weight: float = 0.50
+
+    def __post_init__(self):
+        # None means not requested, the same as False, and is stored as False
+        if self.deterministic is None:
+            object.__setattr__(self, 'deterministic', False)
+        _check_max_epochs(self.max_epochs)
+        _check_annealing_epochs('n_annealing_epochs', self.n_annealing_epochs)
+        object.__setattr__(self, 'matmul_precision', canonical_matmul_precision(self.matmul_precision))
+        _store_builtins(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class OutputConfig:
+    """What training writes: the folder (None: no files), the run name and the checkpoints."""
+    outdir: str | None
+    run_name: str
+    save_initial_weights: bool
+    checkpoint_every_n_epochs: int | None
+    # Numbers of trained epochs, as a tuple of ints; checked by Config against max_epochs
+    checkpoint_epochs: tuple | None
+
+    def __post_init__(self):
+        _check_checkpoint_every_n_epochs(self.checkpoint_every_n_epochs)
+        if self.outdir is not None:
+            object.__setattr__(self, 'outdir', os.fspath(self.outdir))
+        _store_builtins(self)
+
+
+# Each group's field of Config, by the name of the group's class
+GROUPS = {'model': ModelConfig, 'data': DataConfig, 'training': TrainingConfig, 'output': OutputConfig}
+
+
+@dataclass(frozen=True)
+class Config:
+    """
+    Every setting of a Composer, in four groups. Change settings with replace(), which returns a new, checked Config;
+    as_dict() and from_dict() give and take plain values (e.g. for a JSON file).
+    """
+    model: ModelConfig
+    data: DataConfig
+    training: TrainingConfig
+    output: OutputConfig
+
+    def __post_init__(self):
+        # The mode's rules first, as they name the mode, then exact scVI mode's, then those that hold in every mode
+        if self.model.mode == 'scvi':
+            self._check_scvi_settings()
+        else:
+            self._check_piano_settings()
+        if self.model.exact:
+            self._check_exact_settings()
+        self._check_stratified_sampling()
+        check_sparse_continuous_covariate_keys(self.data.sparse_continuous_covariate_keys, self.data.memory_mode)
+        _check_checkpoint_epochs(self.output.checkpoint_epochs, self.training.max_epochs)
+        output = self.output
+        _check_checkpoint_options_have_outdir(output.outdir, output.save_initial_weights,
+                                              output.checkpoint_every_n_epochs, output.checkpoint_epochs)
+        self._store_canonical_values()
+
+    def _check_scvi_settings(self):
+        """
+        Raise for settings that cannot apply in scVI mode: ValueError for those without a meaning in scVI's model or
+        training, NotImplementedError for those scVI mode could support later. The network's own are ModelConfig's.
+        """
+        data = self.data
+        # batch_key=None (one batch for all cells) is never a column name, so it is never listed twice
+        if data.batch_key is not None and data.batch_key in data.categorical_covariate_keys:
+            raise ValueError(
+                f"batch_key '{data.batch_key}' is also in categorical_covariate_keys: in scVI mode it is the batch, so "
+                "list only the other categorical covariates there"
+            )
+        if self.training.n_adv_annealing_epochs is not None:
+            raise ValueError(
+                "scVI mode has no adversary, so no adversary warm-up: leave n_adv_annealing_epochs as None"
+            )
+        _check_scvi_train_size(self.training.train_size)
+        if data.sparse_continuous_covariate_keys:
+            raise NotImplementedError("scVI mode does not support sparse_continuous_covariate_keys yet: leave it as None")
+        if data.stratify_column is not None or data.samples_per_class is not None:
+            raise NotImplementedError("scVI mode does not support stratified sampling yet: leave stratify_column and samples_per_class as None")
+        _check_scvi_fixed_settings(self.training)
+
+    def _check_piano_settings(self):
+        """Raise for a train_size, which PIANO mode cannot apply, and a negative adversary warm-up."""
+        _check_piano_train_size(self.training.train_size)
+        _check_annealing_epochs('n_adv_annealing_epochs', self.training.n_adv_annealing_epochs)
+
+    def _check_exact_settings(self):
+        """Raise for settings that exact scVI mode cannot honor (it reproduces a seeded, uncompiled scvi-tools run)."""
+        training = self.training
+        if training.compile_model:
+            raise ValueError("exact=True trains uncompiled, as compiled training is not bit-identical to scvi-tools': "
+                             "pass compile_model=False or leave it as None")
+        if training.matmul_precision == 'high':
+            raise ValueError("exact=True trains with FP32 matmuls, as scvi-tools does (TF32 changes the results): pass "
+                             "matmul_precision='highest' or leave it as None")
+        _check_exact_random_seed(training.random_seed)
+        if not self.data.shuffle:
+            raise ValueError("exact=True shuffles the training cells as scvi-tools does: leave shuffle=True")
+
+    def _check_stratified_sampling(self):
+        """Raise for samples_per_class without stratify_column: stratified sampling needs class labels."""
+        if self.data.samples_per_class is not None and self.data.stratify_column is None:
+            raise ValueError("samples_per_class requires stratify_column; set stratify_column or leave samples_per_class as None")
+
+    def _store_canonical_values(self):
+        """
+        Store the checked train_size as a float and checkpoint_epochs as a tuple of ints, in new groups (their
+        checks need the mode and max_epochs, which their own groups do not hold, so they are converted here).
+        """
+        train_size = self.training.train_size
+        if train_size is not None and type(train_size) is not float:
+            # The float keeps the split's arithmetic that of scvi-tools (np.float32(0.8) trains on 161 of 200 cells)
+            object.__setattr__(self, 'training', dataclasses.replace(self.training, train_size=float(train_size)))
+        checkpoint_epochs = self.output.checkpoint_epochs
+        if checkpoint_epochs is not None:
+            as_ints = tuple(int(epoch) for epoch in checkpoint_epochs)
+            if checkpoint_epochs != as_ints or type(checkpoint_epochs) is not tuple:
+                object.__setattr__(self, 'output', dataclasses.replace(self.output, checkpoint_epochs=as_ints))
+
+    @property
+    def categorical_covariate_keys(self):
+        """The categorical covariates the network sees, in order: in scVI mode the batch first (if any)."""
+        keys = self.data.categorical_covariate_keys
+        return (self.data.batch_key, *keys) if self.has_batch_column else keys
+
+    @property
+    def has_batch_column(self):
+        """Whether the first categorical covariate is scVI mode's batch (PIANO mode has no batch block)."""
+        return self.model.mode == 'scvi' and self.data.batch_key is not None
+
+    @property
+    def model_kwargs(self):
+        """The network's constructor settings (MODEL_KWARGS_SETTINGS), read-only."""
+        return MappingProxyType({name: getattr(self.model, name) for name in MODEL_KWARGS_SETTINGS})
+
+    def replace(self, **changes):
+        """
+        A new Config with the settings named by changes (any field of any group) changed, checked as at creation.
+        Raises TypeError for an unknown name; a check that raises leaves this Config as it was (it is frozen).
+        """
+        changes_by_group = {group: {} for group in GROUPS}
+        for name, value in changes.items():
+            changes_by_group[_group_of(name)][name] = value
+        # Groups without changes are shared: they are frozen and already checked
+        return Config(**{
+            group: dataclasses.replace(getattr(self, group), **group_changes) if group_changes else getattr(self, group)
+            for group, group_changes in changes_by_group.items()
+        })
+
+    def as_dict(self):
+        """The settings as plain values, {group: {name: value}} (tuples stay tuples; JSON writes them as lists)."""
+        return dataclasses.asdict(self)
+
+    @staticmethod
+    def from_dict(values):
+        """The Config of as_dict()'s values (lists, e.g. read from JSON, are stored as tuples again)."""
+        return Config(**{group: cls(**values[group]) for group, cls in GROUPS.items()})
+
+
+def _group_of(name):
+    """The group (Config's field name) that holds the setting name, raising TypeError for an unknown name."""
+    for group, cls in GROUPS.items():
+        if name in cls.__dataclass_fields__:
+            return group
+    raise TypeError(f"Config.replace() got an unexpected setting {name!r}")
+
+
+# ---------------------------------------------------------------------------
+# Creation: the mode's defaults and the creation notes
+# ---------------------------------------------------------------------------
+def variant_name(model_config):
+    """'piano-<parameterization>' in PIANO mode; 'scvi' or 'scvi-exact' in scVI mode."""
+    if model_config.mode == 'piano':
+        return f'piano-{model_config.parameterization}'
+    return 'scvi-exact' if model_config.exact else 'scvi'
+
+
+def _group_arguments(cls, arguments):
+    """The arguments that are fields of the settings group cls."""
+    return {name: value for name, value in arguments.items() if name in cls.__dataclass_fields__}
+
+
+def _scvi_default_max_epochs(n_cells):
+    """scVI's default number of epochs for n_cells cells (scvi_max_epochs), and its warning (for 1 epoch) as notes."""
+    with warnings.catch_warnings(record=True) as record:
+        # Recorded whatever the caller's filters, so that it is returned as a note rather than raised or dropped
+        warnings.simplefilter('always')
+        max_epochs = scvi_max_epochs(n_cells)
+    return max_epochs, tuple(str(warning.message) for warning in record)
+
+
+def build_config(n_cells, **arguments):
+    """
+    The Config of a new Composer, and its creation notes: (Config, tuple of warning texts). arguments are every
+    Composer argument by name, but adata and the removed gene arguments; n_cells is the number of training cells.
+
+    Settings left as None take the variant's defaults (DEFAULTS_BY_VARIANT); in scVI mode max_epochs comes from n_cells
+    (scvi_max_epochs). adversarial is turned off without categorical covariates, where it has no effect. The notes are
+    the warnings that must be given once, at creation (the caller warns them after its AnnData checks): batch_key
+    unused in PIANO mode, scVI's 1-epoch default, adversarial turned off, and stratify_column without samples_per_class.
+    """
+    # The network's settings first: they name the variant, whose defaults fill in the others
+    model = ModelConfig(**_group_arguments(ModelConfig, arguments))
+    defaults = DEFAULTS_BY_VARIANT[variant_name(model)]
+    filled = {name: defaults[name] if value is None and name in defaults else value for name, value in arguments.items()}
+    notes = []
+    if model.mode == 'piano' and filled['batch_key'] is not None:
+        notes.append("batch_key has no effect in mode='piano', which treats every categorical covariate alike: list the "
+                     "batch in categorical_covariate_keys (batch_key is for mode='scvi')")
+    if model.mode == 'scvi' and filled['max_epochs'] is None:
+        filled['max_epochs'], epoch_notes = _scvi_default_max_epochs(n_cells)
+        notes.extend(epoch_notes)
+    has_categorical_covariates = bool(filled['categorical_covariate_keys']) or (
+        model.mode == 'scvi' and filled['batch_key'] is not None)
+    if filled['adversarial'] and not has_categorical_covariates:
+        notes.append("adversarial=True has no effect without categorical_covariate_keys, so adversarial training is "
+                     "turned off")
+        filled['adversarial'] = False
+
+    config = Config(**{group: cls(**_group_arguments(cls, filled)) for group, cls in GROUPS.items()})
+    if config.data.stratify_column is not None and config.data.samples_per_class is None:
+        notes.append(f"stratify_column '{config.data.stratify_column}' is set but samples_per_class is None, so training "
+                     "uses all cells without stratification")
+    return config, tuple(notes)
+
+
+def warn_creation_notes(notes):
+    """Warn each creation note of build_config (warn points it at the user's line that led to the creation)."""
+    for note in notes:
+        warn(note)

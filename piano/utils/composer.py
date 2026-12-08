@@ -27,7 +27,7 @@ import random
 import time
 from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import partial
 from typing import Callable, Iterable, Literal, NamedTuple, Union, List
 
@@ -45,14 +45,15 @@ from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates, get_unseen_values
 from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler, backed_h5ad_path, count_batches, count_cells_per_epoch, _read_stored_obs, _check_backed_view_keeps_cells
-from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics, scvi_max_epochs
-# Re-exported for the command-line scripts and users, who import PIANO_DEFAULTS from here
-from piano.utils.training_plans import PIANO_DEFAULTS  # noqa: F401
+from piano.core.config import (
+    LOSS_KEYS, Config, build_config, canonical_memory_mode, check_layer_memory_mode,
+    check_sparse_continuous_covariate_keys, warn_creation_notes,
+)
+# Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
+from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: F401
+from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics
 from piano.utils.training_plans import PianoTrainingPlan, ScviTrainingPlan
 from piano.utils.preprocessing import _check_adata_has_layer, _get_counts_matrix
-
-# Modes a Composer trains in (mode=..., any case): PIANO's model, or scVI's (see Composer.__init__)
-MODES = ('piano', 'scvi')
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
@@ -74,9 +75,6 @@ LOAD_MEMORY_MODE_FALLBACK_WARNING = (
     "This Composer was saved with memory_mode='{memory_mode}', which needs a CUDA GPU, but none is available: using "
     "memory_mode='{fallback_memory_mode}' on the CPU instead."
 )
-# Float32 matmul precisions a Composer accepts (torch.set_float32_matmul_precision): 'highest' is full FP32, 'high' allows
-# TF32 on Ampere and newer GPUs. 'medium' (bf16, which changes results also on the CPU) is not offered
-MATMUL_PRECISIONS = ('highest', 'high')
 # torch.compile mode of the training step, by device type: 'max-autotune' benchmarks GPU kernels to pick the fastest;
 # on the CPU it was measured to give no faster epochs than 'default', only a longer compilation. A Composer only uses
 # these two device types
@@ -104,6 +102,9 @@ _COMPOSER_PICKLE_GLOBALS = frozenset({
     ('piano.models.base_models', 'Etude'), ('piano.models.base_models', 'EtudeMuTheta'),
     ('piano.models.scvi_models', 'EtudeSCVI'),
     ('piano.utils.composer', 'Composer'),
+    # The Composer's settings (Composer._config)
+    ('piano.core.config', 'Config'), ('piano.core.config', 'ModelConfig'), ('piano.core.config', 'DataConfig'),
+    ('piano.core.config', 'TrainingConfig'), ('piano.core.config', 'OutputConfig'),
     ('piano.utils.data', 'AnnDataset'), ('piano.utils.data', 'SparseGPUAnnDataset'),
     ('piano.utils.data', 'SparseCPUAnnDataset'), ('piano.utils.data', 'BackedAnnDataset'),
     # torch tensors (torch.storage._load_from_bytes is replaced by _ComposerUnpickler._load_tensor_bytes)
@@ -180,13 +181,6 @@ class _ComposerUnpickler(pickle.Unpickler):
             raise pickle.UnpicklingError(TENSOR_BYTES_REFUSED_MESSAGE) from err
 
 
-def _check_exact_needs_scvi_mode(mode, exact):
-    """Raise for exact=True outside scVI mode (mode in canonical spelling); also used by the command-line scripts."""
-    if exact and mode != 'scvi':
-        raise ValueError("exact=True reproduces scvi-tools' training, so it needs mode='scvi': set mode='scvi', or "
-                         "leave exact=False")
-
-
 def _join_as_prose_list(names):
     """Return names as English prose for a message: 'a', 'a and b', 'a, b and c'."""
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
@@ -212,18 +206,14 @@ class _NotGiven:
 
 _NOT_GIVEN = _NotGiven()
 
-# The training settings configure_training sets, each a Composer attribute of the same name
-CONFIGURABLE_TRAINING_SETTINGS = (
-    'max_epochs', 'batch_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight', 'n_annealing_epochs',
-    'n_adv_annealing_epochs', 'early_stopping', 'patience', 'min_delta', 'memory_mode', 'device', 'outdir',
-    'checkpoint_epochs', 'train_size',
-)
-# Those for which None is a value: outdir=None writes no files, checkpoint_epochs=None saves no epoch checkpoints,
-# train_size=None is scVI's default split
+# The settings of configure_training for which None is a value: outdir=None writes no files, checkpoint_epochs=None
+# saves no epoch checkpoints, train_size=None is scVI's default split
 NONE_ACCEPTING_TRAINING_SETTINGS = ('outdir', 'checkpoint_epochs', 'train_size')
-# Those checked against the training AnnDatas: the batches and validation cells of an epoch (train_size: of scVI's
-# split), and the AnnDatas' memory mode
-DATA_CHECKED_TRAINING_SETTINGS = ('batch_size', 'early_stopping', 'checkpoint_epochs', 'memory_mode', 'train_size')
+# CONFIGURE_TRAINING_SETTINGS, the names configure_training takes, is derived from its signature below the class
+
+# Settings fixed at creation, which an attribute write refuses: mode and exact choose the network, the defaults and the
+# training plan, and batch_key (scVI mode's first categorical covariate) the covariates the features are encoded with
+CREATION_ONLY_SETTINGS = ('mode', 'exact', 'batch_key')
 
 
 def _check_no_removed_gene_arguments(arguments):
@@ -345,6 +335,27 @@ class Composer():
     _checkpoint_subfolder = 'checkpoints'
     _show_progress_bar = True
     _epoch_line_file = None
+    # The losses of PIANO mode's training epochs, which early stopping can monitor
+    LOSS_KEYS = LOSS_KEYS
+
+    # Settings are read and written as attributes (composer.lr, composer.lr = 1e-3): properties over the Config,
+    # added below the class (_add_setting_properties); a write is checked as configure_training checks it
+    @property
+    def categorical_covariate_keys(self):
+        """The categorical covariates the model sees, in order: in scVI mode the batch (batch_key) first. Read-only."""
+        return list(self._config.categorical_covariate_keys)
+
+    @categorical_covariate_keys.setter
+    def categorical_covariate_keys(self, value):
+        _raise_fixed_at_creation('categorical_covariate_keys')
+
+    @property
+    def model_kwargs(self):
+        """
+        The model's settings (n_hidden, ..., distribution): a read-only mapping, not a dict (copy it with dict()).
+        Change them by setting the attributes (pianist.n_hidden = 128), or for one model with prepare_model(**kwargs).
+        """
+        return self._config.model_kwargs
 
     # ======================
     # Construction & I/O
@@ -496,96 +507,43 @@ class Composer():
         hvg_batch_key=_REMOVED,
         flavor=_REMOVED,
     ):
-        _check_no_removed_gene_arguments(
-            {'n_top_genes': n_top_genes, 'geneset_path': geneset_path, 'hvg_batch_key': hvg_batch_key, 'flavor': flavor}
-        )
-        self._init_params = self._inspect_init_params(locals())
-        self._init_mode(self._init_params)
-        self._init_exact(self._init_params)
+        # Every setting by name, as configure_training collects its arguments. Must come first: locals() holds only the
+        # arguments here. The removed gene arguments are taken out and checked first
+        settings = {name: value for name, value in locals().items() if name not in ('self', 'adata')}
+        _check_no_removed_gene_arguments({name: settings.pop(name) for name in REMOVED_GENE_ARGUMENTS})
+        adatas = self._get_adata_list(adata)
+        # The memory mode this machine can use: without a CUDA GPU, a GPU memory mode falls back with a warning, before
+        # the settings are checked (num_workers is checked against the memory mode used)
+        memory_mode = self._get_usable_memory_mode(canonical_memory_mode(memory_mode))
+        # Every setting, checked by value alone, with the mode's defaults for those left as None. The creation notes
+        # are warned after the AnnData checks below, so a creation that fails a data check does not warn first
+        self._config, notes = build_config(sum(one.n_obs for one in adatas), **{**settings, 'memory_mode': memory_mode})
+        self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        # Without a GPU training runs on the CPU, so compiling it needs a C++ compiler
+        if self.compile_model and self.device == 'cpu':
+            self._check_cpp_compiler()
         self._init_pipeline_flags()
-        self._init_hardware(self._init_params)
-        self._init_layer(self._init_params)  # Before _init_data_config: backed mode's layer error comes before the data checks
-        self._init_data_config(self._init_params)
-        self._fill_mode_defaults(self._init_params)
-        self._init_training_genes(self._init_params)
+        self._init_data_config(adatas)
+        self._check_same_training_genes()
+        self._init_stratify_column()
+        self._init_results()
         self._warn_unapplied_hvg_mask()
-        self._init_model_config(self._init_params)
-        self._disable_adversarial_without_categorical_covariates()
-        self._init_training_config(self._init_params)
-        self._init_output_config(self._init_params)
-        self._init_random_seed(self._init_params)
-        self._init_deterministic(self._init_params)
-        self.set_determinism(deterministic=deterministic, random_seed=random_seed)
-
-    def _inspect_init_params(self, locals_):
-        # Uses reflection to capture the input parameters to the constructor
-        sig = inspect.signature(self.__init__)
-
-        # The removed gene arguments are left out: they only hold _REMOVED here, and pickles need not carry it
-        return {
-            name: locals_.get(name, p.default)
-            for name, p in sig.parameters.items()
-            if name != "self" and name not in REMOVED_GENE_ARGUMENTS
-        }
-
-    def _init_mode(self, params):
-        """Set the mode and batch_key, raising for settings the mode's training plan cannot apply and warning for those without effect."""
-        self.mode = self._canonical_mode(params['mode'])
-        self.batch_key = params['batch_key']
-        self._get_training_plan().check_settings(params)
+        warn_creation_notes(notes)
+        self._check_settings_fit_cells(self._config)
+        self.set_determinism()
 
     def _get_training_plan(self):
         """The training plan of the Composer's mode (MODE_PRESETS), looked up rather than stored, so pickles hold none."""
         return MODE_PRESETS[self.mode].training_plan
 
     @staticmethod
-    def _canonical_mode(mode):
-        """Return the canonical (lowercase) spelling of mode given in any case ('scVI' gives 'scvi'), raising for others."""
-        if not isinstance(mode, str) or mode.lower() not in MODES:
-            raise ValueError(f"mode must be 'piano' or 'scvi' (in any case), not {mode!r}")
-        return mode.lower()
-
-    def _init_exact(self, params):
-        """Set exact, raising at creation for settings that exact scVI mode cannot honour."""
-        self.exact = params['exact']
-        _check_exact_needs_scvi_mode(self.mode, self.exact)
-        if not self.exact:
-            return
-        if params['compile_model']:
-            raise ValueError("exact=True trains uncompiled, as compiled training is not bit-identical to scvi-tools': "
-                             "pass compile_model=False or leave it as None")
-        if str(params['matmul_precision']).lower() == 'high':
-            raise ValueError("exact=True trains with FP32 matmuls, as scvi-tools does (TF32 changes the results): pass "
-                             "matmul_precision='highest' or leave it as None")
-        self._check_exact_random_seed(params['random_seed'])
-        if not params['shuffle']:
-            raise ValueError("exact=True shuffles the training cells as scvi-tools does: leave shuffle=True")
-        if isinstance(params['adata'], (list, tuple)) and len(params['adata']) != 1:
-            raise ValueError("exact=True needs one AnnData, as scvi-tools trains on one (its categories in that AnnData's "
-                             "order): concatenate the training AnnDatas first")
-
-    @staticmethod
-    def _check_exact_random_seed(random_seed):
-        """Raise unless random_seed is a seed scvi-tools accepts (scvi.settings.seed): an integer from 0 to 2**32 - 1."""
-        if not isinstance(random_seed, numbers.Integral) or isinstance(random_seed, bool) or not 0 <= random_seed < 2**32:
-            raise ValueError(f"exact=True reproduces a seeded scvi-tools run, so random_seed must be an integer from 0 to "
-                             f"2**32 - 1 (scvi.settings.seed), not {random_seed!r}")
-
-    def _fill_mode_defaults(self, params):
-        """
-        Replace the settings left as None by the mode's defaults: PIANO_DEFAULTS, or scVI's (SCVI_DEFAULTS, and scVI's
-        number of epochs for the training cells). Needs the training AnnDatas, for the number of cells.
-        """
-        defaults = self._get_training_plan().defaults(self.exact)
-        for key, value in defaults.items():
-            if params[key] is None:
-                params[key] = value
-
-        # scVI's epochs heuristic only when max_epochs is not given, since it warns about a 1-epoch default. Called here
-        # rather than in the training plan's defaults, so it is looked up in this module: patching
-        # piano.utils.composer.scvi_max_epochs replaces it
-        if self.mode == 'scvi' and params['max_epochs'] is None:
-            params['max_epochs'] = scvi_max_epochs(sum(adata.n_obs for adata in self.adata))
+    def _get_adata_list(adata):
+        """The training AnnDatas as a list, raising unless adata is an AnnData or a non-empty list (or tuple) of them."""
+        adatas = list(adata) if isinstance(adata, (list, tuple)) else [adata]
+        assert len(adatas) > 0, 'adata must be an AnnData or non-empty list of AnnDatas'
+        for index, one in enumerate(adatas):
+            Composer._check_is_anndata(one, index)
+        return adatas
 
     def _init_pipeline_flags(self):
         self.initialized_features = False
@@ -593,44 +551,15 @@ class Composer():
         self.prepared_model = False
         self.trained_model = False
 
-    def _init_hardware(self, params):
-        self.memory_mode = self._canonical_memory_mode(params['memory_mode'])
-        # None compiles, except in exact scVI mode (checked in _init_exact)
-        self.compile_model = (not self.exact) if params['compile_model'] is None else params['compile_model']
-        if torch.cuda.is_available():
-            self.device = 'cuda'
-        else:
-            self.device = 'cpu'
-            if self.memory_mode in CPU_FALLBACK_MEMORY_MODES:
-                self._fall_back_to_cpu_memory_mode()
-            # Training runs on the CPU here, so compiling it needs a C++ compiler
-            if self.compile_model:
-                self._check_cpp_compiler()
-
-    def _init_layer(self, params):
-        """Set the counts layer, raising before any data check if it is not a layer name or the memory mode cannot read it."""
-        self.layer = params['layer']
-        if self.layer is not None and not isinstance(self.layer, str):
-            raise ValueError(
-                f"layer must be the name of the layer that holds the raw counts (a str), or None to use X, not {self.layer!r}"
-            )
-        self._check_layer_memory_mode(self.memory_mode)
-
-    def _check_layer_memory_mode(self, memory_mode):
-        """Raise if memory_mode cannot read counts from the Composer's layer: backed mode reads them from X on disk."""
-        if self.layer is not None and memory_mode == 'backed':
-            raise ValueError(
-                f"layer={self.layer!r} cannot be used with memory_mode='backed': backed mode reads counts from X on disk: "
-                "write the counts layer to X, or use an in-memory memory mode"
-            )
-
     def _fall_back_to_cpu_memory_mode(self, warning=MEMORY_MODE_FALLBACK_WARNING):
         """
         Without a CUDA GPU, switch a GPU memory mode to the CPU memory mode with the same data layout ('GPU' to 'CPU',
         'SparseGPU' to 'SparseCPU'), with a warning. compile_model is kept: the training step is compiled on the CPU too.
-        warning is the text of the warning (see _get_usable_memory_mode).
+        warning is the text of the warning (see _get_usable_memory_mode). Used by Composer.load, whose Composer holds no
+        training AnnData.
         """
-        self.memory_mode = self._get_usable_memory_mode(self.memory_mode, warning=warning)
+        memory_mode = self._get_usable_memory_mode(self.memory_mode, warning=warning)
+        self._config = self._config.replace(memory_mode=memory_mode)
 
     @staticmethod
     def _check_cpp_compiler():
@@ -653,18 +582,6 @@ class Composer():
                 f"none ({error}). Install one (e.g. g++) or point the CXX environment variable to it, or pass "
                 f"compile_model=False (--compile_model False on the command line) to train without compiling."
             ) from error
-
-    @staticmethod
-    def _canonical_memory_mode(memory_mode):
-        """
-        Return the canonical spelling of a memory mode given in any case ('cpu' gives 'CPU'), which the rest of the code
-        compares against. An unknown memory mode raises here, as it would otherwise only fail when the data is prepared.
-        """
-        memory_modes = ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed')
-        canonical_names = {mode.lower(): mode for mode in memory_modes}
-        if not isinstance(memory_mode, str) or memory_mode.lower() not in canonical_names:
-            raise ValueError(f"memory_mode must be one of {memory_modes} (in any case), not '{memory_mode}'")
-        return canonical_names[memory_mode.lower()]
 
     @staticmethod
     def _get_usable_memory_mode(memory_mode, warning=MEMORY_MODE_FALLBACK_WARNING):
@@ -706,25 +623,16 @@ class Composer():
             return torch.device('cuda', torch.cuda.current_device())
         return device
 
-    def _init_data_config(self, params):
-        if isinstance(params['adata'], (list, tuple)):
-            assert len(params['adata']) > 0, 'adata must be an AnnData or non-empty list of AnnDatas'
-            self.adata = list(params['adata'])
-        else:
-            self.adata = [params['adata']]
+    def _init_data_config(self, adatas):
+        """Set the training AnnDatas, checked with their covariate columns for the settings, and empty encodings."""
+        self.adata = adatas
         # The caller's AnnDatas, until initialize_features replaces them by the Composer's own (counts in X)
         self._holds_own_training_adatas = False
+        if self.exact and len(adatas) != 1:
+            raise ValueError("exact=True needs one AnnData, as scvi-tools trains on one (its categories in that AnnData's "
+                             "order): concatenate the training AnnDatas first")
         for index, adata in enumerate(self.adata):
             self._check_adata(adata, index)
-        # In scVI mode the batch comes first among the categorical covariates: first block of the augmented matrix.
-        # Without batch_key there is no batch block; the model puts every cell in its one batch
-        self.categorical_covariate_keys = params['categorical_covariate_keys'] or []
-        if self.mode == 'scvi' and self.batch_key is not None:
-            self.categorical_covariate_keys = [self.batch_key, *self.categorical_covariate_keys]
-        self.continuous_covariate_keys = params['continuous_covariate_keys'] or []
-        self.sparse_continuous_covariate_keys = params['sparse_continuous_covariate_keys'] or []
-        self.unlabeled = params['unlabeled']  # Set before the checks below, so the categorical checks can use it
-        self._check_sparse_continuous_covariate_keys(self.memory_mode)
         for index, adata in enumerate(self.adata):
             self._check_categorical_covariates(adata, index)
             self._check_continuous_covariates(adata, index)
@@ -765,19 +673,6 @@ class Composer():
                     f"unlabeled)"
                 )
 
-    def _check_sparse_continuous_covariate_keys(self, memory_mode):
-        """
-        Raise an error if sparse continuous covariates are used in a memory mode other than SparseCPU.
-
-        The model counts them toward its covariate size in every memory mode, but only SparseCPU datasets supply them, so
-        other modes would fail at the first batch with a shape error ("mat1 and mat2 shapes cannot be multiplied").
-        """
-        if self.sparse_continuous_covariate_keys and memory_mode != 'SparseCPU':
-            raise ValueError(
-                f"sparse_continuous_covariate_keys is only supported in SparseCPU memory mode, not in {memory_mode} mode: "
-                "use memory_mode='SparseCPU', or leave sparse_continuous_covariate_keys empty"
-            )
-
     def _check_adata(self, adata, index, memory_mode=None):
         """
         Check one dataset for the memory mode (default: the Composer's), so unsupported inputs fail here rather than
@@ -795,11 +690,7 @@ class Composer():
         checking that the layer exists. Backed counts are not checked, as that would read the whole file; invalid backed
         counts fail at the first batch that holds them, with an error from torch.
         """
-        if not isinstance(adata, ad.AnnData):
-            raise TypeError(
-                f"adata {index} is a {type(adata).__name__}, but Composer takes AnnData objects: read the file first, "
-                "e.g. ad.read_h5ad(path), or ad.read_h5ad(path, backed='r') for memory_mode='backed'"
-            )
+        self._check_is_anndata(adata, index)
         self._check_adata_has_cells(adata, index)
         if memory_mode is None:
             memory_mode = self.memory_mode
@@ -809,6 +700,15 @@ class Composer():
             _check_backed_view_keeps_cells(adata, f'adata {index}')
         else:
             self._check_count_values(_get_counts_matrix(adata, self.layer), index, self.layer)
+
+    @staticmethod
+    def _check_is_anndata(adata, index):
+        """Raise a TypeError unless adata is an AnnData: the Composer reads no files."""
+        if not isinstance(adata, ad.AnnData):
+            raise TypeError(
+                f"adata {index} is a {type(adata).__name__}, but Composer takes AnnData objects: read the file first, "
+                "e.g. ad.read_h5ad(path), or ad.read_h5ad(path, backed='r') for memory_mode='backed'"
+            )
 
     @staticmethod
     def _check_adata_has_cells(adata, index):
@@ -1130,12 +1030,6 @@ class Composer():
             self._check_continuous_covariate_dtype(values, index, value_column, categorical_alternative=False)
             self._check_continuous_covariate_values(values, index, value_column)
 
-    def _init_training_genes(self, params):
-        """Set copy_adata once the training AnnDatas are checked to have the same genes, which the Composer trains on."""
-        self._check_same_training_genes()
-        self.copy_adata = params['copy_adata']
-        self.var_names = None  # Set by initialize_features
-
     def _check_same_training_genes(self):
         """
         Raise a ValueError if the training AnnDatas do not all have the same genes in the same order, which training on
@@ -1174,296 +1068,68 @@ class Composer():
         mask = adata.var['highly_variable']
         return pd.api.types.is_bool_dtype(mask) and not mask.all()
 
-    def _init_model_config(self, params):
-        self._check_decoder_dropout_rate(params['decoder_dropout_rate'])
-        self.model_kwargs = {
-            # Architecture
-            'n_hidden': params['n_hidden'],
-            'n_layers': params['n_layers'],
-            'latent_size': params['latent_size'],
-
-            # Training mode
-            'adversarial': params['adversarial'],
-
-            # Hyperparameters
-            'dropout_rate': params['dropout_rate'],
-            'decoder_dropout_rate': params['decoder_dropout_rate'],
-            'batchnorm_eps': params['batchnorm_eps'],
-            'batchnorm_momentum': params['batchnorm_momentum'],
-            'epsilon': params['epsilon'],
-        }
-        self.distribution = params['distribution'].lower()
-        if self.distribution not in ('nb', 'zinb'):
-            raise NotImplementedError('ERROR: Only NB and ZINB distributions are currently supported')
-        self.model_kwargs['distribution'] = self.distribution
-        self.parameterization = self._canonical_parameterization(params['parameterization'])
-        self.dispersion = self._canonical_dispersion(params['dispersion'])
-
-        # Objects
-        self.model = None
-        self.checkpoint_path = None
-
-    @staticmethod
-    def _canonical_dispersion(dispersion):
+    def _init_stratify_column(self):
         """
-        Return the canonical (lowercase) spelling of a dispersion given in any case ('Gene' gives 'gene'), raising for one
-        EtudeSCVI does not have (NotImplementedError for scvi-tools' others, ValueError otherwise).
+        Check the stratify_column of every training AnnData: the training datasets read class labels from it even when
+        samples_per_class is None, so a missing column or missing labels are reported now, naming the AnnData, instead
+        of as a bare KeyError or TypeError later.
         """
-        if not isinstance(dispersion, str):
-            raise ValueError(f'dispersion must be one of {EtudeSCVI.DISPERSIONS} (in any case), not {dispersion!r}')
-        EtudeSCVI._check_dispersion(dispersion.lower())
-        return dispersion.lower()
-
-    @staticmethod
-    def _canonical_parameterization(parameterization):
-        """
-        Return the canonical (lowercase) spelling of a parameterization given in any case ('Mu-Theta' gives 'mu-theta').
-        A parameterization without a model raises here, rather than training a different model than requested.
-        """
-        parameterizations = ('ksi-psi', 'mu-theta')
-        if not isinstance(parameterization, str) or parameterization.lower() not in parameterizations:
-            raise ValueError(f"parameterization must be one of {parameterizations} (in any case), not '{parameterization}'")
-        return parameterization.lower()
-
-    @staticmethod
-    def _check_decoder_dropout_rate(decoder_dropout_rate):
-        """
-        Raise unless decoder_dropout_rate is None (same as dropout_rate) or a dropout probability in [0, 1].
-
-        Called from _init_model_config, so a bad value fails at Composer creation, before prepare_data and prepare_model.
-        """
-        if decoder_dropout_rate is None:
-            return
-        # bool is a subclass of int, but True is not a probability; NaN fails both comparisons
-        is_number = isinstance(decoder_dropout_rate, numbers.Real) and not isinstance(decoder_dropout_rate, bool)
-        if not is_number or not 0 <= decoder_dropout_rate <= 1:
-            raise ValueError(
-                f"decoder_dropout_rate must be None or a number in [0, 1], not {decoder_dropout_rate!r}: "
-                "use None for the decoder to use dropout_rate too"
-            )
-
-    def _disable_adversarial_without_categorical_covariates(self):
-        """
-        Turn adversarial training off, with a warning, if there are no categorical covariates, where it has no effect.
-
-        The adversary predicts the categorical covariates; without any, it would have no outputs and add no adversarial
-        loss, but its hidden layers would still run in every training step.
-        """
-        if self.model_kwargs['adversarial'] and not self.categorical_covariate_keys:
-            warn("adversarial=True has no effect without categorical_covariate_keys, so adversarial training is "
-                 "turned off")
-            self.model_kwargs['adversarial'] = False
-
-    def _init_training_config(self, params):
-        self.stratify_column = params['stratify_column']
-        self.samples_per_class = params['samples_per_class']
-        # samples_per_class turns on stratified sampling, which needs class labels from stratify_column.
-        # Raise now rather than when training starts, after data and model preparation.
-        if self.samples_per_class is not None and self.stratify_column is None:
-            raise ValueError("samples_per_class requires stratify_column; set stratify_column or leave samples_per_class as None")
-        # The training datasets read class labels from stratify_column even when samples_per_class is None,
-        # so a missing column or missing labels are reported now, naming the AnnData, instead of as a bare
-        # KeyError or TypeError later.
         if self.stratify_column is not None:
             for index, adata in enumerate(self.adata):
                 self._check_stratify_column(adata, index)
-        if self.stratify_column is not None and self.samples_per_class is None:
-            warn(f"stratify_column '{self.stratify_column}' is set but samples_per_class is None, so training uses all cells without stratification")
-        self.max_epochs = params['max_epochs']
-        self._check_max_epochs(self.max_epochs)
 
-        # Beta annealing
-        self.batch_size = params['batch_size']
-        self.min_kld_weight = params['min_kld_weight']
-        self.max_kld_weight = params['max_kld_weight']
-        self.min_adv_weight = params['min_adv_weight']
-        self.max_adv_weight = params['max_adv_weight']
-        self.n_annealing_epochs = params['n_annealing_epochs']
-        self._check_annealing_epochs('n_annealing_epochs', self.n_annealing_epochs)
-        # None in scVI mode, which has no adversary
-        self.n_adv_annealing_epochs = params['n_adv_annealing_epochs']
-        self._get_training_plan().check_n_adv_annealing_epochs(self.n_adv_annealing_epochs)
-
-        # Hyperparameters
-        self.lr = params['lr']
-        self.weight_decay = params['weight_decay']
-        self.shuffle = params['shuffle']
-        self.drop_last = params['drop_last']
-        self.train_size = self._get_training_plan().canonicalize_train_size(params['train_size'])
-        self._check_epoch_has_batches(self.batch_size, self.train_size)
-        self._get_training_plan().check_last_training_batch(
-            sum(adata.n_obs for adata in self.adata), self.train_size, self.batch_size, self.drop_last)
-        self.num_workers = params['num_workers']
-        self._check_num_workers(self.num_workers, self.memory_mode)
-
-        # Early stopping
-        self.early_stopping = params['early_stopping']
-        self.min_delta = params['min_delta']
-        self.patience = params['patience']
-
-        # Checkpoints
-        self.save_initial_weights = params['save_initial_weights']
-        self.checkpoint_every_n_epochs = params['checkpoint_every_n_epochs']
-        self._check_checkpoint_every_n_epochs(self.checkpoint_every_n_epochs)
-        self.checkpoint_epochs = self._check_checkpoint_epochs(params['checkpoint_epochs'], self.max_epochs)
+    def _init_results(self):
+        """Set what building and training the model fill in: none yet."""
+        self.model = None
+        self.var_names = None  # Set by initialize_features
+        self.checkpoint_path = None
         self.best_epoch = None  # Set by training: the best epoch, as a number of epochs trained (1-based)
         # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
         # epoch]} (Python floats holding float32 values); the validation metrics only when the validation set was scored
         self.history = None
-        # Needs early_stopping and checkpoint_epochs, which score them
-        self._get_training_plan().check_validation_cells(
-            sum(adata.n_obs for adata in self.adata), self.train_size, self.batch_size, self.drop_last,
-            self.early_stopping, self.checkpoint_epochs)
 
-        # Precision
-        self.matmul_precision = self._canonicalize_matmul_precision(params['matmul_precision'])
-
-        # Logging
-        self.LOSS_KEYS = ('total', 'elbo', 'nll', 'kld', 'adv', 'ref')
-
-    def _check_epoch_has_batches(self, batch_size, train_size):
+    def _check_settings_fit_cells(self, config):
         """
-        Raise an error if a training epoch would have no batches of batch_size cells, e.g. fewer cells than batch_size
-        with drop_last=True (in scVI mode, fewer training cells of the split by train_size).
+        Raise if the training settings of config do not fit the training AnnDatas' cells: an epoch without minibatches,
+        or, in scVI mode, a last training minibatch of 1 cell or no validation cells for early_stopping and
+        checkpoint_epochs to score. Run at creation, at every change of settings while the AnnDatas are held, and when
+        training starts.
+        """
+        plan = MODE_PRESETS[config.model.mode].training_plan
+        training, drop_last = config.training, config.data.drop_last
+        n_cells = sum(adata.n_obs for adata in self.adata)
+        self._check_epoch_has_batches(config, n_cells)
+        plan.check_last_training_batch(n_cells, training.train_size, training.batch_size, drop_last)
+        plan.check_validation_cells(n_cells, training.train_size, training.batch_size, drop_last,
+                                    training.early_stopping, config.output.checkpoint_epochs)
+
+    def _check_epoch_has_batches(self, config, n_cells):
+        """
+        Raise an error if a training epoch of config's settings would have no batches of batch_size cells out of the
+        n_cells training cells, e.g. fewer cells than batch_size with drop_last=True (in scVI mode, fewer training cells
+        of the split by train_size).
 
         Training would otherwise fail with a ZeroDivisionError in the annealing schedule, or train nothing. The count
-        needs only obs, so it is checked here with the training sampler's own counting, before data preparation.
+        needs only obs, so it is checked with the training sampler's own counting, before data preparation.
         """
+        data, batch_size, train_size = config.data, config.training.batch_size, config.training.train_size
         # The cells an epoch draws from: in scVI mode only the training cells of scVI's split
-        n_cells = self._get_training_plan().count_training_cells(
-            sum(adata.n_obs for adata in self.adata), train_size, batch_size, self.drop_last)
+        n_cells = MODE_PRESETS[config.model.mode].training_plan.count_training_cells(
+            n_cells, train_size, batch_size, data.drop_last)
         class_sizes = None
-        if self.samples_per_class is not None:
+        if data.samples_per_class is not None:
             # Classes are matched by name across the training AnnDatas, as in the concatenated training dataset
-            labels = np.concatenate([adata.obs[self.stratify_column].to_numpy() for adata in self.adata])
+            labels = np.concatenate([adata.obs[data.stratify_column].to_numpy() for adata in self.adata])
             class_sizes = np.unique(labels, return_counts=True)[1]
-        n_cells_per_epoch = count_cells_per_epoch(n_cells, class_sizes, self.samples_per_class)
+        n_cells_per_epoch = count_cells_per_epoch(n_cells, class_sizes, data.samples_per_class)
         # In scVI mode, a larger training fraction also gives more cells
-        fixes = ('lower batch_size, raise train_size or set drop_last=False' if self.mode == 'scvi'
+        fixes = ('lower batch_size, raise train_size or set drop_last=False' if config.model.mode == 'scvi'
                  else 'lower batch_size or set drop_last=False')
-        if count_batches(n_cells_per_epoch, batch_size, self.drop_last) == 0:
+        if count_batches(n_cells_per_epoch, batch_size, data.drop_last) == 0:
             raise ValueError(
                 f"Training would have no batches: an epoch draws {n_cells_per_epoch} cells, fewer than batch_size={batch_size} "
-                f"with drop_last={self.drop_last}: {fixes} (or raise samples_per_class with stratified sampling)"
+                f"with drop_last={data.drop_last}: {fixes} (or raise samples_per_class with stratified sampling)"
             )
-
-    @staticmethod
-    def _canonicalize_matmul_precision(matmul_precision):
-        """
-        Return the canonical (lowercase) spelling of a float32 matmul precision given in any case ('HIGH' gives 'high').
-        """
-        if not isinstance(matmul_precision, str) or matmul_precision.lower() not in MATMUL_PRECISIONS:
-            raise ValueError(f"matmul_precision must be one of {MATMUL_PRECISIONS} (in any case), not {matmul_precision!r}")
-        return matmul_precision.lower()
-
-    @staticmethod
-    def _check_max_epochs(max_epochs):
-        """
-        Raise an error if training would run no epochs, which leaves no trained weights to save.
-        """
-        if max_epochs < 1:
-            raise ValueError(f"max_epochs must be at least 1, not {max_epochs}")
-
-    @staticmethod
-    def _check_num_workers(num_workers, memory_mode):
-        """
-        Raise an error for DataLoader worker processes in a GPU memory mode.
-
-        GPU and SparseGPU datasets hold CUDA tensors, which forked worker processes cannot use. memory_mode is the mode
-        actually used, after any fallback to a CPU memory mode on a machine without a CUDA GPU.
-        """
-        if memory_mode in ('GPU', 'SparseGPU') and num_workers > 0:
-            raise ValueError(
-                f"num_workers must be 0 in memory_mode='{memory_mode}' (the data is held on the GPU and worker processes "
-                f"cannot use CUDA), not {num_workers}: use num_workers=0, or memory_mode='CPU', 'SparseCPU' or 'backed'"
-            )
-
-    @staticmethod
-    def _check_checkpoint_every_n_epochs(checkpoint_every_n_epochs):
-        """
-        Raise an error for a checkpoint interval below 1 epoch; None turns periodic checkpoints off.
-        """
-        if checkpoint_every_n_epochs is not None and checkpoint_every_n_epochs < 1:
-            raise ValueError(
-                f"checkpoint_every_n_epochs must be at least 1, not {checkpoint_every_n_epochs}: "
-                "use None to save no periodic checkpoints"
-            )
-
-    @staticmethod
-    def _check_checkpoint_epochs(checkpoint_epochs, max_epochs):
-        """
-        Return checkpoint_epochs as a list of ints, raising a ValueError unless it is None or a list (or tuple) of
-        distinct integers from 1 to max_epochs: the numbers of trained epochs after which to save the weights.
-        """
-        if checkpoint_epochs is None:
-            return None
-        if not isinstance(checkpoint_epochs, (list, tuple)) or len(checkpoint_epochs) == 0:
-            raise ValueError(
-                f"checkpoint_epochs must be a non-empty list of epoch numbers (e.g. [50, 100]) or None, not {checkpoint_epochs!r}"
-            )
-        for epoch in checkpoint_epochs:
-            # bool is an Integral too, but True or False is no epoch number
-            if not isinstance(epoch, numbers.Integral) or isinstance(epoch, bool):
-                raise ValueError(f"checkpoint_epochs must hold integers, not {epoch!r} in {checkpoint_epochs!r}")
-            if not 1 <= epoch <= max_epochs:
-                raise ValueError(
-                    f"checkpoint_epochs must be from 1 to max_epochs={max_epochs} (numbers of trained epochs), not {epoch} "
-                    f"in {checkpoint_epochs!r}"
-                )
-        if len(set(checkpoint_epochs)) != len(checkpoint_epochs):
-            raise ValueError(f"checkpoint_epochs must not repeat an epoch: {checkpoint_epochs!r}")
-        return [int(epoch) for epoch in checkpoint_epochs]
-
-    @staticmethod
-    def _check_annealing_epochs(name, n_epochs):
-        """
-        Raise an error for a negative number of annealing epochs, given as the setting name; 0 means no annealing (maximum
-        weight from the start).
-        """
-        if n_epochs < 0:
-            raise ValueError(f"{name} must be 0 (no annealing) or more, not {n_epochs}")
-
-    def _canonicalize_early_stopping_metric(self, early_stopping_metric):
-        """
-        Return the canonical (lowercase) name of an early stopping metric given in any case ('REF' gives 'ref').
-        An unknown name raises here, before training, rather than after a whole epoch.
-        """
-        if not isinstance(early_stopping_metric, str) or early_stopping_metric.lower() not in self.LOSS_KEYS:
-            raise ValueError(f"early_stopping_metric must be one of {self.LOSS_KEYS} (in any case), not '{early_stopping_metric}'")
-        return early_stopping_metric.lower()
-
-    def _init_output_config(self, params):
-        self.run_name = params['run_name']
-        self._check_checkpoint_options_have_outdir(
-            params['outdir'], params['save_initial_weights'], params['checkpoint_every_n_epochs'], params['checkpoint_epochs'])
-        self.outdir = params['outdir']
-
-    @staticmethod
-    def _check_checkpoint_options_have_outdir(outdir, save_initial_weights, checkpoint_every_n_epochs, checkpoint_epochs):
-        """Raise if an option that saves checkpoint files is on while outdir=None, which writes no files."""
-        if outdir is not None:
-            return
-        # Each option: whether it is on, and the setting that turns it off
-        options = {
-            'save_initial_weights': (bool(save_initial_weights), 'save_initial_weights=False'),
-            'checkpoint_every_n_epochs': (checkpoint_every_n_epochs is not None, 'checkpoint_every_n_epochs=None'),
-            'checkpoint_epochs': (checkpoint_epochs is not None, 'checkpoint_epochs=None'),
-        }
-        for option, (is_on, off_setting) in options.items():
-            if is_on:
-                raise ValueError(
-                    f"{option} saves weights to files, but outdir=None writes none: give an outdir, or set {off_setting}"
-                )
-
-    def _init_random_seed(self, params):
-        # Stored before set_determinism runs, which reads self.random_seed when given None: random_seed=None then means
-        # no seeding (random, numpy, torch and the DataLoader generator are left to the caller's random state)
-        self.random_seed = params['random_seed']
-
-    def _init_deterministic(self, params):
-        # Stored before set_determinism runs, which reads self.deterministic when given None: deterministic=None means
-        # not requested, the same as False, and is stored as False
-        self.deterministic = False if params['deterministic'] is None else params['deterministic']
 
     def _state_without_data(self):
         """
@@ -1475,8 +1141,6 @@ class Composer():
         # Remove large adata objects to reduce pickle size
         for _ in ['adata', 'train_adataset', 'train_adata_loader']:
             state[_] = None
-        # Copy the nested dict too: the shallow copy above shares it with the live Composer
-        state['_init_params'] = {**state['_init_params'], 'adata': None}
 
         # Model weights are already and only saved in model_checkpoint.pt
         # state['model'] = None  # Not removing model to improve user convenience
@@ -1715,7 +1379,7 @@ class Composer():
         """
         if memory_mode is None:
             return self.memory_mode
-        return self._get_usable_memory_mode(self._canonical_memory_mode(memory_mode))
+        return self._get_usable_memory_mode(canonical_memory_mode(memory_mode))
 
     def _check_model_is_ready(self):
         """
@@ -1944,7 +1608,7 @@ class Composer():
         self._check_counterfactual_covariates(covariates)  # Before loading data, so typos fail fast
         self._check_mc_samples(mc_samples)
         memory_mode = self._get_inference_memory_mode(memory_mode)
-        self._check_sparse_continuous_covariate_keys(memory_mode)  # The decoder needs the covariates the model was trained with
+        check_sparse_continuous_covariate_keys(self.sparse_continuous_covariate_keys, memory_mode)  # The decoder needs the covariates the model was trained with
         if adata is not None:
             # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
             self._check_query_adata(adata, memory_mode)
@@ -2447,9 +2111,8 @@ class Composer():
           against the mode (scVI mode has no adversary; PIANO mode has no split), batch_size against the number of cells
           and drop_last, scVI mode's split by train_size for its minibatches and its validation cells for early_stopping
           and checkpoint_epochs, memory_mode against the training AnnDatas, layer, num_workers and sparse continuous
-          covariates. batch_size, early_stopping, checkpoint_epochs, memory_mode and train_size are checked against the
-          training AnnDatas, so on a Composer without them (loaded by Composer.load, or a copy) they raise a
-          ValueError.
+          covariates. On a Composer without training AnnDatas (loaded by Composer.load, or a copy) the checks against
+          them (cells and memory mode) are not run; the cells are checked again when train() starts.
         - Everything is checked before anything changes, so a call that raises leaves the Composer as it was.
         - memory_mode is taken in any case and, without a CUDA GPU, a GPU memory mode falls back to the CPU one with a
           warning, as at creation. It cannot change after prepare_data() (which built the training data in the old memory
@@ -2459,57 +2122,76 @@ class Composer():
           prepare_data() (a GPU memory mode keeps its data on the GPU and moves each batch to the device). With
           compile_model, a move to the CPU needs a C++ compiler, as at creation.
         - Nothing is reseeded and no random state changes: exact scVI mode still trains from the random state of
-          prepare_model(). The Composer's record of its creation arguments keeps the values given at creation.
+          prepare_model().
+        - Setting an attribute (e.g. pianist.max_epochs = 100) checks and sets that setting the same way (None as a
+          value too). mode, exact, batch_key and categorical_covariate_keys are fixed at creation.
         """
         # The settings given, by name: locals() holds only the arguments here
         given = {name: value for name, value in locals().items() if name != 'self' and value is not _NOT_GIVEN}
         self._check_training_settings_have_values(given)
-        self._check_has_training_adatas_for(given)
-        if 'memory_mode' in given:
-            given['memory_mode'] = self._get_usable_memory_mode(self._canonical_memory_mode(given['memory_mode']))
-        if 'device' in given:
-            given['device'] = self._get_usable_device(given['device'])
-        # The merged settings: the current values, updated by those given
-        settings = {**{name: getattr(self, name) for name in CONFIGURABLE_TRAINING_SETTINGS}, **given}
+        # The device is the live model's, not a setting
+        device = self._get_usable_device(given.pop('device')) if 'device' in given else self.device
 
-        # Check everything on the merged settings before anything changes; checkpoint_epochs comes back as a list of
-        # ints, train_size as a float or None
-        self._check_training_settings_order(settings)
-        settings['checkpoint_epochs'] = self._check_checkpoint_epochs(settings['checkpoint_epochs'], settings['max_epochs'])
-        settings['train_size'] = self._get_training_plan().canonicalize_train_size(settings['train_size'])
-        self._check_training_settings(settings)
+        # Check everything before anything changes
+        config = self._build_checked_config(given)
+        self._check_training_device(device)
+
+        # The model first, so a move that fails sets no setting
+        if self._is_other_device(device) and self.model is not None:
+            self._move_model_to_device(device)
+        self.device = device
+        self._set_config(config)
+
+    def _build_checked_config(self, changes):
+        """
+        The Composer's Config with changes (settings by name) applied, checked as configure_training checks them, for
+        configure_training and attribute writes: a memory mode in any case (falling back without a CUDA GPU, with a
+        warning) that the pipeline steps so far allow, every value check (Config), and, with training AnnDatas, their
+        fit to the cells and the memory mode. Changes nothing.
+        """
+        if 'memory_mode' in changes:
+            memory_mode = self._get_usable_memory_mode(canonical_memory_mode(changes['memory_mode']))
+            self._check_training_settings_order(memory_mode)
+            changes = {**changes, 'memory_mode': memory_mode}
+        config = self._config.replace(**changes)
         if self.adata is not None:
-            self._check_training_settings_against_data(settings)
+            self._check_settings_fit_cells(config)
+            for index, adata in enumerate(self.adata):
+                self._check_adata_memory_mode(adata, index, config.data.memory_mode)
+        return config
 
-        self._apply_training_settings(settings)
+    def _set_config(self, config):
+        """Set the Composer's Config, already checked; the dataset builder follows a new memory mode (as after load)."""
+        changes_memory_mode = config.data.memory_mode != self.memory_mode
+        self._config = config
+        if changes_memory_mode:
+            self._set_adataset_builder()
+
+    def _check_training_device(self, device):
+        """
+        Raise if device is a CUDA device this machine lacks, or if training would move to the CPU with compile_model
+        and torch finds no C++ compiler (as at creation without a GPU).
+        """
+        self._check_cuda_device_exists(device)
+        if self.compile_model and torch.device(device).type == 'cpu' and torch.device(self.device).type != 'cpu':
+            self._check_cpp_compiler()
 
     @staticmethod
     def _check_training_settings_have_values(given):
         """Raise if a setting given to configure_training is None but needs a value (all but NONE_ACCEPTING_TRAINING_SETTINGS)."""
         for name, value in given.items():
-            if value is None and name not in NONE_ACCEPTING_TRAINING_SETTINGS:
+            if value is None and _needs_a_value(name):
                 raise ValueError(
                     f"{name}=None is not a value: configure_training changes only the settings given, so leave {name} out "
                     "to keep its current value, or give a value"
                 )
 
-    def _check_has_training_adatas_for(self, given):
-        """Raise if settings given to configure_training are checked against the training AnnDatas, which this Composer lacks."""
-        data_checked = [name for name in DATA_CHECKED_TRAINING_SETTINGS if name in given]
-        if self.adata is None and data_checked:
-            raise ValueError(
-                f"This Composer holds no training AnnData (Composer.save/load and copies of a Composer do not keep it), "
-                f"against which configure_training checks {_join_as_prose_list(data_checked)}: set them on a Composer "
-                "created with the training AnnDatas"
-            )
-
-    def _check_training_settings_order(self, settings):
+    def _check_training_settings_order(self, new_memory_mode):
         """
-        Raise if the merged settings change the memory mode after a pipeline step that fixed it: the training dataset
+        Raise if new_memory_mode changes the memory mode after a pipeline step that fixed it: the training dataset
         (prepare_data) is built in one memory mode, and initialize_features keeps other AnnDatas for backed mode than for
         the in-memory ones. The device may change at any time: training moves each batch to the device.
         """
-        new_memory_mode = settings['memory_mode']
         if new_memory_mode != self.memory_mode and self._has_training_dataset():
             raise ValueError(
                 f"memory_mode cannot change after prepare_data(), which built the training data in "
@@ -2521,51 +2203,6 @@ class Composer():
                 f"memory_mode cannot change to or from 'backed' after initialize_features(), which kept the AnnDatas for "
                 f"memory_mode='{self.memory_mode}': call configure_training(memory_mode=...) before initialize_features()"
             )
-
-    def _check_training_settings(self, settings):
-        """
-        Run the creation checks that read the merged settings of configure_training but not the training AnnDatas.
-        scVI mode's fixed settings (SCVI_MODE_FIXED_SETTINGS) and exact scVI mode's settings are none of them, so their
-        checks are not run again.
-        """
-        self._check_max_epochs(settings['max_epochs'])
-        self._check_annealing_epochs('n_annealing_epochs', settings['n_annealing_epochs'])
-        # scVI mode keeps None, so only a value given raises there
-        self._get_training_plan().check_n_adv_annealing_epochs(settings['n_adv_annealing_epochs'])
-        self._check_cuda_device_exists(settings['device'])
-        self._check_checkpoint_options_have_outdir(
-            settings['outdir'], self.save_initial_weights, self.checkpoint_every_n_epochs, settings['checkpoint_epochs'])
-        self._check_layer_memory_mode(settings['memory_mode'])
-        self._check_sparse_continuous_covariate_keys(settings['memory_mode'])
-        self._check_num_workers(self.num_workers, settings['memory_mode'])
-        # As at creation without a GPU: compiling the training step on the CPU needs a C++ compiler
-        if self.compile_model and torch.device(settings['device']).type == 'cpu' and torch.device(self.device).type != 'cpu':
-            self._check_cpp_compiler()
-
-    def _check_training_settings_against_data(self, settings):
-        """Run the creation checks that read the merged settings of configure_training and the training AnnDatas."""
-        n_cells = sum(adata.n_obs for adata in self.adata)
-        self._check_epoch_has_batches(settings['batch_size'], settings['train_size'])
-        self._get_training_plan().check_last_training_batch(
-            n_cells, settings['train_size'], settings['batch_size'], self.drop_last)
-        self._get_training_plan().check_validation_cells(
-            n_cells, settings['train_size'], settings['batch_size'], self.drop_last, settings['early_stopping'],
-            settings['checkpoint_epochs'],
-        )
-        for index, adata in enumerate(self.adata):
-            self._check_adata_memory_mode(adata, index, settings['memory_mode'])
-
-    def _apply_training_settings(self, settings):
-        """Set the checked settings of configure_training, moving a built model to a new device."""
-        changes_memory_mode = settings['memory_mode'] != self.memory_mode
-        # The model first, so a move that fails sets no setting
-        if self._is_other_device(settings['device']) and self.model is not None:
-            self._move_model_to_device(settings['device'])
-        for name, value in settings.items():
-            setattr(self, name, value)
-        # The dataset builder follows the memory mode, as after Composer.load (every dataset build sets it anyway)
-        if changes_memory_mode:
-            self._set_adataset_builder()
 
     @staticmethod
     def _check_cuda_device_exists(device):
@@ -2599,6 +2236,9 @@ class Composer():
         the training loss that early stopping monitors; scVI mode monitors the validation ELBO, as scVI does, so it must
         keep the default there.
         """
+        # The settings may have changed where the cells were not checked (e.g. while no training AnnData was attached)
+        if self.adata is not None:
+            self._check_settings_fit_cells(self._config)
         with self._matmul_precision_scope():
             return self._get_training_plan().train(self, early_stopping_metric)
 
@@ -2788,8 +2428,8 @@ class Composer():
 
     def _format_epoch_losses(self, epoch_losses, kld_weight, adv_weight):
         """PIANO mode's epoch losses and weights, as both its printed line and the model classes' line show them."""
-        fields = ', '.join(f"{k.capitalize()}: {epoch_losses[k]:.3f}" for k in self.LOSS_KEYS)
-        return f"{fields}, KLD weight: {kld_weight:.6f}, ADV weight: {adv_weight:.6f}"
+        loss_text = ', '.join(f"{k.capitalize()}: {epoch_losses[k]:.3f}" for k in self.LOSS_KEYS)
+        return f"{loss_text}, KLD weight: {kld_weight:.6f}, ADV weight: {adv_weight:.6f}"
 
     def _get_epoch_label(self, epoch_idx):
         """
@@ -2836,21 +2476,17 @@ class Composer():
 
     def _warn_unsaved_checkpoint_epochs(self, n_epochs_trained):
         """
-        Warn about the checkpoint_epochs that training did not reach, so had no weights to save: training stopped early,
-        or max_epochs was lowered by setting the attribute directly (configure_training refuses that).
+        Warn about the checkpoint_epochs that training did not reach, so had no weights to save: early stopping stopped
+        it first (every checkpoint epoch is at most max_epochs).
         """
         if self.checkpoint_epochs is None:
             return
         unsaved = sorted(epoch for epoch in self.checkpoint_epochs if epoch > n_epochs_trained)
         if not unsaved:
             return
-        if n_epochs_trained < self.max_epochs:
-            reason = f"training stopped after {n_epochs_trained} epochs (early stopping)"
-        else:
-            reason = f"training ran only max_epochs={self.max_epochs} epochs"
         warn(
-            f"checkpoint_epochs {unsaved} were not saved: {reason}. The last epoch's weights are in "
-            f"{self.checkpoint_path}/model_last.pt"
+            f"checkpoint_epochs {unsaved} were not saved: training stopped after {n_epochs_trained} epochs (early "
+            f"stopping). The last epoch's weights are in {self.checkpoint_path}/model_last.pt"
         )
 
     def _save_best_model(self, best_model_weights):
@@ -2979,7 +2615,7 @@ class Composer():
         Check a query adata with the same checks as training data, for memory_mode (already resolved), before any
         dataset is built or any state changes.
         """
-        self._check_layer_memory_mode(memory_mode)  # First: a backed query cannot read the layer, whatever adata is
+        check_layer_memory_mode(self.layer, memory_mode)  # First: a backed query cannot read the layer, whatever adata is
         self._check_adata(adata, 'query', memory_mode)
         # The query must have every training gene, checked here so the message is the same in every memory mode
         # (backed's BackedAnnDataset.set_var_subset stays as a fallback for the dataset used on its own)
@@ -3149,3 +2785,61 @@ class Composer():
                 self._adataset_builder = partial(BackedAnnDataset, **adataset_kwargs)
             case _:
                 raise NotImplementedError('Only GPU, SparseGPU, SparseCPU, CPU, and backed modes are supported')
+
+
+# The settings configure_training takes (all its arguments but self)
+CONFIGURE_TRAINING_SETTINGS = tuple(inspect.signature(Composer.configure_training).parameters)[1:]
+
+
+def _needs_a_value(name):
+    """
+    Return True if None is no value for the configure_training setting name: it is one only for the names in
+    NONE_ACCEPTING_TRAINING_SETTINGS.
+    """
+    return name in CONFIGURE_TRAINING_SETTINGS and name not in NONE_ACCEPTING_TRAINING_SETTINGS
+
+
+def _raise_fixed_at_creation(name):
+    """Raise for an attribute write of name, a setting fixed at creation."""
+    raise ValueError(f"{name} is fixed at creation: create a new Composer with {name}=... to change it")
+
+
+def _check_write(name, value):
+    """
+    Raise if an attribute write of value to the setting name is refused before any value check: a setting fixed at
+    creation, or None for a configure_training setting that needs a value (as configure_training refuses it).
+    """
+    if name in CREATION_ONLY_SETTINGS:
+        _raise_fixed_at_creation(name)
+    if value is None and _needs_a_value(name):
+        raise ValueError(f"{name}=None is not a value: give a value")
+
+
+def _setting_property(group, name):
+    """
+    A Composer property for the setting name of the Config group: it reads the Config (a tuple as a list, as the
+    attributes were; the pairs of sparse_continuous_covariate_keys stay tuples) and writes a new Config, checked as
+    configure_training checks it (_build_checked_config).
+    """
+    def get_setting(self):
+        value = getattr(getattr(self._config, group), name)
+        return list(value) if isinstance(value, tuple) else value
+
+    def set_setting(self, value):
+        _check_write(name, value)
+        self._set_config(self._build_checked_config({name: value}))
+
+    return property(
+        get_setting, set_setting, doc=f"The setting {name} (Config.{group}); a write is checked as configure_training's."
+    )
+
+
+def _add_setting_properties(cls):
+    """Add a property to cls for each setting of the Config, but those cls derives itself (categorical_covariate_keys)."""
+    for group in fields(Config):
+        for setting in fields(group.type):
+            if setting.name not in vars(cls):
+                setattr(cls, setting.name, _setting_property(group.name, setting.name))
+
+
+_add_setting_properties(Composer)

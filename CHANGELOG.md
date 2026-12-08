@@ -121,6 +121,30 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Changed
 
+- Setting a Composer setting by assignment (e.g. `pianist.max_epochs = 100`) runs the checks of creation and
+  `configure_training`: a value they refuse, or None for one of `configure_training`'s settings, raises the same error
+  and leaves the setting unchanged (it used to be stored and fail later, or not at all); settings that have no check at
+  creation are still stored as given. A memory mode is taken in any case
+  and falls back without a GPU, with a warning. `mode`, `exact` and `batch_key` are fixed at creation and
+  `categorical_covariate_keys` is read-only: writing them raises a `ValueError` (create a new Composer instead).
+  `set_determinism(random_seed=..., deterministic=...)` checks its values the same way.
+- The network settings `n_hidden`, `n_layers`, `latent_size`, `adversarial`, `dropout_rate`, `decoder_dropout_rate`,
+  `batchnorm_eps`, `batchnorm_momentum` and `epsilon` are now Composer attributes, and writing them (or
+  `distribution`) changes `model_kwargs` for the next `prepare_model()`. `model_kwargs` is a read-only mapping, not a
+  dict: changing it in place, `copy.deepcopy`, pickling or JSON-encoding it raise a `TypeError` (copy it with
+  `dict(pianist.model_kwargs)`; pass one-off changes to `prepare_model(**model_kwargs)`).
+- `sparse_continuous_covariate_keys` reads back as a new list of tuples, not the list given.
+- `Composer.configure_training(...)` on a Composer without training AnnDatas (loaded by `Composer.load`, or a copy)
+  now sets `batch_size`, `early_stopping`, `checkpoint_epochs`, `memory_mode` and `train_size` instead of raising a
+  `ValueError`, checking their values only (assignment does the same). With training AnnDatas these settings are still
+  checked against the cells when they change, and `train()` checks them again before training.
+- When one call has several problems, which error or warning comes first can change: at creation, settings errors
+  come before AnnData errors, the creation warnings (`batch_key` unused in PIANO mode, scVI's one-epoch default, no
+  adversary to train, `stratify_column` without `samples_per_class`) after the AnnData checks, and the GPU fallback
+  warning first; the checks of settings against the cells come after the value checks. Single errors keep their
+  messages, except that `configure_training(max_epochs=0)` with `checkpoint_epochs` set now names `max_epochs`, and
+  `checkpoint_epochs` messages show a tuple given as a list. The `stratify_column` warning now points at the caller's
+  line.
 - Models saved by earlier versions of piano (piano 0.2 and development versions of 0.3.0) may no longer load. To keep
   a trained model, load it with the version that saved it and save its weights with
   `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then create a

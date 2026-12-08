@@ -18,11 +18,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 Training plans: how a Composer trains its model, one class per recipe, chosen by the Composer's mode (MODE_PRESETS in
 piano.utils.composer). A plan provides
 
-- defaults(exact): the settings a Composer of this mode takes when they are left as None (exact: exact scVI mode);
-- check_settings(params): check the settings at creation, before any data work (raise for those the plan cannot honour,
-  or warn for those without effect; params: the Composer's arguments by name);
-- canonicalize_train_size(train_size): the training fraction of the plan's split (the Composer's train_size) in its
-  standard form, or raise for one the plan cannot honour (at creation and in Composer.configure_training);
 - count_training_cells(n_cells, train_size, batch_size, drop_last): how many of the n_cells training cells an epoch
   draws from;
 - check_last_training_batch(n_cells, train_size, batch_size, drop_last): raise if the plan's split leaves a last
@@ -30,13 +25,12 @@ piano.utils.composer). A plan provides
 - check_validation_cells(n_cells, train_size, batch_size, drop_last, early_stopping, checkpoint_epochs): raise if these
   settings need validation cells that the plan's split of n_cells cells cannot give (at creation and in
   Composer.configure_training);
-- check_n_adv_annealing_epochs(n_adv_annealing_epochs): raise for an adversary warm-up length the plan cannot apply (at
-  creation and in Composer.configure_training);
 - train(composer, early_stopping_metric): train the Composer's model (called by Composer.train).
 
-Plans hold no state: their methods are static and read the Composer's settings and data, which the Composer keeps. So a
-Composer stores only its mode, from which it looks its plan up, and a Composer pickle holds no plan: pickles stay small
-and need no new unpickling allowlist entry. Data and inference rules (the categorical covariates, the encoding of
+The mode's defaults and the checks of setting values alone are piano.core.config's. Plans hold no state: their methods
+are static and read the Composer's settings and data, which the Composer keeps. So a Composer stores only its mode,
+from which it looks its plan up, and a Composer pickle holds no plan: pickles stay small and need no new unpickling
+allowlist entry. Data and inference rules (the categorical covariates, the encoding of
 categories, inference) stay in the Composer, and inference never calls a plan.
 The plans call the Composer's helpers (checkpoints, loaders, printing) through the Composer instance, also those whose
 bodies are here (composer._initialize_training(), composer._get_warmup(), composer._train_scvi(),
@@ -45,49 +39,18 @@ The plans' private helpers back those thin Composer methods and are not part of 
 """
 
 import copy
-import inspect
 import math
 import time
 from contextlib import contextmanager
 
-import numpy as np
 import torch
 from torch.cuda import nvtx
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from piano._warnings import warn
+from piano.core.config import canonical_early_stopping_metric
 from piano.utils.scvi_mode import (
-    EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, ScviEarlyStopping, scvi_kl_weight,
-    scvi_split, scvi_split_sizes,
-)
-
-# Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
-PIANO_DEFAULTS = {
-    # 3 hidden layers of 256 units; for larger datasets such as whole-brain integrations, 4 x 512 is recommended
-    'n_hidden': 256,
-    'n_layers': 3,
-    'latent_size': 32,
-    'adversarial': True,
-    'max_epochs': 50,
-    'batch_size': 512,
-    'lr': 2e-4,
-    'weight_decay': 0.0,
-    # scVI's KL schedule: annealed to 1.0 over 400 epochs, fixed rather than max_epochs, so training longer or shorter
-    # keeps the schedule. Up to epoch 200 it gives the same weights as 0.5 over 200 epochs when min_kld_weight is 0
-    'max_kld_weight': 1.0,
-    'n_annealing_epochs': 400,
-    # The adversary's warm-up (when min_adv_weight is below max_adv_weight), fixed as the KL's and kept at its earlier 200
-    'n_adv_annealing_epochs': 200,
-    'drop_last': True,
-    'early_stopping': False,
-    'min_delta': 1.0,
-    'patience': 5,
-    'matmul_precision': 'high',
-}
-# Settings that have no meaning in scVI mode, which uses scVI's own values: they must keep their signature default
-SCVI_MODE_FIXED_SETTINGS = (
-    'batchnorm_eps', 'batchnorm_momentum', 'epsilon', 'min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate',
+    SCVI_ADAM_EPS, SCVI_TRAIN_FRACTION, ScviEarlyStopping, scvi_kl_weight, scvi_split, scvi_split_sizes,
 )
 
 
@@ -97,47 +60,6 @@ class PianoTrainingPlan:
     training loss as the final model, and PIANO's early stopping on that loss. _initialize_training and _get_warmup back
     the Composer's thin methods of the same names and are not part of the contract.
     """
-
-    @staticmethod
-    def defaults(exact):
-        """PIANO_DEFAULTS (exact applies only to scVI mode)."""
-        return PIANO_DEFAULTS
-
-    @staticmethod
-    def check_settings(params):
-        """
-        Raise for a dispersion other than the default or a train_size, which PIANO mode cannot apply, and warn that
-        batch_key is unused in PIANO mode, where every categorical covariate is treated alike.
-        """
-        # Compared as text in any case, so scVI mode's other dispersions get this error too, not scVI mode's
-        if str(params['dispersion']).lower() != 'gene-batch':
-            raise ValueError(
-                "dispersion is for mode='scvi'; PIANO's model has its own inverse dispersion: leave dispersion at its "
-                "default ('gene-batch') or set mode='scvi'"
-            )
-        PianoTrainingPlan.canonicalize_train_size(params['train_size'])
-        if params['batch_key'] is not None:
-            warn(
-                "batch_key has no effect in mode='piano', which treats every categorical covariate alike: list the batch in "
-                "categorical_covariate_keys (batch_key is for mode='scvi')"
-            )
-
-    @staticmethod
-    def check_n_adv_annealing_epochs(n_adv_annealing_epochs):
-        """Raise for a negative adversary warm-up length; 0 means no warm-up (maximum adversary weight from the start)."""
-        # Imported here, as piano.utils.composer imports this module
-        from piano.utils.composer import Composer
-        Composer._check_annealing_epochs('n_adv_annealing_epochs', n_adv_annealing_epochs)
-
-    @staticmethod
-    def canonicalize_train_size(train_size):
-        """None, the only train_size: PIANO mode trains on all cells, so any other value raises a ValueError."""
-        if train_size is not None:
-            raise ValueError(
-                f"train_size is for mode='scvi': PIANO mode trains on all cells and holds none out for validation, so "
-                f"it cannot take train_size={train_size!r}: leave train_size as None or set mode='scvi'"
-            )
-        return None
 
     @staticmethod
     def count_training_cells(n_cells, train_size, batch_size, drop_last):
@@ -156,7 +78,7 @@ class PianoTrainingPlan:
     def train(composer, early_stopping_metric):
         """Train the Composer's model for up to max_epochs epochs, keeping the best epoch's weights (Composer.train)."""
         # Check the metric before any training, checkpoint or NVTX range
-        early_stopping_metric = composer._canonicalize_early_stopping_metric(early_stopping_metric)
+        early_stopping_metric = canonical_early_stopping_metric(early_stopping_metric)
 
         nvtx.range_push(f"Train model")
 
@@ -251,7 +173,7 @@ class PianoTrainingPlan:
         # Prepare dataloaders
         nvtx.range_push("Prepare Dataloaders")
         seed_worker, dataloader_generator = composer.set_determinism()
-        # num_workers is 0 in GPU memory modes: _check_num_workers refuses anything else at Composer creation
+        # num_workers is 0 in GPU memory modes: the Composer's settings (piano.core.config) refuse anything else
         composer.train_adata_loader = DataLoader(
             composer.train_adataset, batch_size=None, num_workers=composer.num_workers,
             sampler=composer._get_sampler(composer.train_adataset, batch_size=composer.batch_size, samples_per_class=composer.samples_per_class, shuffle=composer.shuffle, drop_last=composer.drop_last, memory_mode=composer.memory_mode),
@@ -300,75 +222,6 @@ class ScviTrainingPlan:
     scvi-tools' backend settings, bit-identically to scvi-tools. _train_epochs and _build_optimizer back the Composer's
     thin methods _train_scvi and _scvi_optimizer; they and the other private helpers are not part of the contract.
     """
-
-    @staticmethod
-    def defaults(exact):
-        """SCVI_DEFAULTS, or EXACT_SCVI_DEFAULTS in exact scVI mode."""
-        return EXACT_SCVI_DEFAULTS if exact else SCVI_DEFAULTS
-
-    @staticmethod
-    def check_settings(params):
-        """
-        Raise for settings that cannot apply in scVI mode, before any data work: ValueError for those without a meaning
-        in scVI's model or training, NotImplementedError for those scVI mode could support later.
-        """
-        # Imported here, as piano.utils.composer imports this module
-        from piano.utils.composer import Composer
-        batch_key = params['batch_key']
-        # batch_key=None (one batch for all cells) is never a column name, so it is never listed twice
-        if batch_key is not None and batch_key in (params['categorical_covariate_keys'] or []):
-            raise ValueError(
-                f"batch_key '{batch_key}' is also in categorical_covariate_keys: in scVI mode it is the batch, so list only "
-                "the other categorical covariates there"
-            )
-        if params['adversarial']:
-            raise ValueError("scVI mode has no adversarial training: leave adversarial as None or set it to False")
-        ScviTrainingPlan.check_n_adv_annealing_epochs(params['n_adv_annealing_epochs'])
-        # The value alone, before any data work; the split's checks need the cell count (Composer._init_training_config)
-        ScviTrainingPlan.canonicalize_train_size(params['train_size'])
-        if str(params['parameterization']).lower() != 'ksi-psi':
-            raise ValueError(
-                "parameterization chooses PIANO's NB parameterization; scVI mode uses scVI's: leave parameterization at its default"
-            )
-        # Raises for a dispersion EtudeSCVI does not have, before any data work
-        Composer._canonical_dispersion(params['dispersion'])
-        if params['sparse_continuous_covariate_keys']:
-            raise NotImplementedError("scVI mode does not support sparse_continuous_covariate_keys yet: leave it as None")
-        if params['stratify_column'] is not None or params['samples_per_class'] is not None:
-            raise NotImplementedError("scVI mode does not support stratified sampling yet: leave stratify_column and samples_per_class as None")
-        defaults = inspect.signature(Composer.__init__).parameters
-        for key in SCVI_MODE_FIXED_SETTINGS:
-            if params[key] != defaults[key].default:
-                raise ValueError(f"{key} has no meaning in scVI mode, which uses scVI's own values: leave it at its default")
-
-    @staticmethod
-    def check_n_adv_annealing_epochs(n_adv_annealing_epochs):
-        """Raise for any adversary warm-up length but None: scVI mode has no adversary."""
-        if n_adv_annealing_epochs is not None:
-            raise ValueError(
-                "scVI mode has no adversary, so no adversary warm-up: leave n_adv_annealing_epochs as None"
-            )
-
-    @staticmethod
-    def canonicalize_train_size(train_size):
-        """
-        scVI's training fraction as a Python float, or None (scVI's default split), raising a ValueError for anything
-        but None or a finite number above 0 and at most 1. Only int, float and numpy integer and floating scalars count
-        as numbers: bools (also numpy's) are refused, unlike in scvi-tools, which reads True as 1.0 (and 0 or False as
-        None, '0.8' as 0.8), and so are other number types (e.g. fractions.Fraction), which a Composer pickle could not
-        load. The float keeps the split's arithmetic that of scvi-tools (np.float32(0.8) trains on 161 of 200 cells).
-        """
-        if train_size is None:
-            return None
-        # bool is a subclass of int; np.bool_ is not a numpy integer
-        is_number = isinstance(train_size, (int, float, np.integer, np.floating)) and not isinstance(train_size, bool)
-        # NaN fails the comparison too
-        if not is_number or not 0 < train_size <= 1:
-            raise ValueError(
-                f"train_size must be None (scVI's default split, {SCVI_TRAIN_FRACTION:.0%} of the cells for training) "
-                f"or a number above 0 and at most 1, not {train_size!r}"
-            )
-        return float(train_size)
 
     @staticmethod
     def count_training_cells(n_cells, train_size, batch_size, drop_last):

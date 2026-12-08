@@ -130,9 +130,8 @@ def test_mode_defaults_hold_no_removed_gene_argument():
 
 
 def test_composer_keeps_no_removed_gene_argument(tmp_path):
-    # Neither the Composer nor the arguments it keeps (and pickles, _init_params) hold them any more
+    # The Composer does not hold them any more
     pianist = make_composer(make_adata(), tmp_path)
-    assert not set(REMOVED_GENE_ARGUMENTS) & set(pianist._init_params)
     assert not any(hasattr(pianist, name) for name in (*REMOVED_GENE_ARGUMENTS, 'gene_set_genes'))
 
 

@@ -16,7 +16,8 @@ from piano import time_code, read_gene_set_genes, plot_umaps
 from piano.model import PIANO, SCVI
 from piano.model._files import get_save_path  # Private: the saved model's Composer pickle, copied to pianist.pkl
 from piano.utils.io import read_adata  # Reads .h5ad, .zarr or .loom files by extension
-from piano.utils.composer import CPU_FALLBACK_MEMORY_MODES, MODES, PIANO_DEFAULTS, _check_exact_needs_scvi_mode
+from piano.core.config import MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
+from piano.utils.composer import CPU_FALLBACK_MEMORY_MODES
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
 from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 
@@ -51,7 +52,7 @@ def check_mode_arguments(parser, args):
     flags in scVI mode (piano.model.SCVI has no such keywords).
     """
     try:
-        _check_exact_needs_scvi_mode(args.mode, args.exact == 'True')
+        check_exact_needs_scvi_mode(args.mode, args.exact == 'True')
     except ValueError as err:
         parser.error(str(err))
     if args.mode == 'scvi' and args.plot_counterfactual:
