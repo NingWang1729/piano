@@ -77,7 +77,7 @@ class SCVI(_ComposerModel):
     :param random_seed: The seed of this model; None: piano.settings.seed.
     """
     _mode = 'scvi'
-    _early_stopping_monitors = ('elbo_validation',)
+    _early_stopping_monitor = 'elbo_validation'
     # scVI's split of the cells into training and validation cells, by train()'s train_size
     _has_validation_split = True
     _saved_attributes = (*_ComposerModel._saved_attributes, '_kl_weight_rows')

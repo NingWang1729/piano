@@ -77,9 +77,10 @@ class PIANO(_ComposerModel):
     :param random_seed: The seed of this model; None: piano.settings.seed.
     """
     _mode = 'piano'
+    _DEFAULT_BATCH_SIZE = 512
     # PIANO's early stopping monitors its training loss 'ref' (the unweighted sum of the reconstruction, KL and
     # adversary losses); there are no validation cells
-    _early_stopping_monitors = ('ref',)
+    _early_stopping_monitor = 'ref'
 
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
@@ -126,7 +127,7 @@ class PIANO(_ComposerModel):
         return [batch_key] + [key for key in keys if key != batch_key]
 
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
-              shuffle_set_split=True, load_sparse_tensor=False, batch_size=512, early_stopping=False,
+              shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE, early_stopping=False,
               datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
               checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, **trainer_kwargs):
         """

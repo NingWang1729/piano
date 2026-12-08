@@ -20,7 +20,6 @@ maps scvi-tools' train() and get_latent_representation() arguments onto it.
 """
 
 import contextlib
-import inspect
 import io
 import numbers
 import os
@@ -101,13 +100,26 @@ def _quiet_inference():
         yield
 
 
-def _is_accepted(value, accepted_values):
+def _is_default(value, default):
     """
-    Return True if value is one of accepted_values (None, bools or numbers): by identity, or equal as numbers, so that
-    other types (e.g. arrays) are never compared with ==.
+    Return True if value is the default value of an argument.
+
+    Defaults are None, a bool or a number. A value matches if it is the same object, or if both are numbers and equal
+    (so 1 matches True). Other types, such as arrays, are never compared with ==.
     """
-    return any(value is accepted or (isinstance(value, numbers.Number) and isinstance(accepted, numbers.Number)
-                                     and value == accepted) for accepted in accepted_values)
+    return value is default or (isinstance(value, numbers.Number) and isinstance(default, numbers.Number)
+                                and value == default)
+
+
+def _check_unsupported_arguments_at_default(arguments):
+    """
+    Raise NotImplementedError if a scvi-tools argument that piano does not support yet differs from its default.
+
+    arguments maps each argument's name to its (value, default). The error names the first one that differs.
+    """
+    for name, (value, default) in arguments.items():
+        if not _is_default(value, default):
+            raise NotImplementedError(f"{name} is not supported by piano's model classes yet: leave it at {default!r}")
 
 
 class _ComposerModel:
@@ -118,8 +130,10 @@ class _ComposerModel:
     """
     # The Composer mode of the subclass
     _mode = None
-    # The early_stopping_monitor values the subclass's early stopping can honor (scvi-tools' default first)
-    _early_stopping_monitors = ()
+    # train()'s default batch size, also the batch size an untrained model's save holds
+    _DEFAULT_BATCH_SIZE = 128
+    # The one early_stopping_monitor value the subclass's early stopping can honor (scvi-tools' name of its metric)
+    _early_stopping_monitor = None
     # Whether the mode splits the cells into training and validation cells, so that train() takes a train_size other
     # than None (the Composer's train_size, checked by it)
     _has_validation_split = False
@@ -159,7 +173,7 @@ class _ComposerModel:
             # (construction works on fewer cells than the default); scVI mode's training/validation split is drawn
             # only when training starts, with train()'s batch size. Set in the Config directly: an attribute write
             # would check the batch size against the cells, as configure_training does
-            self._composer._config = self._composer._config.replace(batch_size=self._get_train_default('batch_size'))
+            self._composer._config = self._composer._config.replace(batch_size=self._DEFAULT_BATCH_SIZE)
             # Settings train() takes when not given (batch_size, here the class default, is always given); max_epochs
             # is the mode's default for these cells (scVI's heuristic counts all cells, as scvi-tools)
             self._default_training_settings = {name: getattr(self._composer, name) for name in TRAINING_SETTINGS}
@@ -178,13 +192,8 @@ class _ComposerModel:
         # __class__ is in a method's locals() when it calls super()
         return {name: value for name, value in arguments.items() if name not in ('self', 'adata', '__class__')}
 
-    @classmethod
-    def _get_train_default(cls, name):
-        """The default of train()'s argument name in this class."""
-        return inspect.signature(cls.train).parameters[name].default
-
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
-              shuffle_set_split=True, load_sparse_tensor=False, batch_size=128, early_stopping=False,
+              shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE, early_stopping=False,
               datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
               checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, **trainer_kwargs):
         """
@@ -247,12 +256,12 @@ class _ComposerModel:
         """
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
         # A mode without a validation split takes only None; a mode with one checks train_size in configure_training
-        unsupported = {} if self._has_validation_split else {'train_size': (train_size, (None,))}
-        self._check_unsupported_train_arguments({
-            **unsupported, 'validation_size': (validation_size, (None,)),
-            'shuffle_set_split': (shuffle_set_split, (True,)), 'load_sparse_tensor': (load_sparse_tensor, (False,)),
-            'datasplitter_kwargs': (datasplitter_kwargs, (None,)), 'plan_config': (plan_config, (None,)),
-            'datamodule': (datamodule, (None,)), 'trainer_config': (trainer_config, (None,)),
+        unsupported = {} if self._has_validation_split else {'train_size': (train_size, None)}
+        _check_unsupported_arguments_at_default({
+            **unsupported, 'validation_size': (validation_size, None), 'shuffle_set_split': (shuffle_set_split, True),
+            'load_sparse_tensor': (load_sparse_tensor, False), 'datasplitter_kwargs': (datasplitter_kwargs, None),
+            'plan_config': (plan_config, None), 'datamodule': (datamodule, None),
+            'trainer_config': (trainer_config, None),
         })
         show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
         # Checked here, as the settings object checks it, so that a bad value raises before configure_training changes
@@ -329,15 +338,6 @@ class _ComposerModel:
             values.extend(self._composer.history.get(name, []))
 
     @staticmethod
-    def _check_unsupported_train_arguments(arguments):
-        """Raise NotImplementedError naming the first argument (name: (value, accepted values)) with another value."""
-        for name, (value, accepted_values) in arguments.items():
-            if not _is_accepted(value, accepted_values):
-                accepted = ' or '.join(repr(accepted) for accepted in accepted_values)
-                raise NotImplementedError(f"{name} is not supported by piano's model classes yet: leave it at "
-                                          f"{accepted}")
-
-    @staticmethod
     def _get_plan_settings(plan_kwargs):
         """
         The Composer settings that plan_kwargs set (PLAN_KWARGS_SETTINGS), raising NotImplementedError for other keys.
@@ -359,9 +359,9 @@ class _ComposerModel:
         """
         for key, value in trainer_kwargs.items():
             if key == 'early_stopping_monitor':
-                if value not in self._early_stopping_monitors:
+                if value != self._early_stopping_monitor:
                     raise NotImplementedError(f"early_stopping_monitor={value!r} is not supported: early stopping "
-                                              f"monitors {self._early_stopping_monitors[0]!r}")
+                                              f"monitors {self._early_stopping_monitor!r}")
             elif key not in TRAINER_KWARGS_SETTINGS:
                 raise NotImplementedError(f"The trainer keyword {key!r} is not supported yet: the supported ones are "
                                           "enable_progress_bar, early_stopping_monitor, "
