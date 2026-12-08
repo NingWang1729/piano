@@ -175,11 +175,11 @@ def _training_adata(adata, layer, copy_counts):
     return ad.AnnData(X=X, obs=adata.obs.copy(), var=adata.var.copy())
 
 
-def make_dataset(adata, memory_mode, config, encodings, stratify):
+def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     """
     The dataset over adata in memory_mode, encoded with encodings: the dataset class of the memory mode, with the class
-    labels of config's stratify_column if stratify (training only: a query may lack the column, or hold NaN in it). A
-    backed dataset reads only the training genes, in their order.
+    labels of the obs column stratify_column (None: no class labels; queries pass None, as a query may lack the column,
+    or hold NaN in it). A backed dataset reads only the training genes, in their order.
     """
     dataset_kwargs = dict(
         memory_mode=memory_mode,
@@ -188,7 +188,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify):
         continuous_covariate_keys=list(config.data.continuous_covariate_keys),
         obs_encoding_dict=encodings.categorical,
         obs_decoding_dict=encodings.decoding,
-        stratify_column=config.data.stratify_column if stratify else None,
+        stratify_column=stratify_column,
     )
     match memory_mode:
         case 'GPU' | 'CPU':
@@ -224,7 +224,7 @@ def query_dataset(adata, memory_mode, config, encodings):
             # The datasets copy X, so a view with the training genes is enough
             warn(GENE_SUBSET_WARNING)
             adata = adata[:, var_names]
-    return make_dataset(adata, memory_mode, config, encodings, stratify=False)
+    return make_dataset(adata, memory_mode, config, encodings, stratify_column=None)
 
 
 def sampler_device(memory_mode):
@@ -317,7 +317,8 @@ class TrainingData:
         A new dataset over all training AnnDatas, in their order, in memory_mode (which may differ from config's, e.g.
         for latents in another memory mode), with the class labels of config's stratify_column. Not kept.
         """
-        datasets = [make_dataset(adata, memory_mode, config, encodings, stratify=True) for adata in self.adatas]
+        stratify_column = config.data.stratify_column
+        datasets = [make_dataset(adata, memory_mode, config, encodings, stratify_column) for adata in self.adatas]
         if len(datasets) > 1:
             return ConcatAnnDataset(datasets)
         return datasets[0]

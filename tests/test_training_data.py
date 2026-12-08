@@ -32,7 +32,9 @@ from scipy.sparse import csr_matrix
 from piano import Composer
 from piano.core.adata_checks import unseen_categorical_values, unseen_sparse_categories
 from piano.core.config import build_config
-from piano.core.training_data import Encodings, TrainingData, encode_covariates, query_dataset, sampler_device
+from piano.core.training_data import (
+    Encodings, TrainingData, encode_covariates, make_dataset, query_dataset, sampler_device,
+)
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 from piano.utils.data import AnnDataset, BackedAnnDataset, SparseCPUAnnDataset
 
@@ -364,6 +366,15 @@ def test_dataset_in_another_memory_mode_is_built_fresh():
     # A dataset in a memory mode other than the training one's is never kept: each call builds it again
     assert data.dataset(sparse_config, encodings) is not other
     assert not data.has_dataset()
+
+
+@pytest.mark.parametrize('stratify_column', ['cls', None])
+def test_make_dataset_reads_class_labels_of_the_given_stratify_column(stratify_column):
+    # Training datasets pass config's stratify_column, queries None: a query may lack the column, or hold NaN in it
+    config = make_config(**PIANO)
+    dataset = make_dataset(make_adata(), 'CPU', config, encode([make_adata()], **PIANO), stratify_column)
+    assert dataset.stratify_column == stratify_column
+    assert (dataset.labels is None) == (stratify_column is None)
 
 
 def test_backed_dataset_gives_the_training_rows(tmp_path):
