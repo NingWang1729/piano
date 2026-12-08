@@ -812,6 +812,18 @@ def test_training_a_loaded_model_on_unseen_labels_raises(tmp_path, column):
     assert loaded.get_latent_representation().shape == (100, NETWORK['n_latent'])
 
 
+def test_training_a_loaded_exact_model_on_a_missing_label_raises(tmp_path):
+    # Exact scVI mode needs a label in every cell, also in the AnnData given to load: train() refuses a missing one
+    make_model('SCVI', exact=True).save(str(tmp_path / 'model'))
+    other = make_adata(n_cells=100, seed=1)
+    other.obs['batch'] = pd.Categorical([None] + list(other.obs['batch'][1:]))
+
+    loaded = load('SCVI', tmp_path / 'model', adata=other)
+
+    with pytest.raises(ValueError, match="exact=True needs a label for every cell, but obs column 'batch' has missing"):
+        loaded.train(**TRAIN)
+
+
 def test_default_max_epochs_after_load_follows_the_new_cells(tmp_path, monkeypatch):
     # As for a model built on them: train() without max_epochs takes scvi-tools' heuristic for the cells given to load
     # (here replaced by one epoch per 200 cells, so 200 cells train 1 epoch)

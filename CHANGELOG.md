@@ -154,6 +154,9 @@ leads with the model classes. In short (the detailed entries follow):
   messages, except that `configure_training(max_epochs=0)` with `checkpoint_epochs` set now names `max_epochs`, and
   `checkpoint_epochs` messages show a tuple given as a list. The `stratify_column` warning now points at the caller's
   line.
+- Exact scVI mode (`exact=True`) trains on one AnnData. If a Composer or `piano.model.SCVI` in exact mode is given
+  several AnnDatas that also have other problems, those other errors (and any covariate warnings) now come first, and
+  the one-AnnData error last. The error messages themselves are unchanged.
 - Models saved by earlier versions of piano (piano 0.2 and development versions of 0.3.0) may no longer load. To keep
   a trained model, load it with the version that saved it and save its weights with
   `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then create a
