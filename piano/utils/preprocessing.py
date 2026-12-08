@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextlib
 import numbers
-import warnings
 from functools import singledispatch
 from typing import List, Literal, Sequence
 
@@ -15,6 +14,7 @@ from numpy.typing import NDArray
 from scipy.sparse import csr_matrix, csc_matrix, csr_array, csc_array
 from skmisc.loess import loess
 
+from piano._warnings import warn
 from piano.utils.data import _check_backed_view_keeps_cells
 
 # From ScanPy: https://github.com/scverse/scanpy/blob/main/src/scanpy/_compat.py#L47
@@ -387,10 +387,9 @@ def highly_variable_genes(
         df["means"], df["variances"], obs = mean_var_across_datas(non_integer_check.watch(chunks) if check_values
                                                                   else chunks)
         if non_integer_check.found:
-            warnings.warn(
+            warn(
                 f"flavor={flavor!r} expects raw counts, but non-integer values were found: give the raw counts in X or "
-                f"in a layer (layer=...), or check_values=False to skip this check",
-                UserWarning, stacklevel=2,
+                f"in a layer (layer=...), or check_values=False to skip this check"
             )
 
         # Determine all batch labels across all adatas
@@ -548,7 +547,7 @@ def _warn_missing_gene_set_genes(var_names: pd.Index, gene_set: pd.Index, genese
     """Warn if some genes of the gene set file are not in var_names, as they are left out."""
     missing = gene_set[~gene_set.isin(var_names)]  # In the file's order
     if len(missing) > 0:
-        warnings.warn(
+        warn(
             f"{len(missing)} of the {len(gene_set)} genes in the gene set file '{geneset_path}' are not in the data's "
             f"var_names and are left out, e.g. {list(missing[:N_EXAMPLE_GENES])}"
         )
@@ -592,7 +591,7 @@ def _uses_hvg_selection(n_top_genes: int | None, n_gene_set_genes: int | None = 
 def _warn_n_top_genes_above_gene_set(n_top_genes: int | None, n_gene_set_genes: int):
     """Warn if n_top_genes asks for more genes than the n_gene_set_genes genes of the gene set found in the data."""
     if n_top_genes is not None and n_top_genes > n_gene_set_genes:
-        warnings.warn(
+        warn(
             f"n_top_genes={n_top_genes} is more than the {n_gene_set_genes} genes of the gene set found in the data, so all "
             f"{n_gene_set_genes} are used: lower n_top_genes, or leave it as None to use the whole gene set"
         )

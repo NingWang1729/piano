@@ -36,6 +36,7 @@ import torch
 
 from piano import __version__
 from piano._settings import settings
+from piano._warnings import warn
 from piano.model import _files
 from piano.utils.composer import CPU_FALLBACK_MEMORY_MODES, LOAD_MEMORY_MODE_FALLBACK_WARNING, Composer
 
@@ -238,9 +239,8 @@ def _get_device_type(accelerator):
     if accelerator == 'auto':
         if torch.cuda.is_available():
             return 'cuda'
-        # stacklevel=4 points the warning at the user's train() or load(): user -> train/load -> _get_device -> this
-        warnings.warn("No CUDA GPU is available: using the CPU, which is much slower to train on. Pass "
-                      "accelerator='cpu' to use the CPU without this warning", UserWarning, stacklevel=4)
+        warn("No CUDA GPU is available: using the CPU, which is much slower to train on. Pass accelerator='cpu' to use "
+             "the CPU without this warning")
         return 'cpu'
     if isinstance(accelerator, str):
         raise NotImplementedError(f"accelerator={accelerator!r} is not supported yet: use 'auto', 'gpu' or 'cpu'")
@@ -606,9 +606,8 @@ class _ComposerModel:
             hint = ("Pass overwrite=True to replace the earlier save" if overwrite_would_replace else
                     "overwrite=True replaces only files that an earlier save there wrote")
             existing, dir_path = dir_path, _files.make_folder_beside(dir_path)
-            # stacklevel=2 points the warning at the user's save()
-            warnings.warn(f"{existing} already holds {', '.join(blocking_names)}: the model was saved to {dir_path} "
-                          f"instead, leaving those files unchanged. {hint}", UserWarning, stacklevel=2)
+            warn(f"{existing} already holds {', '.join(blocking_names)}: the model was saved to {dir_path} instead, "
+                 f"leaving those files unchanged. {hint}")
         else:
             os.makedirs(dir_path, exist_ok=True)
             _files.remove_saved_files(dir_path, replaced_names)

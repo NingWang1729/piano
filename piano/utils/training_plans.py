@@ -48,7 +48,6 @@ import copy
 import inspect
 import math
 import time
-import warnings
 from contextlib import contextmanager
 
 import numpy as np
@@ -57,6 +56,7 @@ from torch.cuda import nvtx
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from piano._warnings import warn
 from piano.utils.scvi_mode import (
     EXACT_SCVI_DEFAULTS, SCVI_ADAM_EPS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, ScviEarlyStopping, scvi_kl_weight,
     scvi_split, scvi_split_sizes,
@@ -116,12 +116,10 @@ class PianoTrainingPlan:
                 "default ('gene-batch') or set mode='scvi'"
             )
         PianoTrainingPlan.canonicalize_train_size(params['train_size'])
-        # stacklevel=4 points the warning at the user's Composer(...): user -> Composer.__init__ -> _init_mode -> this
         if params['batch_key'] is not None:
-            warnings.warn(
+            warn(
                 "batch_key has no effect in mode='piano', which treats every categorical covariate alike: list the batch in "
-                "categorical_covariate_keys (batch_key is for mode='scvi')",
-                UserWarning, stacklevel=4,
+                "categorical_covariate_keys (batch_key is for mode='scvi')"
             )
 
     @staticmethod
@@ -227,8 +225,7 @@ class PianoTrainingPlan:
         nvtx.range_pop()  # Extra "Train epoch {epoch_idx + 1}"
         # The last epoch's weights first: the final model below is the best epoch, which can be an earlier one
         composer._save_last_model(epoch_idx)
-        # stacklevel=4 points the warning at the user's train(): user -> Composer.train -> PianoTrainingPlan.train -> helper
-        composer._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1, stacklevel=4)
+        composer._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1)
         composer._save_trained_model(best_model_weights, best_epoch=best_epoch)
         composer.best_epoch = best_epoch + 1
         composer._save_best_model(best_model_weights)
@@ -498,9 +495,7 @@ class ScviTrainingPlan:
                 print(f'{reason}. Early stopping', flush=True)
                 break
         composer._save_last_model(epoch_idx)
-        # stacklevel=6 points the warning at the user's train(): user -> Composer.train -> ScviTrainingPlan.train ->
-        # Composer._train_scvi -> ScviTrainingPlan._train_epochs -> helper
-        composer._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1, stacklevel=6)
+        composer._warn_unsaved_checkpoint_epochs(n_epochs_trained=epoch_idx + 1)
         composer._save_trained_model(copy.deepcopy(composer.model.state_dict()))
         if composer._has_outdir():  # With outdir=None nothing was saved
             print(f'Model of the last epoch ({epoch_idx}) saved to {composer.checkpoint_path}/model_checkpoint.pt', flush=True)

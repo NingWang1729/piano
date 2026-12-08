@@ -17,10 +17,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import math
-import warnings
 
 import numpy as np
 import torch
+
+from piano._warnings import warn
 
 # Composer settings in scVI mode (Composer(mode='scvi')) when not passed: those of scvi.model.SCVI and its train() in
 # scvi-tools 1.4.2, except the architecture (PIANO mode's), the batch size and the matmul precision (larger and faster,
@@ -67,10 +68,7 @@ def scvi_max_epochs(n_cells, epochs_cap=400, decay_at_n_cells=20_000):
     """
     max_epochs = max(min(round(decay_at_n_cells / n_cells * epochs_cap), epochs_cap), 1)
     if max_epochs == 1:
-        warnings.warn(
-            f"The default number of epochs is 1 for {n_cells} cells: pass max_epochs to train for longer",
-            UserWarning, stacklevel=2,
-        )
+        warn(f"The default number of epochs is 1 for {n_cells} cells: pass max_epochs to train for longer")
     return max_epochs
 
 

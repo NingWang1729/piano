@@ -16,8 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import warnings
-
+from piano._warnings import warn
 from piano.model._base import _ComposerModel, _quiet_inference
 
 
@@ -96,11 +95,10 @@ class PIANO(_ComposerModel):
                              "does not have: leave it out, or use piano.model.SCVI")
         categorical_keys = self._get_categorical_covariate_keys(batch_key, categorical_covariate_keys)
         if adversarial and not categorical_keys:
-            # stacklevel=2 points the warning at the user's PIANO(...); the Composer, built with adversarial=False, then
-            # has nothing to warn about
-            warnings.warn("adversarial=True has no effect without categorical covariates, so adversarial training is "
-                          "turned off: give batch_key or categorical_covariate_keys, or pass adversarial=False",
-                          UserWarning, stacklevel=2)
+            # Warned here, naming PIANO's arguments; the Composer, built with adversarial=False, then has nothing to
+            # warn about
+            warn("adversarial=True has no effect without categorical covariates, so adversarial training is turned "
+                 "off: give batch_key or categorical_covariate_keys, or pass adversarial=False")
             adversarial = False
         super().__init__(
             adata, memory_mode, random_seed, init_args, layer=layer, categorical_covariate_keys=categorical_keys,
@@ -123,9 +121,8 @@ class PIANO(_ComposerModel):
         if batch_key is None:
             return keys or None
         if batch_key in keys:
-            # stacklevel=3 points the warning at the user's PIANO(...): user -> __init__ -> this
-            warnings.warn(f"batch_key {batch_key!r} is also in categorical_covariate_keys: it is used once, as the "
-                          "first categorical covariate", UserWarning, stacklevel=3)
+            warn(f"batch_key {batch_key!r} is also in categorical_covariate_keys: it is used once, as the first "
+                 "categorical covariate")
         return [batch_key] + [key for key in keys if key != batch_key]
 
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
