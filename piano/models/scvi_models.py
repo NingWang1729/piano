@@ -22,9 +22,10 @@ from torch import nn
 from torch.distributions import Normal, kl_divergence
 
 from piano.models.base_models import Etude
+from piano.models.base_modules import ModuleDevice
 
 
-class EtudeSCVI(nn.Module):
+class EtudeSCVI(ModuleDevice, nn.Module):
     """
     Variational autoencoder for raw counts: the same model as scvi-tools 1.4.2's VAE with an NB (default) or ZINB
     likelihood, one inverse dispersion per gene and batch (dispersion='gene-batch', the default) or per gene shared by
@@ -114,9 +115,6 @@ class EtudeSCVI(nn.Module):
         # First column of the continuous covariates in PIANO's augmented matrix: after the counts and every categorical
         # block (single-category ones included)
         self.continuous_start = self.input_size + self._n_batch_columns() + sum(self.n_cats_per_cov)
-
-        # Training
-        self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
         # Batch normalisation settings of scvi-tools
         self.bn_eps = 1e-3

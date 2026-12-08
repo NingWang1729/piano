@@ -223,8 +223,8 @@ def test_load_without_checkpoint_moves_gpu_model_to_device(trained_composer, tmp
     # Previously only the Composer's device was set: the parameters stayed on cuda:0, model.device 'cuda'
     loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
 
-    assert loaded.device == 'cpu'
-    assert loaded.model.device == 'cpu'
+    assert loaded.device == torch.device('cpu')
+    assert loaded.model.device == torch.device('cpu')
     assert parameter_devices(loaded.model) == {'cpu'}
     assert not loaded.model.training
 
@@ -244,8 +244,8 @@ def test_load_to_cuda_without_gpu_falls_back_to_cpu(trained_composer_without_gpu
     # One warning, at the user's Composer.load(...) line
     assert [warning.filename for warning in device_warnings(record)] == [__file__]
 
-    assert loaded.device == 'cpu'
-    assert loaded.model.device == 'cpu'
+    assert loaded.device == torch.device('cpu')
+    assert loaded.model.device == torch.device('cpu')
     assert parameter_devices(loaded.model) == {'cpu'}
 
 
@@ -261,8 +261,8 @@ def test_load_defaults_to_cpu_without_gpu(trained_composer_without_gpu, tmp_path
         loaded = Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=model_checkpoint_path)
     assert device_warnings(record) == []
 
-    assert loaded.device == 'cpu'
-    assert loaded.model.device == 'cpu'
+    assert loaded.device == torch.device('cpu')
+    assert loaded.model.device == torch.device('cpu')
     assert parameter_devices(loaded.model) == {'cpu'}
 
 
@@ -280,8 +280,8 @@ def test_load_defaults_to_gpu(trained_composer, tmp_path, with_checkpoint):
         loaded = Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=model_checkpoint_path)
     assert device_warnings(record) == []
 
-    assert loaded.device == 'cuda'
-    assert loaded.model.device == 'cuda'
+    assert loaded.device == torch.device('cuda', torch.cuda.current_device())
+    assert loaded.model.device == torch.device('cuda', torch.cuda.current_device())
     assert all(parameter.is_cuda for parameter in loaded.model.parameters())
 
 
@@ -294,38 +294,24 @@ def test_load_model_to_cuda_without_gpu_falls_back_to_cpu(trained_composer_witho
     # One warning, at the user's load_model(...) line: the Composer stays on the CPU, so the model does not move
     assert [warning.filename for warning in device_warnings(record)] == [__file__]
 
-    assert pianist.device == 'cpu'
-    assert pianist.model.device == 'cpu'
+    assert pianist.device == torch.device('cpu')
+    assert pianist.model.device == torch.device('cpu')
     assert parameter_devices(pianist.model) == {'cpu'}
 
 
-def test_load_model_to_another_device_warns(trained_composer_without_gpu):
-    pianist = trained_composer_without_gpu
-    pianist.device = 'cuda'  # As for a Composer created or loaded on a GPU node
+@GPU
+def test_load_model_to_another_device_warns(trained_composer):
+    pianist = trained_composer
+    assert pianist.device.type == 'cuda'
 
-    # Previously moved the model to the CPU without a warning
-    with pytest.warns(UserWarning, match=r"model from device='cuda' to device='cpu'") as record:
+    # Previously moved the model to the CPU without a warning. The Composer's device prints in canonical form
+    with pytest.warns(UserWarning, match=r"model from device='cuda:\d+' to device='cpu'") as record:
         pianist.load_model(checkpoint_of(pianist), device='cpu')
     # One warning, at the user's load_model(...) line
     assert [warning.filename for warning in device_warnings(record)] == [__file__]
 
-    assert pianist.device == 'cpu'
-    assert pianist.model.device == 'cpu'
-
-
-def test_load_model_without_gpu_on_a_cuda_composer_warns_once(trained_composer_without_gpu):
-    pianist = trained_composer_without_gpu
-    pianist.device = 'cuda'  # As for a GPU Composer read with a plain pickle.load, which keeps its device
-
-    # Previously did not warn, and loaded to the CPU. Only the fallback warning: device is empty, so the warning about
-    # moving the model, which tells the user to leave device empty, would mislead
-    with pytest.warns(UserWarning, match=r"device='cuda' needs a CUDA GPU.*device='cpu'") as record:
-        pianist.load_model(checkpoint_of(pianist))
-    assert [warning.filename for warning in device_warnings(record)] == [__file__]
-
-    assert pianist.device == 'cpu'
-    assert pianist.model.device == 'cpu'
-    assert parameter_devices(pianist.model) == {'cpu'}
+    assert pianist.device == torch.device('cpu')
+    assert pianist.model.device == torch.device('cpu')
 
 
 def test_load_model_defaults_to_composer_device(trained_composer):
@@ -348,7 +334,7 @@ def test_load_model_defaults_to_composer_device(trained_composer):
     ids=['cuda', 'cuda:0', 'torch.device', 'torch.device_0'],
 )
 def test_load_model_to_the_same_gpu_does_not_warn(trained_composer, device):
-    assert trained_composer.device == 'cuda'
+    assert trained_composer.device == torch.device('cuda', torch.cuda.current_device())
 
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')

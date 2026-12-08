@@ -86,14 +86,15 @@ def default_device():
 
 def available_device(device):
     """
-    Return device as a string such as 'cpu', 'cuda' or 'cuda:1' (str(torch.device(device))), or, for a CUDA device
-    without a CUDA GPU, 'cpu', with a warning (the Composer's policy). Callers without a device pass default_device().
+    Return device as a torch.device, as given ('cuda' stays without an index, so this does not initialize CUDA;
+    canonical_device gives the comparable form), or, for a CUDA device without a CUDA GPU, torch.device('cpu'), with a
+    warning (the Composer's policy). Callers without a device pass default_device().
     """
     device = torch.device(device)
     if device.type == 'cuda' and not torch.cuda.is_available():
         warn(f"device='{device}' needs a CUDA GPU, but none is available: using device='cpu' instead.")
-        return 'cpu'
-    return str(device)
+        return torch.device('cpu')
+    return device
 
 
 def canonical_device(device):

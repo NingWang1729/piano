@@ -79,12 +79,13 @@ def test_sparse_gpu_falls_back_to_sparse_cpu(memory_mode, no_gpu, tmp_path):
     with pytest.warns(UserWarning, match="memory_mode='SparseGPU'.*'SparseCPU'"):
         pianist = make_composer(tmp_path, memory_mode)
     assert pianist.memory_mode == 'SparseCPU'
-    assert pianist.device == 'cpu'
 
-    # The training counts stay sparse
+    # The training counts stay sparse, and the model is built on the CPU
     pianist.initialize_features()
     pianist.prepare_data()
     assert isinstance(pianist.train_adataset, SparseCPUAnnDataset)
+    pianist.prepare_model()
+    assert pianist.device == torch.device('cpu')
 
 
 def test_gpu_falls_back_to_cpu_with_warning(no_gpu, tmp_path):
@@ -92,7 +93,10 @@ def test_gpu_falls_back_to_cpu_with_warning(no_gpu, tmp_path):
     with pytest.warns(UserWarning, match="memory_mode='GPU'.*'CPU'"):
         pianist = make_composer(tmp_path, 'GPU')
     assert pianist.memory_mode == 'CPU'
-    assert pianist.device == 'cpu'
+    # The model is built on the CPU
+    pianist.initialize_features()
+    pianist.prepare_model()
+    assert pianist.device == torch.device('cpu')
 
 
 def test_fallback_warning_points_at_caller(no_gpu, tmp_path):

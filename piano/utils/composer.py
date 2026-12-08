@@ -104,6 +104,8 @@ _COMPOSER_PICKLE_GLOBALS = frozenset({
     ('torch.nn.modules.dropout', 'Dropout'), ('torch.nn.modules.activation', 'ReLU'),
     ('torch.nn.modules.activation', 'Softmax'), ('torch.nn.modules.container', 'Sequential'),
     ('torch.nn.modules.container', 'ModuleList'),  # EtudeSCVI's encoder and decoder layers
+    # The device a Composer without a model will build it on (Composer._requested_device, a torch.device)
+    ('torch', 'device'),
 })
 # The methods an Etude stores as bound-method attributes (_decode_latent, _nll_loss and forward, set in Etude.__init__
 # by distribution and adversarial), which a pickle rebuilds as getattr(model, name)
@@ -515,9 +517,11 @@ class Composer():
         # Every setting, checked by value alone, with the mode's defaults for those left as None. The creation notes
         # are warned after the AnnData checks below, so a creation that fails a data check does not warn first
         self._config, notes = build_config(sum(one.n_obs for one in adatas), **{**settings, 'memory_mode': memory_mode})
-        self.device = default_device()
+        # The device prepare_model() builds the model on, as given (available_device), so creation does not
+        # initialize CUDA
+        self._request_device(available_device(default_device()))
         # Without a GPU training runs on the CPU, so compiling it needs a C++ compiler
-        if self.compile_model and self.device == 'cpu':
+        if self.compile_model and self._requested_device.type == 'cpu':
             check_cpp_compiler()
         self._init_pipeline_flags()
         self._init_data_config(adatas)
@@ -1082,7 +1086,6 @@ class Composer():
         # do not come here (see __copy__ and __deepcopy__), so they keep the model on its device.
         if state['model'] is not None:
             state['model'] = copy.deepcopy(state['model']).to('cpu')
-            state['model'].device = 'cpu'
 
         return state
 
@@ -1136,8 +1139,10 @@ class Composer():
             pianist._config = pianist._config.replace(memory_mode=memory_mode)
             # The pickled dataset builder was made for the GPU memory mode
             pianist._set_adataset_builder()
-        # Set before load_model, so that it does not warn about moving the model to another device
-        pianist.device = device
+        # Without a model, the device it will be built on; a model's tensors were unpickled to the device already, so
+        # load_model does not warn about moving it to another device
+        if pianist.model is None:
+            pianist._request_device(device)
 
         if model_checkpoint_path is not None:
             pianist.prepare_model(**pianist.model_kwargs)
@@ -1163,10 +1168,9 @@ class Composer():
             the random state are not saved, so the warm-up and the optimizer start again.
         """
         requested_device = device
-        device = available_device(self.device if device is None else device)
-        # Only a device the user passed gets this warning: with device empty, the model moves only when the Composer's
-        # device needs a GPU that is missing, which the fallback warning already explains
-        if requested_device is not None and canonical_device(device) != canonical_device(self.device):
+        device = available_device(self._target_device() if device is None else device)
+        # Only a device the user passed can differ from the model's device, so only it gets this warning
+        if requested_device is not None and canonical_device(device) != self.device:
             warn(
                 f"load_model moves the model from device='{self.device}' to device='{device}'. Leave device empty to "
                 f"keep the model on the Composer's device."
@@ -1174,24 +1178,49 @@ class Composer():
 
         self.model.load_state_dict(torch.load(model_checkpoint_path, map_location=device, weights_only=True))
         self.trained_model = True  # Loaded weights count as trained: inference does not warn about random weights
-        self.device = device
         self._prepare_model_for_inference(device)
 
         return self.model
 
     def _prepare_model_for_inference(self, device):
         """
-            Moves the model to the device (setting model.device too) and sets it to eval mode, after loading.
+            Moves the model to the device and sets it to eval mode, after loading.
         """
         self._move_model_to_device(device)
         self.model.eval()
 
     def _move_model_to_device(self, device):
         """
-            Moves the model to the device in place, setting model.device too, which the model uses for its batches.
+            Moves the model's weights to the device in place; the model's device (and the Composer's) is where they are.
         """
-        self.model.device = device
         self.model.to(device)
+
+    @property
+    def device(self):
+        """
+        The Composer's device: the device of the model's weights, a torch.device such as torch.device('cuda', 0), or
+        None before prepare_model() builds the model. Move it with configure_training(device=...).
+        """
+        if self.model is None:
+            return None
+        return self.model.device
+
+    @device.setter
+    def device(self, value):
+        raise AttributeError("The Composer's device is its model's: move it with configure_training(device=...)")
+
+    def _request_device(self, device):
+        """
+        Set the device (a torch.device from available_device) that prepare_model() builds the model on;
+        prepare_model() clears it to None once the model exists.
+        """
+        self._requested_device = device
+
+    def _target_device(self):
+        """The device the model is on, or, before prepare_model() builds it, the device it will be built on."""
+        if self.model is None:
+            return self._requested_device
+        return self.model.device
 
     # ======================
     # Porcelain: Public API
@@ -1926,7 +1955,8 @@ class Composer():
 
     def prepare_model(self, **model_kwargs):
         """
-        Build the model and put it on the Composer's device (self.device), so inference works before training too.
+        Build the model and put it on the device asked for (configure_training(device=...); by default a CUDA GPU if
+        there is one), or, when rebuilding, on the current model's device, so inference works before training too.
         Keyword arguments override the Composer's own model kwargs (self.model_kwargs), so prepare_model() with no
         arguments builds the model the Composer was configured with. The model's sizes come from initialize_features
         (called here if needed); the training data need not be prepared (train() prepares them if needed).
@@ -1943,6 +1973,8 @@ class Composer():
         # Start from the Composer's model kwargs, updated by the keyword arguments
         model_kwargs = {**self.model_kwargs, **model_kwargs}
 
+        # The device to build on: the current model's, when rebuilding, else the requested one
+        device = self._target_device()
         # The mode's model factory draws the initial weights from torch's current RNG; its spec draws nothing
         spec = self._get_model_spec(model_kwargs)
         build_model = MODE_PRESETS[self.mode].build_model
@@ -1955,7 +1987,9 @@ class Composer():
                 # random_seed, so this is the seeded fork's state
                 self.exact_training_rng_state = cpu_generator_state()
         # The weights are built on the CPU above and moved afterwards, so they do not depend on the device
-        self._move_model_to_device(self.device)
+        self._move_model_to_device(device)
+        # From here on the model's weights hold the device (the device property), so no separate copy is kept
+        self._requested_device = None
         print(
             f'Preparing model with input size: {self.input_size}, distribution: {self.distribution}, '
             f'categorical_covariate_keys: {self.categorical_covariate_keys}, continuous_covariate_keys: {self.continuous_covariate_keys}, '
@@ -2019,17 +2053,19 @@ class Composer():
         given = {name: value for name, value in locals().items() if name != 'self' and value is not _NOT_GIVEN}
         self._check_training_settings_have_values(given)
         # The device is the live model's, not a setting
-        device = available_device(given.pop('device')) if 'device' in given else self.device
+        device = available_device(given.pop('device')) if 'device' in given else self._target_device()
 
         # Check everything before anything changes
         config = self._build_checked_config(given)
         self._check_training_device(device)
 
         # The model first, so a move that fails sets no setting
-        # Another device than the Composer's ('cuda' and the current 'cuda:<index>' are the same)
-        if canonical_device(device) != canonical_device(self.device) and self.model is not None:
+        # A built model moves if the device is another than its own (compared canonically: 'cuda' is the current
+        # 'cuda:<index>'); without a model, prepare_model() builds it there
+        if self.model is None:
+            self._request_device(device)
+        elif canonical_device(device) != self.device:
             self._move_model_to_device(device)
-        self.device = device
         self._set_config(config)
 
     def _build_checked_config(self, changes):
@@ -2064,7 +2100,7 @@ class Composer():
         and torch finds no C++ compiler (as at creation without a GPU).
         """
         check_cuda_device_exists(device)
-        if self.compile_model and torch.device(device).type == 'cpu' and torch.device(self.device).type != 'cpu':
+        if self.compile_model and device.type == 'cpu' and self._target_device().type != 'cpu':
             check_cpp_compiler()
 
     @staticmethod
@@ -2232,7 +2268,7 @@ class Composer():
         """
         if keep_random_state:
             # The CPU's and this CUDA device's global generators, and the loader's own generator (deterministic=True)
-            cuda_devices = [torch.device(self.device)] if torch.device(self.device).type == 'cuda' else []
+            cuda_devices = [self.device] if self.device.type == 'cuda' else []
             generator_state = validation_loader.generator.get_state() if validation_loader.generator is not None else None
             with torch.random.fork_rng(devices=cuda_devices):
                 metrics = self._scvi_validation_metrics(validation_loader, kld_weight)
@@ -2266,7 +2302,7 @@ class Composer():
             return metrics
 
         if self.compile_model:
-            mode = TORCH_COMPILE_MODES[torch.device(self.device).type]
+            mode = TORCH_COMPILE_MODES[self.device.type]
             compiled_train_step = torch.compile(train_step, mode=mode, dynamic=dynamic)  # , fullgraph=True)
             print(f"Compiling the training step (torch.compile mode '{mode}'), in the first epoch", flush=True)
         else:

@@ -134,6 +134,15 @@ leads with the model classes. In short (the detailed entries follow):
   dict: changing it in place, `copy.deepcopy`, pickling or JSON-encoding it raise a `TypeError` (copy it with
   `dict(pianist.model_kwargs)`; pass one-off changes to `prepare_model(**model_kwargs)`).
 - `sparse_continuous_covariate_keys` reads back as a new list of tuples, not the list given.
+- The device is read from where the model's weights are, never stored apart from them: `pianist.device` and the
+  PyTorch modules' `device` (`Etude`, `EtudeSCVI`: now the device of their parameters) are a `torch.device` in
+  canonical form once a model exists, e.g. `torch.device('cuda', 0)` (a bare 'cuda' is the current CUDA device) or
+  `torch.device('cpu')`, instead of the value given; `pianist.device` is `None` before `prepare_model()` builds the
+  model (it is built on the device given to `configure_training(device=...)`, by default a CUDA GPU if there is one).
+  They no longer equal a string such as 'cpu' (compare `.type`), messages print e.g. `cuda:0`, and assigning
+  `pianist.device` or a module's `device` raises AttributeError: move with `configure_training(device=...)` or
+  `model.to(device)`; `train()` trains where the weights are and no longer moves them back to the device last given to
+  `configure_training`.
 - `Composer.configure_training(...)` on a Composer without training AnnDatas (loaded by `Composer.load`, or a copy)
   now sets `batch_size`, `early_stopping`, `checkpoint_epochs`, `memory_mode` and `train_size` instead of raising a
   `ValueError`, checking their values only (assignment does the same). With training AnnDatas these settings are still

@@ -39,8 +39,7 @@ from piano._warnings import warn
 from piano.model import _files
 from piano.core.config import canonical_memory_mode
 from piano.core.devices import (
-    LOAD_MEMORY_MODE_FALLBACK_WARNING, canonical_device, default_device, load_device, train_device,
-    training_memory_mode,
+    LOAD_MEMORY_MODE_FALLBACK_WARNING, default_device, load_device, train_device, training_memory_mode,
 )
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
 from piano.utils.composer import Composer
@@ -197,9 +196,9 @@ class _ComposerModel:
             # is the mode's default for these cells (scVI's heuristic counts all cells, as scvi-tools)
             self._default_training_settings = {name: getattr(self._composer, name) for name in TRAINING_SETTINGS}
             _set_model_class_output_settings(self._composer)
-            # The model is built and kept on the CPU until train(); set directly, as configure_training(device='cpu')
-            # would also check the CPU compiler for a device that may not train
-            self._composer.device = 'cpu'
+            # The model is built and kept on the CPU until train(); requested directly, as
+            # configure_training(device='cpu') would also check the CPU compiler for a device that may not train
+            self._composer._request_device(torch.device('cpu'))
             self._composer.initialize_features()
             self._composer.prepare_model()
 
@@ -315,7 +314,7 @@ class _ComposerModel:
         self._composer._show_progress_bar = show_minibatch_progress
         # The caller's stdout, taken before _discard_composer_prints replaces it, so the lines reach Jupyter or a log
         epoch_line_file = sys.stdout if show_training_output else None
-        cuda_devices = cuda_devices_to_restore(uses_cuda=torch.device(device).type == 'cuda')
+        cuda_devices = cuda_devices_to_restore(uses_cuda=self._composer.device.type == 'cuda')
         with (_write_epoch_lines_to(self._composer, epoch_line_file), _discard_composer_prints(),
               keep_global_random_state(cuda_devices)):
             if not self._composer.prepared_data:
@@ -618,7 +617,7 @@ class _ComposerModel:
     @property
     def device(self):
         """The device of the model's weights (the CPU until train() moves them)."""
-        return canonical_device(self._composer.device)
+        return self._composer.device
 
     @property
     def train_indices(self):

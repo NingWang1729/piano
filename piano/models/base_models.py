@@ -25,7 +25,7 @@ from torch import nn
 from torch.distributions import NegativeBinomial, Normal
 from torch.distributions.kl import _kl_normal_normal
 
-from piano.models.base_modules import grad_reverse
+from piano.models.base_modules import ModuleDevice, grad_reverse
 
 
 def _zinb_log_prob(total_count, logits, gate_logits, x):
@@ -48,7 +48,7 @@ def _zinb_log_prob(total_count, logits, gate_logits, x):
     return torch.where(x == 0, zero_log_prob, log_prob_minus_log_gate + log_gate)  # Shape (N, G)
 
 
-class Etude(nn.Module):
+class Etude(ModuleDevice, nn.Module):
     def __init__(
         self,
 
@@ -87,9 +87,6 @@ class Etude(nn.Module):
         self.bn_eps = batchnorm_eps
         self.bn_moment = batchnorm_momentum
         self.epsilon = epsilon
-
-        # Training
-        self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
         # Encoder layers
         layers = []

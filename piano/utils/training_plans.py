@@ -194,7 +194,6 @@ class PianoTrainingPlan:
         nvtx.range_push("Prepare optimizer")
         print(f'Training started using device={composer.device} and memory_mode={composer.memory_mode} with up to {composer.max_epochs} epochs and random seed {composer.random_seed} for run version: {composer.run_name}', flush=True)
         optimizer = torch.optim.AdamW(composer.model.parameters(), lr=composer.lr, weight_decay=composer.weight_decay)
-        composer.model = composer.model.to(device=composer.device)
         composer.model.train()  # Set to training mode, as opposed to .eval()
         nvtx.range_pop()  # "Prepare optimizer"
 
@@ -376,7 +375,6 @@ class ScviTrainingPlan:
             f'device={composer.device} and memory_mode={composer.memory_mode} with up to {composer.max_epochs} epochs and random seed '
             f'{composer.random_seed} for run version: {composer.run_name}', flush=True,
         )
-        composer.model = composer.model.to(device=composer.device)
         composer.model.train()
         optimizer = composer._scvi_optimizer()  # Through the Composer instance, which callers may patch
         composer._save_initial_weights()
