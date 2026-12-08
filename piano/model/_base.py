@@ -39,7 +39,11 @@ from piano._settings import settings
 from piano._warnings import warn
 from piano.model import _files
 from piano.core.config import canonical_memory_mode
-from piano.utils.composer import CPU_FALLBACK_MEMORY_MODES, LOAD_MEMORY_MODE_FALLBACK_WARNING, Composer
+from piano.core.devices import (
+    LOAD_MEMORY_MODE_FALLBACK_WARNING, canonical_device, default_device, load_device, train_device,
+    training_memory_mode,
+)
+from piano.utils.composer import Composer
 
 # scvi-tools' training plan keywords (train(plan_kwargs=...)) that the model classes take, and the Composer setting
 # each sets
@@ -164,90 +168,6 @@ def _is_accepted(value, accepted_values):
                                      and value == accepted) for accepted in accepted_values)
 
 
-def _is_integer(value):
-    """Return True for an integer that is not a bool."""
-    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
-
-
-def _get_gpu_index(devices):
-    """
-    Return the GPU index that devices names ([i]), or None for one device of the accelerator's choosing ('auto' or 1, a
-    number of devices as in scvi-tools). Several devices (an integer above 1, -1 for all, or a longer list) raise
-    NotImplementedError; other values, 0 among them, a ValueError.
-    """
-    if (isinstance(devices, str) and devices == 'auto') or (_is_integer(devices) and devices == 1):
-        return None
-    asks_for_several = _is_integer(devices) and (devices > 1 or devices == -1)
-    lists_several = isinstance(devices, (list, tuple)) and len(devices) > 1
-    if asks_for_several or lists_several:
-        raise NotImplementedError(f"devices={devices!r} asks for several devices: training on one device only is "
-                                  "supported yet: use devices='auto', 1 or a list of one GPU index such as [0]")
-    if isinstance(devices, (list, tuple)) and len(devices) == 1 and _is_integer(devices[0]) and devices[0] >= 0:
-        return int(devices[0])
-    raise ValueError(f"devices must be 'auto', 1 (a number of devices, as in scvi-tools) or a list of one GPU index "
-                     f"such as [0], not {devices!r}")
-
-
-def _get_load_gpu_index(device):
-    """
-    Return the GPU index that load()'s device names (a non-negative int, or a str of digits, as in scvi-tools), or None
-    for 'auto'; other values raise a ValueError.
-    """
-    if isinstance(device, str) and device == 'auto':
-        return None
-    if isinstance(device, str) and device.isdigit():
-        return int(device)
-    if _is_integer(device) and device >= 0:
-        return int(device)
-    raise ValueError(f"device must be 'auto' or a GPU index such as 0, not {device!r}")
-
-
-def _get_device(accelerator, gpu_index, argument, value, index_format, cpu_values):
-    """
-    Return the device ('cpu' or 'cuda:<index>') for accelerator and gpu_index (None: the current GPU), which the
-    argument (train()'s devices or load()'s device) named with value; index_format writes a GPU index as that argument
-    takes it (e.g. '[{}]' for devices), and cpu_values are its values for the CPU (e.g. "devices='auto' or 1").
-    """
-    if _get_device_type(accelerator) == 'cpu':
-        if gpu_index is not None:
-            raise ValueError(f"{argument}={value!r} names a GPU, but the accelerator is the CPU: use {cpu_values}")
-        return 'cpu'
-    if gpu_index is None:
-        return f'cuda:{torch.cuda.current_device()}'
-    gpu_count = torch.cuda.device_count()
-    if gpu_index >= gpu_count:
-        # Name the valid indices: just the first on a one-GPU machine, else the range
-        first, last = index_format.format(0), index_format.format(gpu_count - 1)
-        valid = first if gpu_count == 1 else f'{first} to {last}'
-        raise ValueError(f"{argument}={value!r} names GPU {gpu_index}, but this machine has {gpu_count} CUDA "
-                         f"GPU{'s' if gpu_count > 1 else ''}: use {argument}={valid}, or {argument}='auto'")
-    return f'cuda:{gpu_index}'
-
-
-def _get_device_type(accelerator):
-    """
-    Return the device type ('cuda' or 'cpu') for accelerator: 'auto' takes a CUDA GPU if there is one, else the CPU with
-    a warning; 'gpu' or 'cuda' without a CUDA GPU raise a ValueError; scvi-tools' other accelerators
-    NotImplementedError.
-    """
-    if accelerator in ('gpu', 'cuda'):
-        if not torch.cuda.is_available():
-            raise ValueError(f"accelerator={accelerator!r} needs a CUDA GPU, but none is available: use "
-                             "accelerator='cpu' (or 'auto')")
-        return 'cuda'
-    if accelerator == 'cpu':
-        return 'cpu'
-    if accelerator == 'auto':
-        if torch.cuda.is_available():
-            return 'cuda'
-        warn("No CUDA GPU is available: using the CPU, which is much slower to train on. Pass accelerator='cpu' to use "
-             "the CPU without this warning")
-        return 'cpu'
-    if isinstance(accelerator, str):
-        raise NotImplementedError(f"accelerator={accelerator!r} is not supported yet: use 'auto', 'gpu' or 'cpu'")
-    raise ValueError(f"accelerator must be 'auto', 'gpu', 'cuda' or 'cpu', not {accelerator!r}")
-
-
 class _ComposerModel:
     """
     Base of the model classes: a Composer of the subclass's mode (_mode), built at construction with its model, and the
@@ -280,8 +200,11 @@ class _ComposerModel:
         # None until train() picks the CPU or GPU memory mode for the accelerator
         self._memory_mode = None if memory_mode is None else canonical_memory_mode(memory_mode)
         with _discard_composer_prints(), _keep_global_random_state(_cuda_devices_to_restore(uses_cuda=False)):
+            # None: the memory mode train() picks on this machine's default device ('GPU' with a CUDA GPU, else 'CPU'),
+            # so that building without a GPU does not warn about a GPU memory mode the user did not ask for
+            default_memory_mode = training_memory_mode(None, 'auto', default_device())
             self._composer = Composer(
-                adata, mode=self._mode, memory_mode=self._memory_mode or self._default_memory_mode(),
+                adata, mode=self._mode, memory_mode=self._memory_mode or default_memory_mode,
                 random_seed=settings.seed if random_seed is None else random_seed, outdir=None,
                 # A placeholder, so the creation check that an epoch has batches always passes: the batch size is
                 # train()'s argument, which configure_training checks then (the constructor has no batch_size to fix)
@@ -311,11 +234,6 @@ class _ComposerModel:
         """
         # __class__ is in a method's locals() when it calls super()
         return {name: value for name, value in arguments.items() if name not in ('self', 'adata', '__class__')}
-
-    @staticmethod
-    def _default_memory_mode():
-        """The memory mode the Composer is built with when none is given: 'GPU' with a CUDA GPU, else 'CPU'."""
-        return 'GPU' if torch.cuda.is_available() else 'CPU'
 
     @classmethod
     def _get_train_default(cls, name):
@@ -406,8 +324,8 @@ class _ComposerModel:
         if self._has_validation_split:
             training_settings['train_size'] = train_size
         self._check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
-        device = _get_device(accelerator, _get_gpu_index(devices), 'devices', devices, '[{}]', "devices='auto' or 1")
-        memory_mode = self._get_training_memory_mode(accelerator, device)
+        device = train_device(accelerator, devices)
+        memory_mode = training_memory_mode(self._memory_mode, accelerator, device)
         self._check_training_memory_mode_unchanged(memory_mode)
         # Cheap, and needed after load(), whose AnnData may hold labels the model was not trained on
         self._composer._check_training_labels()
@@ -522,24 +440,6 @@ class _ComposerModel:
         if checkpoint_epochs is not None and checkpoint_dir is None:
             raise ValueError("checkpoint_epochs saves weights to files, which need a folder: give checkpoint_dir, or "
                              "leave checkpoint_epochs=None")
-
-    def _get_training_memory_mode(self, accelerator, device):
-        """
-        The memory mode to train in on device: the one given at construction, or None's default ('GPU' on a GPU, 'CPU'
-        on the CPU). On the CPU a GPU memory mode raises with accelerator='cpu'; with 'auto' it fell back to the CPU one
-        (with a warning) when the Composer was built.
-        """
-        if torch.device(device).type == 'cuda':
-            return self._memory_mode or 'GPU'
-        if self._memory_mode is None:
-            return 'CPU'
-        if self._memory_mode in CPU_FALLBACK_MEMORY_MODES:
-            fallback = CPU_FALLBACK_MEMORY_MODES[self._memory_mode]
-            if accelerator == 'cpu':
-                raise ValueError(f"memory_mode={self._memory_mode!r} holds the data on a GPU, but accelerator='cpu': "
-                                 f"pass memory_mode={fallback!r} (or None) to the constructor, or train on a GPU")
-            return fallback
-        return self._memory_mode
 
     def get_latent_representation(self, adata=None, indices=None, give_mean=True, batch_size=None, return_dist=False,
                                   dataloader=None):
@@ -665,7 +565,7 @@ class _ComposerModel:
         _files.check_holds_save(dir_path, prefix)
         info = _files.read_info(dir_path, prefix)
         cls._check_saved_class(info['class'], dir_path)
-        device = _get_device(accelerator, _get_load_gpu_index(device), 'device', device, '{}', "device='auto'")
+        device = load_device(accelerator, device)
 
         # The model is restored from the save, not built again: no constructor, no new weights
         model = cls.__new__(cls)
@@ -741,7 +641,7 @@ class _ComposerModel:
     @property
     def device(self):
         """The device of the model's weights (the CPU until train() moves them)."""
-        return Composer._canonicalize_device(self._composer.device)
+        return canonical_device(self._composer.device)
 
     @property
     def train_indices(self):

@@ -51,6 +51,11 @@ from piano.core.config import (
 )
 # Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
 from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: F401
+from piano.core.devices import (
+    LOAD_MEMORY_MODE_FALLBACK_WARNING, MEMORY_MODE_FALLBACK_WARNING, TORCH_COMPILE_MODES, available_device,
+    available_memory_mode, canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device,
+    has_cpu_fallback, inference_num_workers, sampler_device,
+)
 from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics
 from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
 from piano.utils.preprocessing import _check_adata_has_layer, _get_counts_matrix
@@ -62,23 +67,6 @@ REMOVED_GENE_ARGUMENTS = ('n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavo
 
 # Cells per minibatch of get_latent_representation, unless given (exact scVI mode: scvi_mode.SCVI_INFERENCE_BATCH_SIZE)
 DEFAULT_INFERENCE_BATCH_SIZE = 4096
-
-# Memory mode used instead of each GPU memory mode when no CUDA GPU is available: the CPU mode with the same data layout
-CPU_FALLBACK_MEMORY_MODES = {'GPU': 'CPU', 'SparseGPU': 'SparseCPU'}
-# Warnings for that fallback, filled in with the memory mode asked for and the one used instead: the default one, for a
-# memory_mode argument, and the one of Composer.load, which has no memory_mode argument
-MEMORY_MODE_FALLBACK_WARNING = (
-    "memory_mode='{memory_mode}' needs a CUDA GPU, but none is available: using memory_mode='{fallback_memory_mode}' "
-    "on the CPU instead. Pass memory_mode='{fallback_memory_mode}' to use the CPU without this warning."
-)
-LOAD_MEMORY_MODE_FALLBACK_WARNING = (
-    "This Composer was saved with memory_mode='{memory_mode}', which needs a CUDA GPU, but none is available: using "
-    "memory_mode='{fallback_memory_mode}' on the CPU instead."
-)
-# torch.compile mode of the training step, by device type: 'max-autotune' benchmarks GPU kernels to pick the fastest;
-# on the CPU it was measured to give no faster epochs than 'default', only a longer compilation. A Composer only uses
-# these two device types
-TORCH_COMPILE_MODES = {'cuda': 'max-autotune', 'cpu': 'default'}
 
 # Error of Composer.load for pickled tensor bytes that hold more than tensor data
 TENSOR_BYTES_REFUSED_MESSAGE = (
@@ -522,14 +510,14 @@ class Composer():
         adatas = self._get_adata_list(adata)
         # The memory mode this machine can use: without a CUDA GPU, a GPU memory mode falls back with a warning, before
         # the settings are checked (num_workers is checked against the memory mode used)
-        memory_mode = self._get_usable_memory_mode(canonical_memory_mode(memory_mode))
+        memory_mode = available_memory_mode(canonical_memory_mode(memory_mode), MEMORY_MODE_FALLBACK_WARNING)
         # Every setting, checked by value alone, with the mode's defaults for those left as None. The creation notes
         # are warned after the AnnData checks below, so a creation that fails a data check does not warn first
         self._config, notes = build_config(sum(one.n_obs for one in adatas), **{**settings, 'memory_mode': memory_mode})
-        self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        self.device = default_device()
         # Without a GPU training runs on the CPU, so compiling it needs a C++ compiler
         if self.compile_model and self.device == 'cpu':
-            self._check_cpp_compiler()
+            check_cpp_compiler()
         self._init_pipeline_flags()
         self._init_data_config(adatas)
         self._check_same_training_genes()
@@ -558,78 +546,6 @@ class Composer():
         self.prepared_data = False
         self.prepared_model = False
         self.trained_model = False
-
-    def _fall_back_to_cpu_memory_mode(self, warning=MEMORY_MODE_FALLBACK_WARNING):
-        """
-        Without a CUDA GPU, switch a GPU memory mode to the CPU memory mode with the same data layout ('GPU' to 'CPU',
-        'SparseGPU' to 'SparseCPU'), with a warning. compile_model is kept: the training step is compiled on the CPU too.
-        warning is the text of the warning (see _get_usable_memory_mode). Used by Composer.load, whose Composer holds no
-        training AnnData.
-        """
-        memory_mode = self._get_usable_memory_mode(self.memory_mode, warning=warning)
-        self._config = self._config.replace(memory_mode=memory_mode)
-
-    @staticmethod
-    def _check_cpp_compiler():
-        """
-        Raise if torch finds no C++ compiler, which torch.compile needs to build the training step's CPU kernels. Uses
-        torch's own search (torch._inductor.config.cpp.cxx: $CXX, else g++, or clang++ on macOS; $CXX or cl on Windows),
-        which caches its result.
-        """
-        # Imported here: torch._inductor is slow to import and only needed when compiling on the CPU. The same search
-        # moved from codecache.cpp_compiler (torch 2.2 to 2.4) to cpp_builder.get_cpp_compiler (torch 2.5 and later)
-        try:
-            from torch._inductor.cpp_builder import get_cpp_compiler
-        except ImportError:
-            from torch._inductor.codecache import cpp_compiler as get_cpp_compiler
-        try:
-            get_cpp_compiler()
-        except RuntimeError as error:  # InvalidCxxCompiler, or a plain RuntimeError on Windows
-            raise RuntimeError(
-                f"compile_model=True compiles the training step on the CPU, which needs a C++ compiler, but torch found "
-                f"none ({error}). Install one (e.g. g++) or point the CXX environment variable to it, or pass "
-                f"compile_model=False (--compile_model False on the command line) to train without compiling."
-            ) from error
-
-    @staticmethod
-    def _get_usable_memory_mode(memory_mode, warning=MEMORY_MODE_FALLBACK_WARNING):
-        """
-        Return the memory mode to use on this machine for a canonical memory mode. Without a CUDA GPU, a GPU memory mode
-        falls back to the CPU memory mode with the same data layout ('GPU' to 'CPU', 'SparseGPU' to 'SparseCPU'), with a
-        warning; otherwise the memory mode is returned unchanged. warning is the text of the warning, with {memory_mode}
-        and {fallback_memory_mode} filled in; the default suits a memory_mode argument the user passed.
-        """
-        if torch.cuda.is_available() or memory_mode not in CPU_FALLBACK_MEMORY_MODES:
-            return memory_mode
-        fallback_memory_mode = CPU_FALLBACK_MEMORY_MODES[memory_mode]
-        warn(warning.format(memory_mode=memory_mode, fallback_memory_mode=fallback_memory_mode))
-        return fallback_memory_mode
-
-    @staticmethod
-    def _get_usable_device(device):
-        """
-        Return the device to use on this machine, as a string such as 'cpu', 'cuda' or 'cuda:1' (str(torch.device(device))).
-        None gives 'cuda' when a CUDA GPU is available and 'cpu' otherwise. Without a CUDA GPU, a CUDA device falls back to
-        the CPU with a warning.
-        """
-        if device is None:
-            return 'cuda' if torch.cuda.is_available() else 'cpu'
-        device = torch.device(device)
-        if device.type == 'cuda' and not torch.cuda.is_available():
-            warn(f"device='{device}' needs a CUDA GPU, but none is available: using device='cpu' instead.")
-            return 'cpu'
-        return str(device)
-
-    @staticmethod
-    def _canonicalize_device(device):
-        """
-        Return the device as a torch.device that compares equal to the same device given another way: a CUDA device
-        without an index ('cuda') is the current CUDA device, so 'cuda' and 'cuda:0' are the same device on most machines.
-        """
-        device = torch.device(device)
-        if device.type == 'cuda' and device.index is None and torch.cuda.is_available():
-            return torch.device('cuda', torch.cuda.current_device())
-        return device
 
     def _init_data_config(self, adatas):
         """Set the training AnnDatas, checked with their covariate columns for the settings, and empty encodings."""
@@ -1209,12 +1125,14 @@ class Composer():
             Only load files you trust: a pickle can run code when loaded. load refuses classes a Composer saved by save
             does not hold (pickle.UnpicklingError), but this is not a sandbox.
         """
-        device = Composer._get_usable_device(device)
+        device = available_device(default_device() if device is None else device)
         # Unpickle the tensors straight to the device, so a Composer pickled with its model on a GPU loads without one
         with open(path, 'rb') as f:
             pianist = _ComposerUnpickler(f, device).load()
-        if not torch.cuda.is_available() and pianist.memory_mode in CPU_FALLBACK_MEMORY_MODES:
-            pianist._fall_back_to_cpu_memory_mode(warning=LOAD_MEMORY_MODE_FALLBACK_WARNING)
+        if not torch.cuda.is_available() and has_cpu_fallback(pianist.memory_mode):
+            # Without a CUDA GPU, the CPU memory mode with the same data layout, with a warning; compile_model is kept
+            memory_mode = available_memory_mode(pianist.memory_mode, LOAD_MEMORY_MODE_FALLBACK_WARNING)
+            pianist._config = pianist._config.replace(memory_mode=memory_mode)
             # The pickled dataset builder was made for the GPU memory mode
             pianist._set_adataset_builder()
         # Set before load_model, so that it does not warn about moving the model to another device
@@ -1244,10 +1162,10 @@ class Composer():
             the random state are not saved, so the warm-up and the optimizer start again.
         """
         requested_device = device
-        device = self._get_usable_device(self.device if device is None else device)
+        device = available_device(self.device if device is None else device)
         # Only a device the user passed gets this warning: with device empty, the model moves only when the Composer's
         # device needs a GPU that is missing, which the fallback warning already explains
-        if requested_device is not None and self._canonicalize_device(device) != self._canonicalize_device(self.device):
+        if requested_device is not None and canonical_device(device) != canonical_device(self.device):
             warn(
                 f"load_model moves the model from device='{self.device}' to device='{device}'. Leave device empty to "
                 f"keep the model on the Composer's device."
@@ -1364,7 +1282,7 @@ class Composer():
 
         adataset = self._get_adataset(adata, memory_mode, checked=True)
         adata_loader = DataLoader(
-            adataset, batch_size=None, num_workers=self._get_num_workers(memory_mode),
+            adataset, batch_size=None, num_workers=inference_num_workers(self.num_workers, memory_mode),
             sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
         )
         # Only the model's passes run matmuls
@@ -1383,11 +1301,11 @@ class Composer():
         Return the memory mode to use for the memory_mode passed to get_latent_representation or get_counterfactual:
         None gives the Composer's memory mode, which was already resolved for this machine when the Composer was created or
         loaded; any other value is canonicalized and, without a CUDA GPU, falls back as at Composer creation (see
-        _get_usable_memory_mode).
+        devices.available_memory_mode).
         """
         if memory_mode is None:
             return self.memory_mode
-        return self._get_usable_memory_mode(canonical_memory_mode(memory_mode))
+        return available_memory_mode(canonical_memory_mode(memory_mode), MEMORY_MODE_FALLBACK_WARNING)
 
     def _check_model_is_ready(self):
         """
@@ -1635,7 +1553,7 @@ class Composer():
 
         adataset = self._get_adataset(adata, memory_mode, checked=True)
         adata_loader = DataLoader(
-            adataset, batch_size=None, num_workers=self._get_num_workers(memory_mode),
+            adataset, batch_size=None, num_workers=inference_num_workers(self.num_workers, memory_mode),
             sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
         )
         mask, counterfactuals = None, None  # Get reconstruction if covariates set to None
@@ -2138,14 +2056,15 @@ class Composer():
         given = {name: value for name, value in locals().items() if name != 'self' and value is not _NOT_GIVEN}
         self._check_training_settings_have_values(given)
         # The device is the live model's, not a setting
-        device = self._get_usable_device(given.pop('device')) if 'device' in given else self.device
+        device = available_device(given.pop('device')) if 'device' in given else self.device
 
         # Check everything before anything changes
         config = self._build_checked_config(given)
         self._check_training_device(device)
 
         # The model first, so a move that fails sets no setting
-        if self._is_other_device(device) and self.model is not None:
+        # Another device than the Composer's ('cuda' and the current 'cuda:<index>' are the same)
+        if canonical_device(device) != canonical_device(self.device) and self.model is not None:
             self._move_model_to_device(device)
         self.device = device
         self._set_config(config)
@@ -2158,7 +2077,8 @@ class Composer():
         fit to the cells and the memory mode. Changes nothing.
         """
         if 'memory_mode' in changes:
-            memory_mode = self._get_usable_memory_mode(canonical_memory_mode(changes['memory_mode']))
+            memory_mode = available_memory_mode(canonical_memory_mode(changes['memory_mode']),
+                                                MEMORY_MODE_FALLBACK_WARNING)
             self._check_training_settings_order(memory_mode)
             changes = {**changes, 'memory_mode': memory_mode}
         config = self._config.replace(**changes)
@@ -2180,9 +2100,9 @@ class Composer():
         Raise if device is a CUDA device this machine lacks, or if training would move to the CPU with compile_model
         and torch finds no C++ compiler (as at creation without a GPU).
         """
-        self._check_cuda_device_exists(device)
+        check_cuda_device_exists(device)
         if self.compile_model and torch.device(device).type == 'cpu' and torch.device(self.device).type != 'cpu':
-            self._check_cpp_compiler()
+            check_cpp_compiler()
 
     @staticmethod
     def _check_training_settings_have_values(given):
@@ -2212,24 +2132,9 @@ class Composer():
                 f"memory_mode='{self.memory_mode}': call configure_training(memory_mode=...) before initialize_features()"
             )
 
-    @staticmethod
-    def _check_cuda_device_exists(device):
-        """Raise if device is a CUDA device with an index this machine does not have (e.g. 'cuda:7' with one GPU)."""
-        device = torch.device(device)
-        n_gpus = torch.cuda.device_count()
-        if device.type == 'cuda' and device.index is not None and device.index >= n_gpus:
-            raise ValueError(
-                f"device='{device}' does not exist: this machine has {n_gpus} CUDA GPU(s), cuda:0 to cuda:{n_gpus - 1}: "
-                "pass one of them, or device='cuda' for the current one"
-            )
-
     def _has_training_dataset(self):
         """Return True if prepare_data built the training dataset (a loaded or copied Composer has none)."""
         return self.train_adataset is not None
-
-    def _is_other_device(self, device):
-        """Return True if device is another device than the Composer's ('cuda' and the current 'cuda:<index>' are the same)."""
-        return self._canonicalize_device(device) != self._canonicalize_device(self.device)
 
     def deepcopy_model(self):
         assert self.prepared_model
@@ -2323,7 +2228,7 @@ class Composer():
 
     def _get_subset_loader(self, indices, shuffle, drop_last, worker_init_fn, generator):
         """DataLoader over the given cells of the training dataset, in minibatches of batch_size."""
-        subset = SubsetAnnDataset(self.train_adataset, indices, device=self._get_sampler_device(self.memory_mode))
+        subset = SubsetAnnDataset(self.train_adataset, indices, device=sampler_device(self.memory_mode))
         return DataLoader(
             subset, batch_size=None, num_workers=self.num_workers,
             sampler=self._get_sampler(subset, batch_size=self.batch_size, samples_per_class=None, shuffle=shuffle, drop_last=drop_last, memory_mode=self.memory_mode),
@@ -2340,7 +2245,7 @@ class Composer():
         shuffling, torch's RandomSampler draws its own seed from it and permutes the cells with a generator of that seed.
         So the loader has no generator of its own, and no persistent workers (which would draw the base seed only once).
         """
-        subset = SubsetAnnDataset(self.train_adataset, indices, device=self._get_sampler_device(self.memory_mode))
+        subset = SubsetAnnDataset(self.train_adataset, indices, device=sampler_device(self.memory_mode))
         order = RandomSampler(subset) if shuffle else SequentialSampler(subset)
         return DataLoader(
             subset, batch_size=None, num_workers=self.num_workers,
@@ -2699,25 +2604,6 @@ class Composer():
             return ConcatAnnDataset(train_adatasets)
         return train_adatasets[0]
 
-    def _get_num_workers(self, memory_mode: Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed']) -> int:
-        """
-        Get the number of DataLoader workers for an inference loader over a dataset in memory_mode.
-
-        In a GPU memory mode this is 0, with a warning if the Composer has num_workers > 0; the Composer's num_workers is
-        not changed, so later queries in a CPU memory mode still use the workers.
-
-        :param memory_mode: The memory mode the dataset actually uses (after any CPU fallback).
-        :return: 0 in a GPU memory mode, otherwise the Composer's num_workers.
-        """
-        # GPU and SparseGPU datasets hold CUDA tensors, which forked worker processes cannot use
-        if memory_mode in ('GPU', 'SparseGPU') and self.num_workers > 0:
-            warn(
-                f"memory_mode='{memory_mode}' holds the data on the GPU, which worker processes cannot use: using "
-                f"num_workers=0 for this call instead of num_workers={self.num_workers}"
-            )
-            return 0
-        return self.num_workers
-
     def _get_sampler(
         self,
         adataset,
@@ -2732,16 +2618,11 @@ class Composer():
         return TensorBatchSampler(
             adataset,
             batch_size=batch_size,
-            device=self._get_sampler_device(memory_mode),
+            device=sampler_device(memory_mode),
             shuffle=shuffle,
             drop_last=drop_last,
             samples_per_class=samples_per_class,
         )
-
-    @staticmethod
-    def _get_sampler_device(memory_mode):
-        """Device of the minibatch indices: the GPU in the GPU memory modes when one is available, else the CPU."""
-        return 'cuda' if memory_mode in ("GPU", "SparseGPU") and torch.cuda.is_available() else 'cpu'
 
     def _get_warmup(
         self,

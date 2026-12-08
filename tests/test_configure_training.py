@@ -412,7 +412,8 @@ def test_move_to_the_cpu_checks_the_cpp_compiler_with_compile_model(monkeypatch)
     pianist.prepare_model()
     def check_cpp_compiler():
         raise RuntimeError('no C++ compiler')
-    monkeypatch.setattr(Composer, '_check_cpp_compiler', staticmethod(check_cpp_compiler))
+    # The name the Composer calls (imported from piano.core.devices)
+    monkeypatch.setattr('piano.utils.composer.check_cpp_compiler', check_cpp_compiler)
     before = get_settings(pianist)
     with pytest.raises(RuntimeError, match='no C\\+\\+ compiler'):
         pianist.configure_training(device='cpu')
