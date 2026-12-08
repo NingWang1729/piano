@@ -24,6 +24,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
+from piano.core.training_data import query_dataset
 
 UNLABELED = 'NA'  # A custom unlabeled value, instead of the default 'Unknown'
 BATCHES = ['a', 'b', UNLABELED, 'Unknown']  # 'Unknown' is an ordinary category when the unlabeled value is 'NA'
@@ -56,6 +57,15 @@ def make_composer(adata, memory_mode, outdir):
     return composer
 
 
+def training_adataset(composer, memory_mode):
+    # A new dataset over the Composer's training AnnDatas in memory_mode, as its latents without adata build it
+    return composer._data.build_dataset(memory_mode, composer._config, composer._encodings)
+
+
+def query_adataset(composer, adata, memory_mode):
+    return query_dataset(adata, memory_mode, composer._config, composer._encodings)
+
+
 def write_backed_adata(directory):
     # Backed mode reads counts from an .h5ad file, written to pytest's temporary folder
     path = directory / 'adata.h5ad'
@@ -85,23 +95,23 @@ def composer(tmp_path_factory):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 def test_training_dataset_uses_composer_unlabeled(composer, memory_mode):
-    adataset = composer._get_training_adataset(memory_mode)
+    adataset = training_adataset(composer, memory_mode)
     assert adataset.unlabeled == UNLABELED
 
 
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 def test_query_dataset_uses_composer_unlabeled(composer, memory_mode):
-    adataset = composer._get_adataset(make_adata(), memory_mode)
+    adataset = query_adataset(composer, make_adata(), memory_mode)
     assert adataset.unlabeled == UNLABELED
 
 
 def test_backed_datasets_use_composer_unlabeled(tmp_path):
     composer = make_composer(write_backed_adata(tmp_path), 'backed', tmp_path)
-    assert composer._get_training_adataset('backed').unlabeled == UNLABELED
+    assert training_adataset(composer, 'backed').unlabeled == UNLABELED
 
     query_directory = tmp_path / 'query'
     query_directory.mkdir()
-    assert composer._get_adataset(write_backed_adata(query_directory), 'backed').unlabeled == UNLABELED
+    assert query_adataset(composer, write_backed_adata(query_directory), 'backed').unlabeled == UNLABELED
 
 
 # ---------------------------------------------------------------------------
@@ -109,14 +119,14 @@ def test_backed_datasets_use_composer_unlabeled(tmp_path):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 def test_unlabeled_cells_encoded_as_zeros(composer, memory_mode):
-    assert_unlabeled_cells_are_zeros(composer._get_training_adataset(memory_mode))
-    assert_unlabeled_cells_are_zeros(composer._get_adataset(make_adata(), memory_mode))
+    assert_unlabeled_cells_are_zeros(training_adataset(composer, memory_mode))
+    assert_unlabeled_cells_are_zeros(query_adataset(composer, make_adata(), memory_mode))
 
 
 def test_unlabeled_cells_encoded_as_zeros_backed(tmp_path):
     composer = make_composer(write_backed_adata(tmp_path), 'backed', tmp_path)
-    assert_unlabeled_cells_are_zeros(composer._get_training_adataset('backed'))
+    assert_unlabeled_cells_are_zeros(training_adataset(composer, 'backed'))
 
     query_directory = tmp_path / 'query'
     query_directory.mkdir()
-    assert_unlabeled_cells_are_zeros(composer._get_adataset(write_backed_adata(query_directory), 'backed'))
+    assert_unlabeled_cells_are_zeros(query_adataset(composer, write_backed_adata(query_directory), 'backed'))

@@ -26,6 +26,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
+from piano.core.training_data import query_dataset
 
 N_CELLS = 40
 N_GENES = 20
@@ -87,7 +88,12 @@ def make_encoded_composer(adata, outdir, memory_mode='CPU', unlabeled='Unknown')
 def build_query_adataset(composer, adata, memory_mode):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        return composer._get_adataset(adata, memory_mode)
+        return query_dataset(adata, memory_mode, composer._config, composer._encodings)
+
+
+def build_training_adataset(composer, memory_mode):
+    # A new dataset over the Composer's training AnnDatas in memory_mode, as its latents without adata build it
+    return composer._data.build_dataset(memory_mode, composer._config, composer._encodings)
 
 
 def assert_encoding_has_only_labels(encoding, values, unlabeled='Unknown'):
@@ -170,7 +176,7 @@ def test_column_with_labels_in_another_training_adata_is_encoded(tmp_path):
     composer = make_encoded_composer([first, second], tmp_path)
     assert set(composer.obs_encoding_dict['batch']) == {'Unknown', 'a', 'b'}
 
-    aug_data = composer._get_training_adataset('CPU').datasets[0].aug_data.cpu().numpy()
+    aug_data = build_training_adataset(composer, 'CPU').datasets[0].aug_data.cpu().numpy()
     assert (aug_data == 0).all()
 
 
@@ -208,7 +214,7 @@ def test_missing_values_encoded_as_unlabeled(memory_mode, kind, tmp_path):
     encoding = composer.obs_encoding_dict['batch']
     assert_encoding_has_only_labels(encoding, train.obs['batch'])
 
-    assert_missing_cells_are_zeros(composer._get_training_adataset(memory_mode), encoding)
+    assert_missing_cells_are_zeros(build_training_adataset(composer, memory_mode), encoding)
     assert_missing_cells_are_zeros(build_query_adataset(composer, query, memory_mode), encoding)
 
 
@@ -232,7 +238,7 @@ def test_missing_values_encoded_as_custom_unlabeled_value(tmp_path):
     encoding = composer.obs_encoding_dict['batch']
     assert set(encoding) == {'NA', 'a', 'b'}
 
-    aug_data = composer._get_training_adataset('CPU').aug_data.cpu().numpy()
+    aug_data = build_training_adataset(composer, 'CPU').aug_data.cpu().numpy()
     values = composer.adata[0].obs['batch']
     assert (aug_data[values.isna().to_numpy()] == 0).all()
     assert (aug_data[(values == 'NA').to_numpy()] == 0).all()

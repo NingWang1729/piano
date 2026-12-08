@@ -24,6 +24,7 @@ import torch
 from scipy.sparse import csr_array, csr_matrix
 
 from piano import Composer
+from piano.core.training_data import query_dataset
 from piano.utils.data import to_stored_csr, to_stored_dense
 
 N_CELLS = 200
@@ -157,7 +158,7 @@ def test_counterfactuals_are_re_encoded_as_they_are(memory_mode, tmp_path):
     adata_cf = make_adata()
     adata_cf.X = pianist.get_counterfactual()
 
-    batch = pianist._get_adataset(adata_cf, memory_mode)[torch.arange(N_CELLS)].cpu()
+    batch = query_dataset(adata_cf, memory_mode, pianist._config, pianist._encodings)[torch.arange(N_CELLS)].cpu()
     assert torch.equal(batch[:, :N_GENES], torch.from_numpy(adata_cf.X.astype(np.float32)))
     assert pianist.get_latent_representation(adata_cf).shape == (N_CELLS, pianist.model.latent_size)
 

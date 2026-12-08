@@ -212,7 +212,7 @@ CONFIGS = [
     pytest.param('CPU', {'distribution': 'zinb'}, id='CPU-zinb-ksi-psi'),
     pytest.param('CPU', {'parameterization': 'mu-theta'}, id='CPU-nb-mu-theta'),
     pytest.param('CPU', {'distribution': 'zinb', 'parameterization': 'mu-theta'}, id='CPU-zinb-mu-theta'),
-    # Covariates stored as numpy and pandas objects
+    # Covariates whose obs values are numpy or pandas objects (int, bool), encoded as builtins
     pytest.param('CPU', {'categorical_covariate_keys': ['int_batch', 'flag', 'batch']}, id='CPU-int-bool-categorical'),
     pytest.param('SparseCPU', {'sparse_continuous_covariate_keys': [('drug', 'dose')]}, id='SparseCPU-sparse-continuous'),
     # scVI mode's model (EtudeSCVI, built from ModuleLists), with the batch as batch_key

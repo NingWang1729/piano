@@ -119,7 +119,7 @@ def test_layer_training_data_in_another_memory_mode_matches_x(tmp_path):
 
 
 def test_layer_composer_initializes_features_twice(tmp_path):
-    # run_pipeline calls initialize_features again, which rebuilds from the Composer's own AnnDatas (counts in X)
+    # run_pipeline calls initialize_features again, which keeps the prepared AnnDatas (counts in X) and rebuilds the dataset
     counts = make_counts()
     from_x = train_composer(make_x_adata(counts), tmp_path / 'x')
     from_layer = make_composer(make_layer_adata(counts), tmp_path / 'layer', layer='counts')

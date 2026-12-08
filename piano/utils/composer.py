@@ -26,7 +26,6 @@ import time
 from collections.abc import Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass, fields
-from functools import partial
 from typing import Callable, Iterable, Literal, NamedTuple, Union, List
 
 import anndata as ad
@@ -40,13 +39,12 @@ from tqdm import tqdm
 from piano._warnings import warn
 from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
-from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas, encode_sparse_continuous_covariates
-from piano.utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, SubsetAnnDataset, TensorBatchSampler
+from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
+from piano.utils.data import SubsetAnnDataset, TensorBatchSampler
 from piano.core.adata_checks import (
     categorical_argument, check_adata_memory_mode, check_exact_categorical_labels, check_is_anndata, check_one_adata,
-    check_query_adata, check_settings_fit_cells, check_training_adatas, class_sizes, format_unseen_values, query_obs,
-    unseen_categorical_values, unseen_sparse_categories, warn_missing_categorical_values,
-    warn_unseen_categorical_values, warn_unseen_sparse_categories,
+    check_query_adata, check_settings_fit_cells, check_training_adatas, format_unseen_values, query_obs,
+    unseen_categorical_values, unseen_sparse_categories, warn_unseen_categorical_values, warn_unseen_sparse_categories,
 )
 from piano.core.config import (
     LOSS_KEYS, Config, build_config, canonical_memory_mode, check_sparse_continuous_covariate_keys, variant_name,
@@ -57,13 +55,13 @@ from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: 
 from piano.core.devices import (
     LOAD_MEMORY_MODE_FALLBACK_WARNING, MEMORY_MODE_FALLBACK_WARNING, TORCH_COMPILE_MODES, available_device,
     available_memory_mode, canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device,
-    has_cpu_fallback, inference_num_workers, sampler_device,
+    has_cpu_fallback, inference_num_workers,
 )
 from piano.core.random_state import loader_generator, seed_everything, seed_worker, seeded_cpu_generator
 from piano.core.torch_settings import matmul_precision, scvi_tools_backend_settings, set_deterministic
+from piano.core.training_data import Encodings, TrainingData, encode_covariates, query_dataset, sampler_device
 from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics
 from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
-from piano.utils.preprocessing import _get_counts_matrix
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
@@ -85,7 +83,7 @@ TENSOR_BYTES_REFUSED_MESSAGE = (
 # GPU), and for scVI mode (EtudeSCVI) in every memory mode and distribution. A new type stored in a Composer (or a new layer class of its model) must be added here, else load refuses it
 _COMPOSER_PICKLE_GLOBALS = frozenset({
     # Python: getattr rebuilds the model's bound methods (see _get_pickled_model_method)
-    ('builtins', 'getattr'), ('collections', 'OrderedDict'), ('functools', 'partial'),
+    ('builtins', 'getattr'), ('collections', 'OrderedDict'),
     # numpy arrays and scalars
     ('numpy', 'dtype'), ('numpy', 'ndarray'), ('numpy._core.multiarray', '_reconstruct'),
     ('numpy._core.multiarray', 'scalar'),
@@ -98,8 +96,8 @@ _COMPOSER_PICKLE_GLOBALS = frozenset({
     # The Composer's settings (Composer._config)
     ('piano.core.config', 'Config'), ('piano.core.config', 'ModelConfig'), ('piano.core.config', 'DataConfig'),
     ('piano.core.config', 'TrainingConfig'), ('piano.core.config', 'OutputConfig'),
-    ('piano.utils.data', 'AnnDataset'), ('piano.utils.data', 'SparseGPUAnnDataset'),
-    ('piano.utils.data', 'SparseCPUAnnDataset'), ('piano.utils.data', 'BackedAnnDataset'),
+    # The Composer's encodings (Composer._encodings); its training data (Composer._data) is never pickled
+    ('piano.core.training_data', 'Encodings'),
     # torch tensors (torch.storage._load_from_bytes is replaced by _ComposerUnpickler._load_tensor_bytes)
     ('torch._utils', '_rebuild_tensor_v2'), ('torch._utils', '_rebuild_parameter'),
     ('torch.storage', '_load_from_bytes'),
@@ -232,19 +230,15 @@ def _check_no_removed_gene_arguments(arguments):
 @dataclass(frozen=True)
 class ModelSpec:
     """
-    What a model factory needs to build a Composer's model: the sizes known only from the data, and the model settings.
-    A mode gives a factory rather than a model instance, as the genes, batches and covariates are known only from the
-    data, and exact scVI mode draws the initial weights at a fixed point after seeding. The Composer fills the spec in
-    prepare_model, after initialize_features, without drawing random numbers, so the factory draws the initial weights
-    at the same point of the seeded generator as before.
+    What a model factory needs to build a Composer's model: the encodings, whose sizes are known only from the data, and
+    the model settings. A mode gives a factory rather than a model instance, as the genes, batches and covariates are
+    known only from the data, and exact scVI mode draws the initial weights at a fixed point after seeding. The Composer
+    fills the spec in prepare_model, after initialize_features, without drawing random numbers, so the factory draws the
+    initial weights at the same point of the seeded generator as before.
     """
-    # Number of genes
-    input_size: int
-    # Number of encoded categories of each categorical covariate, in categorical_covariate_keys order (in scVI mode the
-    # batch first, as _init_data_config puts it there)
-    n_categories: tuple[int, ...]
-    n_continuous_covariate_dims: int
-    n_sparse_continuous_covariate_dims: int
+    # The encodings of the training data (initialize_features): the genes and the sizes of the covariate columns, with
+    # the categorical covariates in categorical_covariate_keys order (in scVI mode the batch first)
+    encodings: Encodings
     # The Composer's model kwargs, updated by prepare_model's keyword arguments
     model_kwargs: dict
     # PIANO mode's NB parameterization ('ksi-psi' or 'mu-theta'), used only by build_etude
@@ -258,26 +252,14 @@ class ModelSpec:
     # Exact scVI mode: build the model as scvi-tools does, used only by build_etude_scvi
     exact: bool
 
-    # The two sizes below must match the Composer's attributes of the same names, set by initialize_features
-
-    @property
-    def n_categorical_covariate_dims(self):
-        """Number of one-hot columns of all categorical covariates together."""
-        return sum(self.n_categories)
-
-    @property
-    def n_total_covariate_dims(self):
-        """Number of covariate columns of a cell: one-hot categorical, continuous and sparse continuous."""
-        return self.n_categorical_covariate_dims + self.n_continuous_covariate_dims + self.n_sparse_continuous_covariate_dims
-
 
 def build_etude(spec):
     """PIANO's model for the spec: Etude, or EtudeMuTheta for the mu-theta parameterization."""
     model_kwargs = {
         **spec.model_kwargs,
-        'n_categorical_covariate_dims': spec.n_categorical_covariate_dims,
-        'n_total_covariate_dims': spec.n_total_covariate_dims,
-        'input_size': spec.input_size,
+        'n_categorical_covariate_dims': spec.encodings.n_categorical_dims,
+        'n_total_covariate_dims': spec.encodings.n_total_dims,
+        'input_size': len(spec.encodings.var_names),
     }
     # The parameterization is checked at Composer creation, so the lookup finds its model
     models = {'ksi-psi': Etude, 'mu-theta': EtudeMuTheta}
@@ -291,16 +273,17 @@ def build_etude_scvi(spec):
     as scvi-tools), the distribution and the dispersion.
     """
     model_kwargs = spec.model_kwargs
+    n_categories = spec.encodings.n_categories
     if spec.has_batch_column:
-        n_batch, n_cats_per_cov = spec.n_categories[0], spec.n_categories[1:]
+        n_batch, n_cats_per_cov = n_categories[0], n_categories[1:]
     else:
-        n_batch, n_cats_per_cov = 1, spec.n_categories
+        n_batch, n_cats_per_cov = 1, n_categories
     # Exact scVI mode's module keeps scvi-tools' random draws and order of operations
     model_class = ExactEtudeSCVI if spec.exact else EtudeSCVI
     return model_class(
-        spec.input_size, n_batch, n_cats_per_cov, n_hidden=model_kwargs['n_hidden'],
+        len(spec.encodings.var_names), n_batch, n_cats_per_cov, n_hidden=model_kwargs['n_hidden'],
         latent_size=model_kwargs['latent_size'], n_layers=model_kwargs['n_layers'], dropout_rate=model_kwargs['dropout_rate'],
-        distribution=model_kwargs['distribution'], n_continuous_cov=spec.n_continuous_covariate_dims,
+        distribution=model_kwargs['distribution'], n_continuous_cov=spec.encodings.n_continuous_dims,
         dispersion=spec.dispersion, has_batch_column=spec.has_batch_column,
     )
 
@@ -332,15 +315,6 @@ TRAINING_PLANS = {
 # of the training AnnDatas before each training of the model classes (TRAINING_LABEL_CHECKS)
 ADATA_CHECKS = {'scvi-exact': (check_one_adata, check_exact_categorical_labels)}
 TRAINING_LABEL_CHECKS = {'scvi-exact': (check_exact_categorical_labels,)}
-
-
-class _Encodings(NamedTuple):
-    """
-    The training encodings the AnnData checks read (piano.core.adata_checks): categorical (the Composer's
-    obs_encoding_dict) and sparse (its sparse_continuous_covariates_dict).
-    """
-    categorical: dict
-    sparse: dict
 
 
 class Composer():
@@ -570,27 +544,16 @@ class Composer():
         self.trained_model = False
 
     def _init_data_config(self, adatas):
-        """Set the training AnnDatas (already checked) and empty encodings."""
-        self.adata = adatas
-        # The caller's AnnDatas, until initialize_features replaces them by the Composer's own (counts in X)
-        self._holds_own_training_adatas = False
-
-        # Encodings
-        self.obs_encoding_dict = {}
-        self.obs_decoding_dict = {}
-        self.sparse_continuous_covariates_dict = {}
-
-        # Objects
-        self.counterfactual_categorical_covariates = None
-        self.counterfactual_covariates = None
-        self.categorical_mask = None
-        self.train_adataset = None
+        """Set the training data (the AnnDatas, already checked) and no encodings yet."""
+        # The caller's AnnDatas, until initialize_features replaces them by the AnnDatas training reads (counts in X)
+        self._data = TrainingData(adatas)
+        # Set by initialize_features; the encoding attributes (obs_encoding_dict, var_names, ...) read them
+        self._encodings = None
         self.train_adata_loader = None
 
     def _init_results(self):
         """Set what building and training the model fill in: none yet."""
         self.model = None
-        self.var_names = None  # Set by initialize_features
         self.checkpoint_path = None
         self.best_epoch = None  # Set by training: the best epoch, as a number of epochs trained (1-based)
         # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
@@ -602,26 +565,36 @@ class Composer():
         Raise if the training settings of config do not fit the training AnnDatas' cells (check_settings_fit_cells). Run
         at creation, at every change of settings while the AnnDatas are held, and when training starts.
         """
-        n_cells = sum(adata.n_obs for adata in self.adata)
         # Classes are counted only for stratified sampling, the only reader of their sizes
         sizes = None
         if config.data.samples_per_class is not None:
-            sizes = class_sizes(self.adata, config.data.stratify_column)
-        check_settings_fit_cells(config, n_cells, sizes)
+            sizes = self._data.class_sizes(config.data.stratify_column)
+        check_settings_fit_cells(config, self._data.n_cells, sizes)
 
-    def _get_encodings(self):
-        """The Composer's training encodings (from initialize_features) as the AnnData checks read them."""
-        return _Encodings(categorical=self.obs_encoding_dict, sparse=self.sparse_continuous_covariates_dict)
+    @property
+    def adata(self):
+        """
+        The training AnnDatas (the AnnDatas training reads after initialize_features); None on a loaded or copied
+        Composer.
+        """
+        return None if self._data is None else self._data.adatas
+
+    @property
+    def train_adataset(self):
+        """The training dataset prepare_data built and keeps; None before it, and on a loaded or copied Composer."""
+        if not self._has_training_dataset():
+            return None
+        return self._data.kept_dataset()
 
     def _state_without_data(self):
         """
-            Returns a shallow copy of the Composer's attributes without the training AnnDatas and their dataset and
-            loader. Used for both pickling (__getstate__) and copying (__copy__, __deepcopy__).
+            Returns a shallow copy of the Composer's attributes without the training data (the AnnDatas and their
+            dataset) and loader. Used for both pickling (__getstate__) and copying (__copy__, __deepcopy__).
         """
         state = self.__dict__.copy()
 
         # Remove large adata objects to reduce pickle size
-        for _ in ['adata', 'train_adataset', 'train_adata_loader']:
+        for _ in ['_data', 'train_adata_loader']:
             state[_] = None
 
         # Model weights are already and only saved in model_checkpoint.pt
@@ -690,8 +663,6 @@ class Composer():
             # Without a CUDA GPU, the CPU memory mode with the same data layout, with a warning; compile_model is kept
             memory_mode = available_memory_mode(pianist.memory_mode, LOAD_MEMORY_MODE_FALLBACK_WARNING)
             pianist._config = pianist._config.replace(memory_mode=memory_mode)
-            # The pickled dataset builder was made for the GPU memory mode
-            pianist._set_adataset_builder()
         # Without a model, the device it will be built on; a model's tensors were unpickled to the device already, so
         # load_model does not warn about moving it to another device
         if pianist.model is None:
@@ -838,19 +809,19 @@ class Composer():
             # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
             check_query_adata(adata, self._config, self.var_names, memory_mode)
             warn_unseen_sparse_categories(
-                unseen_sparse_categories(adata, self._config, self._get_encodings()),
+                unseen_sparse_categories(adata, self._config, self._encodings),
                 "their cells are encoded as zeros in every column of this covariate, i.e. as untreated; the latent "
                 "representation does not use covariates, so it is not affected",
             )
             # E.g. the batch of a new dataset mapped onto a trained reference: the encoder sees the counts alone
             warn_unseen_categorical_values(
-                unseen_categorical_values(query_obs(adata, memory_mode), self._config, self._get_encodings()),
+                unseen_categorical_values(query_obs(adata, memory_mode), self._config, self._encodings),
                 self._config,
                 f"their cells are encoded as unlabeled ('{self.unlabeled}': zeros in every column of this covariate); the "
                 "latent representation does not use covariates, so it is not affected",
             )
 
-        adataset = self._get_adataset(adata, memory_mode, checked=True)
+        adataset = self._inference_dataset(adata, memory_mode)
         adata_loader = DataLoader(
             adataset, batch_size=None, num_workers=inference_num_workers(self.num_workers, memory_mode),
             sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
@@ -1029,9 +1000,8 @@ class Composer():
         if adata is not None:
             # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
             check_query_adata(adata, self._config, self.var_names, memory_mode)
-            encodings = self._get_encodings()
-            unseen = unseen_sparse_categories(adata, self._config, encodings)
-            unseen_categorical = unseen_categorical_values(query_obs(adata, memory_mode), self._config, encodings)
+            unseen = unseen_sparse_categories(adata, self._config, self._encodings)
+            unseen_categorical = unseen_categorical_values(query_obs(adata, memory_mode), self._config, self._encodings)
             # Both checks raise before any warning, and before the query dataset is built (e.g. copied to the GPU)
             self._check_unseen_sparse_categories_not_used(unseen, covariates)
             self._check_unseen_categorical_values_not_used(unseen_categorical, covariates)
@@ -1043,7 +1013,7 @@ class Composer():
                 "their original value is replaced by the counterfactual values in covariates, so it is not used",
             )
 
-        adataset = self._get_adataset(adata, memory_mode, checked=True)
+        adataset = self._inference_dataset(adata, memory_mode)
         adata_loader = DataLoader(
             adataset, batch_size=None, num_workers=inference_num_workers(self.num_workers, memory_mode),
             sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
@@ -1298,88 +1268,60 @@ class Composer():
     # ======================
     # Plumbing: Internal API
     # ======================
-    def _is_sharing_counts(self, adata):
+    def _set_training_adatas(self, adatas):
         """
-        Return True if the Composer can use the counts of training AnnData adata as they are instead of copying them:
-        an in-memory AnnData (not backed, not a view), unless copy_adata is True. Its genes are always the training genes,
-        in the same order (the Composer trains on all of them).
+        Set new training AnnDatas (the model classes' load()): a TrainingData over adatas, prepared for training
+        (_prepare_training_adatas), so train() prepares the data again.
         """
-        # A view re-slices its parent on every read and follows edits to it, so it is copied (materialized)
-        return not (self.copy_adata or self.memory_mode == 'backed' or adata.is_view)
+        self._data = TrainingData(adatas)
+        self._prepare_training_adatas()
 
-    def _build_training_adata(self, adata, layer):
+    def _prepare_training_adatas(self):
         """
-        Return the Composer's own AnnData for in-memory training AnnData adata, with only X, obs and var. X holds adata's
-        counts (adata.X, or adata.layers[layer] if layer is not None): shared with adata if _is_sharing_counts, else copied.
+        Make the AnnDatas training reads from the caller's, once (TrainingData.prepare_adatas), in the Composer's memory
+        mode. A kept training dataset is now stale, so it is dropped and train() prepares the data again.
         """
-        # Each dataset stores its own copy of the counts (to_stored_dense, to_stored_csr), so training never changes them
-        counts = _get_counts_matrix(adata, layer)
-        X = counts if self._is_sharing_counts(adata) else counts.copy()
-        # obs and var are always the Composer's own: SparseCPU datasets read obs on every batch, so caller edits must not reach them
-        return ad.AnnData(X=X, obs=adata.obs.copy(), var=adata.var.copy())
-
-    def _set_training_adatas(self, adatas, layer):
-        """
-        Set the training AnnDatas from adatas: as given in backed mode, else the Composer's own in-memory AnnDatas
-        (_build_training_adata), their counts read from layer (None: X). Any prepared training dataset is then stale, so
-        prepared_data becomes False and train() prepares the data again.
-        """
+        data_config = self._config.data
+        self._data.prepare_adatas(data_config.layer, data_config.copy_adata, data_config.memory_mode)
+        self._data.drop_dataset()
+        self._data.set_memory_mode(data_config.memory_mode)
         self.prepared_data = False
-        if self.memory_mode == 'backed':
-            self.adata = list(adatas)
-            return
-        self.adata = [self._build_training_adata(adata, layer) for adata in adatas]
-        self._holds_own_training_adatas = True
 
     def initialize_features(self):
         """
-        Fix the training genes, all genes of the training AnnDatas (the same in each, checked at creation), set the
-        training AnnDatas (_set_training_adatas), and encode the covariates.
+        Initialize the model's inputs from the training AnnDatas:
+        - the training genes: all genes of the training AnnDatas, the same in each (checked at creation);
+        - the AnnDatas training reads, with the counts in X (TrainingData.prepare_adatas, once);
+        - the covariate encodings: the index of each category of the categorical covariates, and of each category of the
+          sparse continuous covariates.
+        prepare_model() builds the network to these sizes, and prepare_data() reads these AnnDatas. Calling it again
+        keeps the prepared AnnDatas and drops the training dataset, so the next prepare_data() builds it again. While
+        the Composer holds the training AnnDatas it prepared, copy_adata and layer cannot change (a Composer from
+        Composer.load holds none, so its layer, which queries use, can still change). Returns None.
         """
         print(f'Preparing data with all {self.adata[0].n_vars} genes of the training data')
-        # A copy in the first AnnData's gene order, which saving the model needs (var_names.to_series()); backed datasets
-        # read these genes in this order (BackedAnnDataset.set_var_subset)
-        self.var_names = self.adata[0].var_names.copy()
-        # The caller's AnnDatas hold the counts in the layer; the Composer's own, from an earlier call, in X
-        self._set_training_adatas(self.adata, None if self._holds_own_training_adatas else self.layer)
-        self.input_size = len(self.var_names)
+        self._prepare_training_adatas()
 
-        # Encode covariates
-        obs_list = [_.obs for _ in self.adata]
         # exact scVI mode numbers the categories as scvi-tools does (pandas' category order), on its single AnnData
         encode = encode_categorical_covariates_as_pandas if self.exact else encode_categorical_covariates
-        self.counterfactual_categorical_covariates, self.obs_encoding_dict, self.obs_decoding_dict = encode(obs_list, self.categorical_covariate_keys, self.unlabeled)
-        self.sparse_continuous_covariates_dict = encode_sparse_continuous_covariates(obs_list, self.sparse_continuous_covariate_keys)
-
-        # Save number of covariate dimensions
-        self.n_categorical_covariate_dims = int(np.sum([max(self.obs_encoding_dict[_].values()) + 1 for _ in self.categorical_covariate_keys]))
-        self.n_continuous_covariate_dims = len(self.continuous_covariate_keys)
-        # Implementation details: self.sparse_continuous_covariate_keys is a list of pairs (category column, value column); the dict maps the category column to (n_categories, encoding_dict)
-        self.n_sparse_continuous_covariate_dims = int(np.sum([self.sparse_continuous_covariates_dict[_[0]][0] for _ in self.sparse_continuous_covariate_keys]))
-        self.n_total_covariate_dims = int(self.n_categorical_covariate_dims + self.n_continuous_covariate_dims + self.n_sparse_continuous_covariate_dims)
-
-        # Save counterfactual covariates
-        self.counterfactual_covariates = np.pad(self.counterfactual_categorical_covariates, (0, self.n_continuous_covariate_dims + self.n_sparse_continuous_covariate_dims))  # Padding ensures the dimensions are the same, with zeros for the continuous covariates
-        self.categorical_mask = np.concatenate([
-            np.zeros(self.n_categorical_covariate_dims, dtype=np.float32),        # Replace these by setting mask values to 0
-            np.ones(self.n_continuous_covariate_dims, dtype=np.float32),          # Keep these by setting mask values to 1
-            np.ones(self.n_sparse_continuous_covariate_dims, dtype=np.float32)    # Keep these by setting mask values to 1
-        ])  # Implementation details: covariates_used = original_covariates * mask + replacement * (1 - mask), so categoricals mask values are zeros for replacing the originals
+        self._encodings = encode_covariates(self.adata, self._config, encode)
         self.initialized_features = True
         print(f"Encoding covariates with: {self.obs_encoding_dict, self.sparse_continuous_covariates_dict}")
 
-        return self.initialized_features
-
     def prepare_data(self):
+        """
+        Build the training dataset in the Composer's memory mode, once: it is kept, and later calls return it until
+        initialize_features (or new training AnnDatas) makes it stale.
+        """
         if not self.initialized_features:
             print("Warning: Features not initialized. Calling self.initialize_features()")
             self.initialize_features()
 
         print(f'Preparing training data using {len(self.adata)} adatas: {self.adata}', flush=True)
-        self.train_adataset = self._build_training_adataset(self.memory_mode)
+        train_adataset = self._data.dataset(self._config, self._encodings)
         self.prepared_data = True
 
-        return self.train_adataset
+        return train_adataset
 
     def prepare_model(self, **model_kwargs):
         """
@@ -1431,10 +1373,7 @@ class Composer():
     def _get_model_spec(self, model_kwargs):
         """The ModelSpec of the encoded training data (initialize_features) and the given model kwargs."""
         return ModelSpec(
-            input_size=self.input_size,
-            n_categories=tuple(int(max(self.obs_encoding_dict[key].values())) + 1 for key in self.categorical_covariate_keys),
-            n_continuous_covariate_dims=self.n_continuous_covariate_dims,
-            n_sparse_continuous_covariate_dims=self.n_sparse_continuous_covariate_dims,
+            encodings=self._encodings,
             model_kwargs=model_kwargs,
             parameterization=self.parameterization,
             dispersion=self.dispersion,
@@ -1508,19 +1447,20 @@ class Composer():
                                                 MEMORY_MODE_FALLBACK_WARNING)
             self._check_training_settings_order(memory_mode)
             changes = {**changes, 'memory_mode': memory_mode}
+        self._check_data_settings_order(changes)
         config = self._config.replace(**changes)
-        if self.adata is not None:
+        if self._data is not None:
             self._check_settings_fit_cells(config)
             for index, adata in enumerate(self.adata):
                 check_adata_memory_mode(adata, index, config.data.memory_mode)
         return config
 
     def _set_config(self, config):
-        """Set the Composer's Config, already checked; the dataset builder follows a new memory mode (as after load)."""
+        """Set the Composer's Config, already checked; the training data follow a new memory mode."""
         changes_memory_mode = config.data.memory_mode != self.memory_mode
         self._config = config
-        if changes_memory_mode:
-            self._set_adataset_builder()
+        if changes_memory_mode and self._data is not None:
+            self._data.set_memory_mode(config.data.memory_mode)
 
     def _check_training_device(self, device):
         """
@@ -1559,9 +1499,25 @@ class Composer():
                 f"memory_mode='{self.memory_mode}': call configure_training(memory_mode=...) before initialize_features()"
             )
 
+    def _check_data_settings_order(self, changes):
+        """
+        Raise if changes give copy_adata or layer a new value after initialize_features() prepared the training
+        AnnDatas: they are prepared once, so the new value would have no effect on them.
+        """
+        if self._data is None or not self._data.has_prepared_adatas():
+            return
+        data_config = self._config.data
+        for name in ('copy_adata', 'layer'):
+            if name in changes and changes[name] != getattr(data_config, name):
+                raise ValueError(
+                    f"{name} cannot change after initialize_features(), which prepared the training AnnDatas with "
+                    f"{name}={getattr(data_config, name)!r}: set {name} before initialize_features(), or create a new "
+                    f"Composer with {name}={changes[name]!r}"
+                )
+
     def _has_training_dataset(self):
         """Return True if prepare_data built the training dataset (a loaded or copied Composer has none)."""
-        return self.train_adataset is not None
+        return self._data is not None and self._data.has_dataset()
 
     def deepcopy_model(self):
         assert self.prepared_model
@@ -1577,7 +1533,7 @@ class Composer():
         keep the default there.
         """
         # The settings may have changed where the cells were not checked (e.g. while no training AnnData was attached)
-        if self.adata is not None:
+        if self._data is not None:
             self._check_settings_fit_cells(self._config)
         with matmul_precision(self.matmul_precision):
             return self._get_training_plan().train(self, early_stopping_metric)
@@ -1882,74 +1838,34 @@ class Composer():
     # ======================
     # Internal utilities
     # ======================
-    def _get_adataset(
-        self,
-        adata=None,
-        memory_mode: Union[Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'] | None] = None,
-        checked: bool = False,
-    ):
+    def _inference_dataset(self, adata, memory_mode):
         """
-        Dataset over adata (the training data if None) in memory_mode. checked=True skips the query checks, which the
-        caller has already run with check_query_adata.
+        The dataset get_latent_representation and get_counterfactual run on, in memory_mode: over the training
+        AnnDatas if adata is None (_training_dataset), else over query adata, which the caller has already checked with
+        check_query_adata (query_dataset).
         """
         if not self.initialized_features:
             print("Warning: Features not initialized. Calling self.initialize_features()")
             self.initialize_features()
-
-        if memory_mode is None:
-            memory_mode = self.memory_mode
         if adata is None:
-            return self._get_training_adataset(memory_mode)
+            return self._training_dataset(memory_mode)
+        return query_dataset(adata, memory_mode, self._config, self._encodings)
 
-        if not checked:
-            check_query_adata(adata, self._config, self.var_names, memory_mode)
-        # After the checks, so a query that raises does not also warn
-        warn_missing_categorical_values(adata, 'query', self._config)
-
-        # Update memory mode
-        prev_memory_mode = self.memory_mode
-        self._set_adataset_builder(memory_mode)
-
-        # Update data
-        # The builder binds the Composer's stratify_column for training; queries override it with None, since only
-        # training samples by class, and a query may lack the column or hold NaN in it
-        if memory_mode != 'backed':
-            if self.layer is not None:
-                # The builders read counts from X: an AnnData whose X is the query's layer, not copied (the builders copy
-                # it). obs and var stay the caller's, as for a query without a layer: the query dataset lives only for this call
-                adata = ad.AnnData(X=_get_counts_matrix(adata, self.layer), obs=adata.obs, var=adata.var)
-            if not (len(adata.var_names) == len(self.var_names) and (adata.var_names == self.var_names).all()):
-                # _adataset_builder copies X (the query's layer, if any), so passing in a subset view is necessary and sufficient
-                warn("adata has other genes than the model's, or another order: only the model's genes "
-                     "(var_names), in its order, are used")
-                adata = adata[:, self.var_names]
-            adataset = self._adataset_builder(adata, stratify_column=None)
-        else:
-            adataset = self._adataset_builder(adata, stratify_column=None)
-            adataset.set_var_subset(self.var_names)
-
-        # Reset memory mode
-        self._set_adataset_builder(prev_memory_mode)
-
-        return adataset
-
-    def _get_training_adataset(
-        self,
-        memory_mode: Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'],
-    ):
+    def _training_dataset(self, memory_mode):
         """
         Dataset over all training AnnDatas, in the order passed, for memory_mode. The training dataset is reused in the
-        training memory mode; another memory mode builds a new dataset on each call rather than storing a second copy.
+        training memory mode; otherwise a new dataset is built on each call rather than keeping a second copy (or
+        keeping one before prepare_data).
         """
         self._check_training_adata_kept()
-        if self.train_adataset is not None and memory_mode == self.memory_mode:
+        if memory_mode == self.memory_mode and self._has_training_dataset():
             print(f"Loading train adataset")
             return self.train_adataset
 
         # Only the memory mode is checked again: the counts were checked when the Composer was created
         for index, adata in enumerate(self.adata):
             check_adata_memory_mode(adata, index, memory_mode)
-        return self._build_training_adataset(memory_mode)
+        return self._data.build_dataset(memory_mode, self._config, self._encodings)
 
     def _check_training_adata_kept(self):
         """Raise if this Composer has no training AnnDatas, so that adata=None has no cells to use."""
@@ -1960,32 +1876,6 @@ class Composer():
                 "This Composer holds no training AnnData: Composer.save/load and copies of a Composer do not keep it; "
                 "pass adata to get_latent_representation / get_counterfactual"
             )
-
-    def _build_training_adataset(
-        self,
-        memory_mode: Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'],
-    ):
-        """
-        Build one dataset over all training AnnDatas (self.adata), in the order passed, using memory_mode. The dataset
-        builder is set for memory_mode only while building, and the Composer's builder is restored afterwards.
-        """
-        prev_memory_mode = self.memory_mode
-        self._set_adataset_builder(memory_mode)
-
-        # One dataset per training AnnData; backed datasets read only the training genes
-        train_adatasets = []
-        for adata in self.adata:
-            adataset = self._adataset_builder(adata)
-            if memory_mode == 'backed':
-                adataset.set_var_subset(var_subset=self.var_names)
-            train_adatasets.append(adataset)
-
-        # Reset memory mode
-        self._set_adataset_builder(prev_memory_mode)
-
-        if len(train_adatasets) > 1:
-            return ConcatAnnDataset(train_adatasets)
-        return train_adatasets[0]
 
     def _get_sampler(
         self,
@@ -2014,49 +1904,6 @@ class Composer():
     ):
         """PIANO mode's KL or adversary weight at a minibatch of an epoch (PianoTrainingPlan._get_warmup)."""
         return PianoTrainingPlan._get_warmup(epoch, batch_idx, n_batches, min_weight, max_weight, n_annealing_epochs)
-
-    def _set_adataset_builder(
-        self,
-        memory_mode: Union[Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'] | None] = None,
-    ):
-        """
-        Parameters
-        ----------
-        memory_mode : Union[Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'] | None], optional
-            If None, uses self.memory mode (by default)
-
-        Raises
-        ------
-        NotImplementedError
-            Only supports GPU, SparseGPU, 'SparseCPU', CPU, and backed memory modes
-        """
-
-        if memory_mode is None:
-            memory_mode = self.memory_mode
-
-        adataset_kwargs = dict(
-            memory_mode=memory_mode,
-            unlabeled=self.unlabeled,  # The datasets otherwise default to 'Unknown'
-            categorical_covariate_keys=self.categorical_covariate_keys,
-            continuous_covariate_keys=self.continuous_covariate_keys,
-            obs_encoding_dict=self.obs_encoding_dict,
-            obs_decoding_dict=self.obs_decoding_dict,
-            stratify_column=self.stratify_column,
-        )
-
-        match memory_mode:
-            case 'GPU' | 'CPU':
-                self._adataset_builder = partial(AnnDataset, **adataset_kwargs)
-            case 'SparseGPU':
-                self._adataset_builder = partial(SparseGPUAnnDataset, **adataset_kwargs)
-            case 'SparseCPU':
-                adataset_kwargs['sparse_continuous_covariate_keys'] = self.sparse_continuous_covariate_keys
-                adataset_kwargs['sparse_continuous_covariates_dict'] = self.sparse_continuous_covariates_dict
-                self._adataset_builder = partial(SparseCPUAnnDataset, **adataset_kwargs)
-            case 'backed':
-                self._adataset_builder = partial(BackedAnnDataset, **adataset_kwargs)
-            case _:
-                raise NotImplementedError('Only GPU, SparseGPU, SparseCPU, CPU, and backed modes are supported')
 
 
 # The settings configure_training takes (all its arguments but self)
@@ -2115,3 +1962,48 @@ def _add_setting_properties(cls):
 
 
 _add_setting_properties(Composer)
+
+# The encoding attributes, read-only, by name: how each is read from the Composer's Encodings (initialize_features), and
+# a function giving its value before initialize_features (a new empty dict or None, as before), or None for those that
+# did not exist before it (reading them raises AttributeError, as before)
+ENCODING_ATTRIBUTES = {
+    'var_names': (lambda encodings: pd.Index(encodings.var_names), lambda: None),
+    'obs_encoding_dict': (lambda encodings: encodings.categorical, dict),
+    'obs_decoding_dict': (lambda encodings: encodings.decoding, dict),
+    'sparse_continuous_covariates_dict': (lambda encodings: encodings.sparse, dict),
+    'counterfactual_categorical_covariates': (
+        lambda encodings: encodings.counterfactual_covariates[:encodings.n_categorical_dims], lambda: None,
+    ),
+    'counterfactual_covariates': (lambda encodings: encodings.counterfactual_covariates, lambda: None),
+    'categorical_mask': (lambda encodings: encodings.categorical_mask, lambda: None),
+    'input_size': (lambda encodings: len(encodings.var_names), None),
+    'n_categorical_covariate_dims': (lambda encodings: encodings.n_categorical_dims, None),
+    'n_continuous_covariate_dims': (lambda encodings: encodings.n_continuous_dims, None),
+    'n_sparse_continuous_covariate_dims': (lambda encodings: encodings.n_sparse_dims, None),
+    'n_total_covariate_dims': (lambda encodings: encodings.n_total_dims, None),
+}
+
+
+def _encoding_property(name, read, unset):
+    """
+    A read-only Composer property for the encoding attribute name: read(encodings) of the Composer's Encodings, and
+    before initialize_features unset() (None for unset: an AttributeError).
+    """
+    def get_value(self):
+        if self._encodings is not None:
+            return read(self._encodings)
+        if unset is None:
+            # Python's own message, as before initialize_features set the attribute
+            raise AttributeError(f"'Composer' object has no attribute '{name}'")
+        return unset()
+
+    return property(get_value, doc=f"The encoding attribute {name}, from the training data (initialize_features).")
+
+
+def _add_encoding_properties(cls):
+    """Add a read-only property to cls for each encoding attribute (ENCODING_ATTRIBUTES)."""
+    for name, (read, unset) in ENCODING_ATTRIBUTES.items():
+        setattr(cls, name, _encoding_property(name, read, unset))
+
+
+_add_encoding_properties(Composer)

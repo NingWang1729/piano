@@ -259,11 +259,6 @@ def check_cpp_compiler():
         ) from error
 
 
-def sampler_device(memory_mode):
-    """Return the device of the minibatch indices: the GPU in the GPU memory modes if one is available, else the CPU."""
-    return 'cuda' if memory_mode in ("GPU", "SparseGPU") and torch.cuda.is_available() else 'cpu'
-
-
 def inference_num_workers(num_workers, memory_mode):
     """
     Return the number of DataLoader workers for an inference loader over a dataset in memory_mode (the one it actually

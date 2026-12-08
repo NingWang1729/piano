@@ -306,7 +306,7 @@ class _ComposerModel:
         self._check_training_memory_mode_unchanged(memory_mode)
         # Cheap, and needed after load(), whose AnnData may hold labels the model was not trained on
         composer = self._composer
-        check_training_labels(composer.adata, composer._config, composer._get_encodings(),
+        check_training_labels(composer.adata, composer._config, composer._encodings,
                               TRAINING_LABEL_CHECKS.get(variant_name(composer._config.model), ()))
 
         # The Composer re-runs its creation checks on these settings and raises before changing anything
@@ -587,7 +587,7 @@ class _ComposerModel:
         for index, one_adata in enumerate(adatas):
             check_same_genes_as_model(one_adata, self._composer.var_names, index)
         check_adatas_for_trained_model(adatas, self._composer._config, self._composer.var_names)
-        self._composer._set_training_adatas(adatas, self._composer.layer)
+        self._composer._set_training_adatas(adatas)
 
     @property
     def adata(self):

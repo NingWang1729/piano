@@ -26,6 +26,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
+from piano.core.training_data import query_dataset
 from piano.utils.data import AnnDataset, ConcatAnnDataset, TensorBatchSampler
 
 CLASS_SIZES = {'x': 200, 'y': 80, 'z': 20}  # Uneven so a cap of 50 trims x and y but not z
@@ -248,6 +249,7 @@ def test_query_without_stratify_column(stratified_pianist, query, memory_mode, s
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 def test_query_dataset_has_no_class_labels(stratified_pianist, memory_mode, tmp_path):
     # Decision: query datasets never read the stratify column, even when the query has it
-    # The private _get_adataset is the only place the labels are visible: queries return latents or counts, not datasets
-    adataset = stratified_pianist._get_adataset(make_query('intact', memory_mode, tmp_path), memory_mode=memory_mode)
+    # The query dataset is the only place the labels are visible: queries return latents or counts, not datasets
+    query = make_query('intact', memory_mode, tmp_path)
+    adataset = query_dataset(query, memory_mode, stratified_pianist._config, stratified_pianist._encodings)
     assert adataset.stratify_column is None and adataset.labels is None

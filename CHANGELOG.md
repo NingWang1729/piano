@@ -157,6 +157,17 @@ leads with the model classes. In short (the detailed entries follow):
 - Exact scVI mode (`exact=True`) trains on one AnnData. If a Composer or `piano.model.SCVI` in exact mode is given
   several AnnDatas that also have other problems, those other errors (and any covariate warnings) now come first, and
   the one-AnnData error last. The error messages themselves are unchanged.
+- The Composer's encoding attributes (`var_names`, `input_size`, `obs_encoding_dict`, ..., `categorical_mask`),
+  `adata` and `train_adataset` are read-only, and the encodings hold plain Python values: codes are `int` instead of
+  numpy integers (so the printed "Encoding covariates with" note shows plain numbers), and `var_names` no longer keeps
+  the name of the AnnData's gene index. A second `prepare_data()` returns the training dataset it built before instead
+  of building a new one. Calling `initialize_features()` again keeps the training AnnDatas it prepared and drops that
+  dataset: `train_adataset` is None and `memory_mode` can change until the next `prepare_data()`.
+  `initialize_features()` returns None instead of True. After `initialize_features()`, writing a new `copy_adata` or
+  `layer` raises a ValueError while the Composer holds the training AnnDatas it prepared (they are prepared once, so
+  it would have no effect): set them before it, or create a new Composer. A Composer from `Composer.load` holds none,
+  so its `layer`, used for queries, can still change. A saved Composer holds its encodings as one object and no longer
+  holds a dataset builder.
 - Models saved by earlier versions of piano (piano 0.2 and development versions of 0.3.0) may no longer load. To keep
   a trained model, load it with the version that saved it and save its weights with
   `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then create a
