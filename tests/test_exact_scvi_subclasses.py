@@ -175,13 +175,14 @@ def test_composer_builds_the_module_of_its_mode(tmp_path, exact):
 
 @pytest.mark.parametrize('exact', [False, True])
 def test_scvi_model_class_builds_the_module_of_its_mode(monkeypatch, exact):
-    # piano.model.SCVI builds its module at creation. It does not expose it yet, so the test reads its Composer's
+    # piano.model.SCVI builds its module at creation. It does not expose it yet, so the test reads it from the model's
+    # private state (the torch module the class holds)
     import piano.model
     exact_class = exact_module_class()
     monkeypatch.setattr(piano.settings, 'seed', SEED)
     model = piano.model.SCVI(make_adata(), batch_key='batch', exact=exact, compile_model=False, n_hidden=16,
                              n_latent=4, n_layers=2)
-    assert type(model._composer.model) is (exact_class if exact else EtudeSCVI)
+    assert type(model._model_state.network) is (exact_class if exact else EtudeSCVI)
 
 
 @pytest.mark.parametrize('exact', [False, True])

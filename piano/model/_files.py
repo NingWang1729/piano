@@ -30,9 +30,9 @@ import pandas as pd
 from piano._warnings import warn
 
 # The files of a save, each name after save()'s prefix: the info file (class, constructor arguments, the model class's
-# own state and the files the save wrote; JSON, written last), the wrapped Composer (Composer.save's pickle) and, with
-# save_anndata, the AnnData
-SAVE_FILES = {'info': 'piano_model.json', 'composer': 'composer.pkl', 'adata': 'adata.h5ad'}
+# own state and the files the save wrote; JSON, written last), the model's state (a pickled ModelState: settings,
+# encodings, network and training results) and, with save_anndata, the AnnData
+SAVE_FILES = {'info': 'piano_model.json', 'state': 'model_state.pkl', 'adata': 'adata.h5ad'}
 # The file scvi-tools' save() writes its model to (seen in folders it saved), by which load() recognizes such folders
 SCVI_TOOLS_MODEL_FILE = 'model.pt'
 
@@ -51,7 +51,7 @@ def get_save_path(dir_path, prefix, key):
 
 def get_save_file_names(prefix, save_anndata):
     """The names of the files a save with prefix writes (the AnnData only with save_anndata)."""
-    keys = ['info', 'composer', 'adata'] if save_anndata else ['info', 'composer']
+    keys = ['info', 'state', 'adata'] if save_anndata else ['info', 'state']
     return [prefix + SAVE_FILES[key] for key in keys]
 
 

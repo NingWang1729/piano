@@ -281,6 +281,15 @@ class TrainingData:
         for index, adata in enumerate(self.adatas):
             check_adata_memory_mode(adata, index, memory_mode)
 
+    @property
+    def training_memory_mode(self):
+        """
+        Return the training memory mode (see piano.core.devices), or None before it is set.
+
+        The kept training dataset is built in this memory mode.
+        """
+        return self._training_memory_mode
+
     def has_dataset(self):
         """Whether the training dataset was built and kept (dataset() in the training memory mode)."""
         return self._dataset is not None

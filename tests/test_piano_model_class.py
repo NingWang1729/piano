@@ -457,6 +457,13 @@ def test_get_counterfactual_gives_counts_per_cell_and_gene():
     assert np.isfinite(counts).all()
 
 
+def test_get_counterfactual_takes_labels_as_a_generator():
+    # The labels are read once, before the checks: a generator used up by a check would leave the encoder no labels
+    model = make_model()
+    np.testing.assert_array_equal(model.get_counterfactual(covariates={'batch': (label for label in ['a', 'b'])}),
+                                  model.get_counterfactual(covariates={'batch': ['a', 'b']}))
+
+
 def test_is_trained_and_history():
     # PIANO's training keeps no per-epoch history, so history stays None
     model = make_model()

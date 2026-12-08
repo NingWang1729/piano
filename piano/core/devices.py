@@ -38,13 +38,13 @@ layout of the counts.
 
 piano distinguishes four memory modes, each passed on to the next:
 - The requested memory mode: what the user passes as memory_mode= when building a model class (piano.model.PIANO,
-  piano.model.SCVI), kept as the model's _memory_mode. None asks for the device's default.
+  piano.model.SCVI), kept as the model's _requested_memory_mode. None asks for the device's default.
 - The device memory mode (memory_mode_for_device): the memory mode train() uses on the device it trains on, from the
   requested one: None gives 'GPU' on a GPU and 'CPU' on the CPU, and on the CPU a GPU memory mode falls back to its CPU
-  one with accelerator='auto' and raises with accelerator='cpu'. train() hands it to the Composer, whose memory_mode
-  setting it becomes.
-- The training memory mode: the Composer's memory_mode setting, after the Composer's own fallback without a CUDA GPU
-  (available_memory_mode). TrainingData holds it (set_training_memory_mode) and keeps the training dataset it builds
+  one with accelerator='auto' and raises with accelerator='cpu'. train() makes it the model's memory_mode setting.
+- The training memory mode: the memory_mode setting that training builds its data in. For a model class it is the device
+  memory mode. For a Composer it is the Composer's memory_mode setting, after the Composer's own fallback without a CUDA
+  GPU (available_memory_mode). TrainingData holds it (set_training_memory_mode) and keeps the training dataset it builds
   in it; once that dataset is kept, the training memory mode cannot change.
 - The inference memory mode (piano.core.inference.inference_memory_mode): the memory mode one call of
   get_latent_representation or get_counterfactual reads its cells with: the call's memory_mode, or the training memory

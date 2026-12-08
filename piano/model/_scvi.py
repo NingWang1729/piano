@@ -20,9 +20,8 @@ import numpy as np
 import pandas as pd
 
 from piano._warnings import warn
-from piano.core.adata_checks import checked_adata_list
 from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
-from piano.model._base import _ComposerModel, _settings_from_constructor_arguments
+from piano.model._base import _VAEModel, _settings_from_constructor_arguments
 from piano.utils.data import count_batches
 
 # The constructor arguments of scvi-tools' that only select options piano does not have, checked and left out of the
@@ -30,7 +29,7 @@ from piano.utils.data import count_batches
 SCVI_TOOLS_ONLY_ARGUMENTS = ('labels_key', 'size_factor_key', 'use_observed_lib_size', 'latent_distribution')
 
 
-class SCVI(_ComposerModel):
+class SCVI(_VAEModel):
     """
     scvi-tools' SCVI model (scvi.model.SCVI) trained by PIANO, with setup_anndata's arguments in the constructor:
 
@@ -74,14 +73,15 @@ class SCVI(_ComposerModel):
         num_workers > 0 raises a ValueError at construction; pass memory_mode='CPU').
     :param compile_model: Compile the training step with torch.compile; None: compiles unless exact.
     :param matmul_precision: 'highest' (FP32, as scvi-tools) or 'high' (TF32 on Ampere and newer GPUs, faster).
-    :param deterministic: Use torch's deterministic algorithms (process-wide); no effect on exact training.
+    :param deterministic: Use torch's deterministic algorithms. train() sets torch's flags, process-wide, in every
+        mode. It has no effect on exact training, which always uses scvi-tools' own settings.
     :param random_seed: The seed of this model; None: piano.settings.seed.
     """
     _mode = 'scvi'
     _early_stopping_monitor = 'elbo_validation'
     # scVI's split of the cells into training and validation cells, by train()'s train_size
     _has_validation_split = True
-    _saved_attributes = (*_ComposerModel._saved_attributes, '_kl_weight_rows')
+    _saved_attributes = (*_VAEModel._saved_attributes, '_kl_weight_rows')
 
     def __init__(self, adata, *, layer=None, batch_key=None, labels_key=None, size_factor_key=None,
                  categorical_covariate_keys=None, continuous_covariate_keys=None,
@@ -121,22 +121,23 @@ class SCVI(_ComposerModel):
         if gene_likelihood not in ('zinb', 'nb'):
             raise ValueError(f"gene_likelihood must be 'zinb' or 'nb', not {gene_likelihood!r}")
 
-    def _set_adata(self, adata):
-        """
-        Set adata as the base class does; train()'s default max_epochs then follows scvi-tools' heuristic for adata's
-        cells, as for a model built on them.
-        """
-        super()._set_adata(adata)
-        if adata is not None:
-            n_cells = sum(one.n_obs for one in checked_adata_list(adata))
-            self._default_training_settings['max_epochs'] = scvi_max_epochs(n_cells)
+    @staticmethod
+    def _default_max_epochs(n_cells):
+        """Return train()'s default max_epochs for n_cells training cells, by scvi-tools' heuristic."""
+        return scvi_max_epochs(n_cells)
 
-    def _record_history(self):
-        """Append the last train()'s epochs to history, and its logged KL weights to the kl_weight entry."""
+    def _record_history(self, result):
+        """
+        Append the last train() call's epochs to history, and the KL weights scvi-tools logs to the kl_weight entry.
+
+        :param result: The call's TrainingResult.
+        """
         n_previous_epochs = 0 if self._history is None else len(self._history['train_loss'])
-        super()._record_history()
-        self._kl_weight_rows.extend((n_previous_epochs + epoch, weight)
-                                    for epoch, weight in self._get_logged_kl_weights())
+        super()._record_history(result)
+        config = self._model_state.config
+        n_steps_per_epoch = count_batches(len(result.train_indices), config.training.batch_size, config.data.drop_last)
+        logged = scvi_logged_kl_weights(len(result.history['train_loss']), n_steps_per_epoch, config.training)
+        self._kl_weight_rows.extend((n_previous_epochs + epoch, weight) for epoch, weight in logged)
 
     @property
     def history(self):
@@ -154,13 +155,3 @@ class SCVI(_ComposerModel):
                                             index=pd.Index(epochs, name='epoch'))
         return history
 
-    def _get_logged_kl_weights(self):
-        """
-        Return the KL weights scvi-tools logs in the train() call that just ended.
-
-        The weights come as (epoch of the call, weight) pairs, one per epoch that holds a logged step, in order.
-        """
-        composer = self._composer
-        n_epochs = len(composer.history['train_loss'])
-        n_steps_per_epoch = count_batches(len(composer.train_indices), composer.batch_size, composer.drop_last)
-        return scvi_logged_kl_weights(n_epochs, n_steps_per_epoch, composer._config.training)

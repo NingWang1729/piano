@@ -580,6 +580,21 @@ def test_default_fast_model_leaves_deterministic_algorithms_off(tmp_path, monkey
     assert not torch.are_deterministic_algorithms_enabled()
 
 
+@pytest.mark.parametrize('deterministic', [False, True])
+def test_exact_training_sets_the_determinism_flags(tmp_path, monkeypatch, deterministic):
+    # train() sets torch's process-wide determinism flags from deterministic in every mode, also in exact mode, whose
+    # training never reseeds and runs under scvi-tools' own flags (the caller's are put back when it ends); creation
+    # leaves them as they were. The cuBLAS variable deterministic=True may set is restored by monkeypatch
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv('CUBLAS_WORKSPACE_CONFIG', raising=False)
+    model = make_model(exact=True, deterministic=deterministic)
+    torch.use_deterministic_algorithms(not deterministic)
+    torch.backends.cudnn.deterministic = not deterministic
+    model.train(**TRAIN)
+    assert torch.are_deterministic_algorithms_enabled() == deterministic
+    assert torch.backends.cudnn.deterministic == deterministic
+
+
 def test_checkpoint_epochs_without_checkpoint_dir_raise(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     model = make_model()
@@ -925,6 +940,17 @@ def test_invalid_train_size_raises_before_training(train_size):
     model = make_model()
     with pytest.raises(ValueError, match='train_size'):
         model.train(**TRAIN, train_size=train_size)
+    assert not model.is_trained
+
+
+@pytest.mark.parametrize('argument', ['batch_size', 'early_stopping', 'early_stopping_patience',
+                                      'early_stopping_min_delta'])
+def test_none_for_a_train_argument_raises_naming_it(argument):
+    # None is no value for these (they have defaults): the error names the argument as train() takes it, not the
+    # setting it sets (early_stopping_patience, not patience)
+    model = make_model()
+    with pytest.raises(ValueError, match=f'{argument}=None is not a value'):
+        model.train(**{**TRAIN, argument: None})
     assert not model.is_trained
 
 

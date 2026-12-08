@@ -564,6 +564,12 @@ class OutputConfig:
         _store_builtins(self)
 
 
+# The per-call output settings the Composer trains with (their defaults): a Composer made from a model class's state
+# trains with these, not with the model class's
+COMPOSER_OUTPUT = {
+    field.name: field.default for field in dataclasses.fields(OutputConfig) if field.name in PER_CALL_OUTPUT_SETTINGS
+}
+
 # Each group's field of Config, by the name of the group's class
 GROUPS = {'model': ModelConfig, 'data': DataConfig, 'training': TrainingConfig, 'output': OutputConfig}
 

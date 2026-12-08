@@ -85,15 +85,23 @@ leads with the model classes. In short (the detailed entries follow):
   `is_trained` and the training split survive, and `train()` on a loaded model trains it for more epochs, starting from
   the saved weights. `load` needs the model's genes in the same order and its layer and covariate columns (else a
   `ValueError` naming the difference), writes nothing into the AnnData, raises `FileNotFoundError` for a missing folder,
-  a `ValueError` naming the class for another class's folder and `NotImplementedError` for a folder saved by scvi-tools;
-  without an AnnData, latents and training raise a `ValueError`. `save` creates missing parent folders and returns the
-  folder it saved to: where a save with the same prefix already is, without `overwrite=True`, a new folder beside it
-  (`<dir_path>_<YYYYmmdd_HHMMSS>`) with a warning; `overwrite=True` replaces an earlier save's own files, its saved
-  AnnData included. Files a save would write that no earlier save wrote are never changed: the model goes to a new
-  folder beside them. `train()` on a loaded model raises a `ValueError` for categorical labels the model was not trained
-  on, and `train()` without `max_epochs` takes scvi-tools' number of epochs for the cells given to `load`. The no-GPU
-  warning of `accelerator='auto'` now says "using the CPU" (it is also given by `load`), and `train(devices=[i])` with
-  `accelerator='cpu'` says the accelerator is the CPU.
+  a `ValueError` naming the class for another class's folder, a `ValueError` for a folder without the model's state and
+  `NotImplementedError` for a folder saved by scvi-tools; without an AnnData, latents and training raise a `ValueError`.
+  `save` creates missing parent folders and returns the folder it saved to: where a save with the same prefix already
+  is, without `overwrite=True`, a new folder beside it (`<dir_path>_<YYYYmmdd_HHMMSS>`) with a warning; `overwrite=True`
+  replaces an earlier save's own files, its saved AnnData included. Files a save would write that no earlier save wrote
+  are never changed: the model goes to a new folder beside them. `train()` on a loaded model raises a `ValueError` for
+  categorical labels the model was not trained on, and `train()` without `max_epochs` takes scvi-tools' number of epochs
+  for the cells given to `load`. The no-GPU warning of `accelerator='auto'` now says "using the CPU" (it is also given
+  by `load`), and `train(devices=[i])` with `accelerator='cpu'` says the accelerator is the CPU. The folder holds
+  `piano_model.json` (the class and its arguments), `model_state.pkl` (the model's settings, network and training
+  results; `load` unpickles it with the restricted unpickler of `Composer.load`) and, with `save_anndata=True`,
+  `adata.h5ad`.
+- Creating a `piano.model.SCVI` or `piano.model.PIANO` leaves torch's process-wide determinism flags as they are:
+  `train()` sets them from `deterministic` in every mode, `exact=True` included. Nothing printed during the model
+  classes' calls is hidden (e.g. a library's own prints during `train()`); piano itself prints only `train()`'s epoch
+  lines (no note on how the counts are stored). `None` for `batch_size`, `early_stopping` or a trainer keyword such as
+  `early_stopping_patience` raises a `ValueError` naming that argument.
 - `piano.model.PIANO`, PIANO's own model with the API of `piano.model.SCVI` (constructor keys, `train()`,
   `get_latent_representation()`, save and load), so SCVI scripts that use the shared keys run by changing the class
   name (scVI-only arguments such as `labels_key`, `exact`, `dispersion` or a `train_size` are not
@@ -123,6 +131,9 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Changed
 
+- The errors of the restricted unpickler (`Composer.load`, and `load` of the model classes, which reads their saves with
+  it) say "piano refuses to ..." (e.g. "piano refuses to unpickle ..." and "piano refuses to load the tensors ...");
+  they said "Composer.load refuses to ...".
 - An empty list or tuple of AnnDatas raises a `ValueError` naming the fix in the Composer (it was an
   `AssertionError`), `piano.model.SCVI`, `piano.model.PIANO` and their `load()`, whose `adata` is checked as at
   creation: also a `TypeError` for an entry that is not an AnnData. The `TypeError` for such an entry now says "piano

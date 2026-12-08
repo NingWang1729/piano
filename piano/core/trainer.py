@@ -63,9 +63,10 @@ class TrainingRun:
     # torch's CPU generator state right after building the network (a numpy uint8 array), or None before a network
     # exists; exact scVI training starts from it
     build_rng_state: np.ndarray | None
-    # Called with no arguments to reseed the global random generators and set torch's determinism flags from the
-    # settings, as the front end does (the Composer's set_determinism, which also prints its cuBLAS note); the fast
-    # plans call it right before building their loaders, exact scVI training never does
+    # Called with no arguments to reseed the global random generators from the settings and return the loaders'
+    # (worker_init_fn, generator). The Composer's set_determinism also sets torch's determinism flags and prints its
+    # cuBLAS note. The model classes set those flags in train() instead. The fast plans call it right before building
+    # their loaders, and exact scVI training never does
     reseed: Callable[[], object]
     # Called with the plan's TrainingSetup once the loaders exist, so the front end can keep the training loader
     on_setup: Callable[[object], None]

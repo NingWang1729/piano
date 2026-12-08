@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import copy
 import inspect
 import sys
-from dataclasses import fields, replace
+from dataclasses import fields
 from typing import Literal, Union, List
 
 import anndata as ad
@@ -31,7 +31,7 @@ from piano.core.adata_checks import (
     checked_adata_list, check_settings_fit_cells, check_training_adatas,
 )
 from piano.core.config import (
-    LOSS_KEYS, PER_CALL_OUTPUT_SETTINGS, Config, build_config, canonical_memory_mode,
+    COMPOSER_OUTPUT, LOSS_KEYS, PER_CALL_OUTPUT_SETTINGS, Config, build_config, canonical_memory_mode,
     check_sparse_continuous_covariate_keys, warn_creation_notes,
 )
 # Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
@@ -340,6 +340,32 @@ class Composer():
         # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
         # epoch]} (Python floats holding float32 values); the validation metrics only when the validation set was scored
         self.history = None
+
+    @classmethod
+    def _from_state(cls, state):
+        """
+        Return a Composer that holds a model class's state, for the command line's pianist.pkl.
+
+        The Composer is like one that Composer.load gives for a Composer saved after prepare_model. It shares the
+        network (no copy) and holds the settings, encodings and training results, but no training AnnDatas. It uses the
+        Composer's own output settings in place of the model class's.
+
+        :param state: The model class's ModelState.
+        """
+        pianist = cls.__new__(cls)
+        pianist._config = state.config.replace(**COMPOSER_OUTPUT)
+        pianist._init_pipeline_flags()
+        pianist.initialized_features = pianist.prepared_model = True
+        pianist.trained_model = state.is_trained
+        pianist._data, pianist._encodings, pianist.train_adata_loader = None, state.encodings, None
+        pianist._init_results()
+        pianist.model, pianist._build_rng_state = state.network, state.build_rng_state
+        pianist._requested_device = None  # The network holds the device
+        # Copied field by field, not through _keep_training_result: a state may be untrained (no TrainingResult)
+        pianist.best_epoch, pianist.history = state.best_epoch, state.history
+        pianist.train_indices, pianist.validation_indices = state.train_indices, state.validation_indices
+        pianist.checkpoint_path = state.checkpoint_path
+        return pianist
 
     def _check_settings_fit_cells(self, config):
         """
@@ -758,8 +784,10 @@ class Composer():
     # ======================
     def _set_training_adatas(self, adatas):
         """
-        Set new training AnnDatas (the model classes' load()): a TrainingData over adatas, prepared for training
-        (_prepare_training_adatas), so train() prepares the data again.
+        Set new training AnnDatas, for example on a loaded Composer, which has none.
+
+        There is no public method for this yet. The AnnDatas are prepared as at construction, and train() builds its
+        training dataset from them again.
         """
         self._data = TrainingData(adatas)
         self._prepare_training_adatas()
@@ -1005,15 +1033,6 @@ class Composer():
         the training loss that early stopping monitors; scVI mode monitors the validation ELBO, as scVI does, so it must
         keep the default there.
         """
-        # The Composer's own output settings (its Config's), with the epoch lines on stdout as its notes
-        return self._train(self._config.output, sys.stdout, early_stopping_metric)
-
-    def _train(self, output, stream, early_stopping_metric='ref'):
-        """
-        Train the model (train()) with output, the output settings of this call (a Config's output group, the
-        Composer's own or a model class's), writing the epoch lines to stream (a runtime argument, not a setting). The
-        model classes call it with their output; nothing of it stays on the Composer.
-        """
         # The settings may have changed where the cells were not checked (e.g. while no training AnnData was attached)
         if self._data is not None:
             self._check_settings_fit_cells(self._config)
@@ -1022,7 +1041,7 @@ class Composer():
         plan_class.check_early_stopping_metric(early_stopping_metric)
         self._prepare_for_training()
         # The Trainer runs at the settings' matmul precision; preparing builds the model, which multiplies no matrices
-        result = Trainer(self._training_run(output, stream), plan_class, early_stopping_metric).fit()
+        result = Trainer(self._training_run(), plan_class, early_stopping_metric).fit()
         self._keep_training_result(result)
         return self.model
 
@@ -1038,14 +1057,16 @@ class Composer():
             print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
             self.prepare_model(**self.model_kwargs)
 
-    def _training_run(self, output, stream):
+    def _training_run(self):
         """
-        The training call the Trainer runs (TrainingRun): the prepared model and training dataset, with the Composer's
-        settings but the call's output settings (output), and the epoch lines on stream.
+        Return the TrainingRun the Trainer runs for this Composer.
+
+        It holds the prepared model and training dataset and the Composer's settings, its own output settings among
+        them. The epoch lines go to stdout, as do its notes.
         """
         return TrainingRun(
             network=self.model, dataset=self.train_adataset, var_names=self.var_names,
-            config=replace(self._config, output=output), stream=stream, build_rng_state=self.exact_training_rng_state,
+            config=self._config, stream=sys.stdout, build_rng_state=self.exact_training_rng_state,
             reseed=self.set_determinism, on_setup=self._keep_train_loader,
         )
 

@@ -685,15 +685,34 @@ def test_script_writes_its_outputs(name, script_run):
 
 
 # Coverage (passes before the change): pianist.pkl still loads with Composer.load and holds the trained model, in its
-# mode
+# mode, with the run's batch size; and it is a plain Composer: trained on, it prints the Composer's own output (its
+# settings line and its epoch lines on stdout, the minibatch bar labeled from epoch 0 on stderr), not the model
+# classes' "Epoch n/N: ..., Time: ..." lines. The pickle is written from the trained model, so this guards against the
+# model classes' per-call output settings reaching it
 @pytest.mark.parametrize('name', list(RUNS))
-def test_pianist_pickle_loads_with_composer(name, script_run, data_paths):
+def test_pianist_pickle_loads_with_composer(name, script_run, data_paths, tmp_path, capfd):
     configuration = CONFIGURATIONS[RUNS[name][1]]
     folder = run_folder(script_run, name)
     pianist = Composer.load(str(folder / 'pianist.pkl'), device='cpu')
 
     assert (pianist.mode, pianist.exact) == (configuration.mode, configuration.exact)
-    assert_same_latent(pianist.get_latent_representation(valid_adata(data_paths, configuration)), script_obsm(folder))
+    assert pianist.trained_model
+    assert pianist.batch_size == configuration.composer_settings['batch_size']
+    adata = valid_adata(data_paths, configuration)
+    assert_same_latent(pianist.get_latent_representation(adata), script_obsm(folder))
+
+    # A loaded Composer holds no training AnnDatas and has no public way to take new ones, so the test attaches them
+    # with this private method to train the loaded Composer one epoch
+    pianist._set_training_adatas([adata])
+    pianist.configure_training(max_epochs=1, batch_size=64, outdir=str(tmp_path))
+    capfd.readouterr()
+    pianist.train()
+    captured = capfd.readouterr()
+
+    assert (tmp_path / 'checkpoints' / 'model_last.pt').is_file()
+    assert 'Training ' in captured.out and 'saved to' in captured.out
+    assert 'Time:' not in captured.out and not re.search(r'Epoch \d+/\d+:', captured.out)
+    assert 'Epoch 0/1' in captured.err
 
 
 @pytest.mark.parametrize('name', list(RUNS))
