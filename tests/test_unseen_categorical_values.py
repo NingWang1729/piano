@@ -29,8 +29,10 @@ import pytest
 import scipy.sparse as sp
 import torch
 
+import piano.utils.composer
 from piano import Composer
 from piano.core.adata_checks import unseen_categorical_values
+from piano.core.training_data import query_dataset
 
 N_CELLS = 200
 N_GENES = 30
@@ -179,10 +181,11 @@ def test_missing_values_are_not_reported_as_unseen(pianist, missing):
 def test_unseen_cells_are_exactly_those_encoded_as_unlabeled(pianist):
     # The check and the dataset's encoding agree: the reported cells, and only they, get zeros in every batch column
     query = make_query(unseen=(('multiome', 12),))
-    unseen = unseen_categorical_values(query.obs, pianist._config, pianist._get_encodings())
+    unseen = unseen_categorical_values(query.obs, pianist._config, pianist._encodings)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        covariates = pianist._get_adataset(query, 'CPU').aug_data.numpy()  # Covariates only; genes are stacked per batch
+        # Covariates only; genes are stacked per batch
+        covariates = query_dataset(query, 'CPU', pianist._config, pianist._encodings).aug_data.numpy()
     n_batch_columns = 2  # sc10Xv2 and sc10Xv3, encoded first (the batch is the first categorical covariate)
     assert covariates.shape == (N_CELLS, 4)  # Two batches and two donors
     all_zero = (covariates[:, :n_batch_columns] == 0).all(axis=1)
@@ -292,7 +295,7 @@ def test_counterfactual_raises_before_building_the_query_dataset(piano_pianist, 
     # A query refused for its unseen values is not first copied into a dataset (in GPU modes, onto the GPU)
     query = write_backed_query(tmp_path / 'query.h5ad') if memory_mode == 'backed' else make_query()
     built = []
-    monkeypatch.setattr(piano_pianist, '_get_adataset', lambda *args, **kwargs: built.append(args))
+    monkeypatch.setattr(piano.utils.composer, 'query_dataset', lambda *args, **kwargs: built.append(args))
     raised_unseen_error(piano_pianist.get_counterfactual, query, covariates=None, memory_mode=memory_mode)
     assert built == []
 

@@ -535,7 +535,6 @@ def test_load_without_gpu_falls_back_to_cpu_memory_mode(
     pianist = trained_composer_without_gpu
     # Set in the settings directly: a memory_mode write would fall back without a GPU, and cannot change after training
     pianist._config = pianist._config.replace(memory_mode=memory_mode, compile_model=True)
-    pianist._set_adataset_builder()  # The pickled dataset builder follows the memory mode, as in a GPU-trained Composer
     pianist.save(tmp_path / 'pianist.pkl')
     model_checkpoint_path = checkpoint_of(pianist) if with_checkpoint else None
 
