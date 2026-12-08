@@ -73,8 +73,12 @@ def get_saved_file_names(dir_path, prefix):
     return [name for name in get_save_file_names(prefix, save_anndata=True) if name in recorded]
 
 
-def saved_anndata(info, prefix):
-    """Return True if the save of info (with prefix) wrote an AnnData, as its recorded files say."""
+def holds_saved_anndata(info, prefix):
+    """
+    Return True if the save that info describes holds an AnnData.
+
+    prefix is the save's file name prefix.
+    """
     return prefix + SAVE_FILES['adata'] in info['files']
 
 

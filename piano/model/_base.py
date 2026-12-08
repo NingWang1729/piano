@@ -524,7 +524,7 @@ class _ComposerModel:
             # GPU memory mode falls back to the CPU one is not the user's concern
             warnings.filterwarnings('ignore', message=re.escape(LOAD_MEMORY_MODE_FALLBACK_WARNING.partition('{')[0]))
             model._composer = Composer.load(_files.get_save_path(dir_path, prefix, 'composer'), device=device)
-        if adata is None and _files.saved_anndata(info, prefix):
+        if adata is None and _files.holds_saved_anndata(info, prefix):
             adata = model._read_saved_adata(dir_path, prefix)
         model._set_adata(adata)
         return model
