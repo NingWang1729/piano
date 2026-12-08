@@ -100,6 +100,19 @@ def _quiet_inference():
         yield
 
 
+# scvi-tools' names of the model classes' constructor arguments whose setting is named otherwise
+SCVI_TOOLS_TO_SETTING_NAMES = {'n_latent': 'latent_size', 'gene_likelihood': 'distribution'}
+
+
+def _settings_from_constructor_arguments(arguments):
+    """
+    Return the constructor arguments {name: value} under the names of their settings.
+
+    n_latent becomes latent_size and gene_likelihood becomes distribution. The other names are kept.
+    """
+    return {SCVI_TOOLS_TO_SETTING_NAMES.get(name, name): value for name, value in arguments.items()}
+
+
 def _is_default(value, default):
     """
     Return True if value is the default value of an argument.
@@ -141,14 +154,22 @@ class _ComposerModel:
     # theirs
     _saved_attributes = ('_history', '_memory_mode', '_default_training_settings')
 
-    def __init__(self, adata, memory_mode, random_seed, init_args, **composer_kwargs):
+    def __init__(self, adata, init_args, model_settings):
         """
-        Build the Composer (no files: outdir=None), fix the genes and covariates and build the model, its weights drawn
-        from random_seed, or piano.settings.seed if None. Nothing is written into adata and no data are copied to a
-        GPU: the model stays on the CPU until train() moves it. Python's, numpy's and torch's CPU random generators, and
-        the CUDA ones once CUDA is in use, are left as they were. init_args are the subclass's constructor arguments
-        (_get_init_args), which save() records.
+        Build the model on adata, with its genes, covariates and initial weights.
+
+        The weights are drawn from the setting random_seed, or from piano.settings.seed if it is None. The constructor
+        writes nothing into adata and no files (outdir=None), and copies no data to a GPU. The model stays on the CPU
+        until train() moves it. Python's, numpy's and torch's CPU random generators, and the CUDA ones once CUDA is in
+        use, are left as they were.
+
+        :param init_args: The subclass's constructor arguments, which save() records.
+        :param model_settings: The settings these arguments give, under the settings' names, memory_mode and random_seed
+            included.
         """
+        # The Composer's keywords: every setting but the two this class handles itself
+        composer_kwargs = dict(model_settings)
+        memory_mode, random_seed = composer_kwargs.pop('memory_mode'), composer_kwargs.pop('random_seed')
         self._adata = adata
         self._init_args = init_args
         # Each epoch's metrics over all train() calls, {name: [value per epoch]}; None before training

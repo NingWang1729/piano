@@ -22,11 +22,14 @@ import pandas as pd
 from piano._warnings import warn
 from piano.core.adata_checks import checked_adata_list
 from piano.core.scvi_mode import scvi_kl_weight, scvi_max_epochs
-from piano.model._base import _ComposerModel
+from piano.model._base import _ComposerModel, _settings_from_constructor_arguments
 from piano.utils.data import count_batches
 
 # scvi-tools logs the KL weight once every this many training steps (its history's kl_weight entry)
 KL_WEIGHT_LOG_STEPS = 10
+# The constructor arguments of scvi-tools' that only select options piano does not have, checked and left out of the
+# settings
+SCVI_TOOLS_ONLY_ARGUMENTS = ('labels_key', 'size_factor_key', 'use_observed_lib_size', 'latent_distribution')
 
 
 class SCVI(_ComposerModel):
@@ -94,14 +97,10 @@ class SCVI(_ComposerModel):
                                               gene_likelihood)
         if labels_key is not None:
             warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion")
-        super().__init__(
-            adata, memory_mode, random_seed, init_args, layer=layer, batch_key=batch_key,
-            categorical_covariate_keys=categorical_covariate_keys, continuous_covariate_keys=continuous_covariate_keys,
-            n_hidden=n_hidden, latent_size=n_latent, n_layers=n_layers, dropout_rate=dropout_rate,
-            dispersion=dispersion,
-            distribution=gene_likelihood, exact=exact, num_workers=num_workers, compile_model=compile_model,
-            matmul_precision=matmul_precision, deterministic=deterministic,
-        )
+        # Every argument but scvi-tools' options checked above, which have no setting
+        model_settings = _settings_from_constructor_arguments(
+            {name: value for name, value in init_args.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS})
+        super().__init__(adata, init_args, model_settings)
         # The rows of history's kl_weight entry over all train() calls: (epoch, KL weight)
         self._kl_weight_rows = []
 

@@ -17,7 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 from piano._warnings import warn
-from piano.model._base import _ComposerModel, _quiet_inference
+from piano.model._base import _ComposerModel, _settings_from_constructor_arguments, _quiet_inference
 
 
 class PIANO(_ComposerModel):
@@ -94,29 +94,26 @@ class PIANO(_ComposerModel):
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")
-        categorical_keys = self._get_categorical_covariate_keys(batch_key, categorical_covariate_keys)
+        categorical_keys = self._covariate_keys_with_batch_key_first(batch_key, categorical_covariate_keys)
         if adversarial and not categorical_keys:
             # Warned here, naming PIANO's arguments; the Composer, built with adversarial=False, then has nothing to
             # warn about
             warn("adversarial=True has no effect without categorical covariates, so adversarial training is turned "
                  "off: give batch_key or categorical_covariate_keys, or pass adversarial=False")
             adversarial = False
-        super().__init__(
-            adata, memory_mode, random_seed, init_args, layer=layer, categorical_covariate_keys=categorical_keys,
-            continuous_covariate_keys=continuous_covariate_keys,
-            sparse_continuous_covariate_keys=sparse_continuous_covariate_keys, n_hidden=n_hidden, latent_size=n_latent,
-            n_layers=n_layers, dropout_rate=dropout_rate, distribution=gene_likelihood,
-            parameterization=parameterization, adversarial=adversarial, min_adv_weight=min_adv_weight,
-            max_adv_weight=max_adv_weight, n_adv_annealing_epochs=n_adv_annealing_epochs,
-            stratify_column=stratify_column, samples_per_class=samples_per_class, num_workers=num_workers,
-            compile_model=compile_model, matmul_precision=matmul_precision, deterministic=deterministic,
-        )
+        # Every argument as a setting, but batch_key (in the categorical covariates, first) and dispersion (None)
+        arguments = {name: value for name, value in init_args.items() if name not in ('batch_key', 'dispersion')}
+        model_settings = {**_settings_from_constructor_arguments(arguments),
+                          'categorical_covariate_keys': categorical_keys, 'adversarial': adversarial}
+        super().__init__(adata, init_args, model_settings)
 
     @staticmethod
-    def _get_categorical_covariate_keys(batch_key, categorical_covariate_keys):
+    def _covariate_keys_with_batch_key_first(batch_key, categorical_covariate_keys):
         """
-        The Composer's categorical covariates: batch_key first, then categorical_covariate_keys without it (with a
-        warning if it is listed there too). The Composer's own batch_key is for scVI mode only.
+        Return the categorical covariate keys, with batch_key first.
+
+        The other keys follow in their order, without batch_key. If batch_key is also among them, a warning says it is
+        used once. The settings' own batch_key is for scVI mode only.
         """
         keys = list(categorical_covariate_keys or [])
         if batch_key is None:
@@ -148,14 +145,11 @@ class PIANO(_ComposerModel):
         :param train_size: Only None: all cells train, none are held out for validation, so train_indices and
             validation_indices stay None.
         """
-        super().train(
-            max_epochs=max_epochs, accelerator=accelerator, devices=devices, train_size=train_size,
-            validation_size=validation_size, shuffle_set_split=shuffle_set_split, load_sparse_tensor=load_sparse_tensor,
-            batch_size=batch_size, early_stopping=early_stopping, datasplitter_kwargs=datasplitter_kwargs,
-            plan_config=plan_config, plan_kwargs=plan_kwargs, datamodule=datamodule, trainer_config=trainer_config,
-            checkpoint_dir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs,
-            show_minibatch_progress=show_minibatch_progress, **trainer_kwargs,
-        )
+        # Restated for its docstring and PIANO's default batch size only: every argument goes on to the base class's
+        # train(). First, so that locals() holds only the arguments (__class__ is there, as train calls super())
+        arguments = {name: value for name, value in locals().items()
+                     if name not in ('self', 'trainer_kwargs', '__class__')}
+        super().train(**arguments, **trainer_kwargs)
 
     def get_counterfactual(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0):
         """
