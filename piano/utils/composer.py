@@ -23,7 +23,7 @@ import math
 import pickle
 import sys
 from collections.abc import Iterable
-from dataclasses import fields
+from dataclasses import fields, replace
 from typing import Iterable, Literal, Union, List
 
 import anndata as ad
@@ -48,9 +48,9 @@ from piano.core.config import (
 # Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
 from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: F401
 from piano.core.devices import (
-    LOAD_MEMORY_MODE_FALLBACK_WARNING, MEMORY_MODE_FALLBACK_WARNING, TORCH_COMPILE_MODES, available_device,
-    available_memory_mode, canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device,
-    has_cpu_fallback, inference_num_workers,
+    LOAD_MEMORY_MODE_FALLBACK_WARNING, MEMORY_MODE_FALLBACK_WARNING, available_device, available_memory_mode,
+    canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device, has_cpu_fallback,
+    inference_num_workers,
 )
 from piano.core.model_factory import build_network, model_implementation
 # Re-exported for users, who import it from here (a public name of piano.utils.composer in piano 0.2)
@@ -60,9 +60,10 @@ from piano.core.scvi_mode import ScviEpochMetrics
 # Re-exported for users, as the signature comment below cites it here (its own module is package-private)
 from piano.core.scvi_mode import SCVI_DEFAULTS  # noqa: F401
 from piano.core.torch_settings import matmul_precision, set_deterministic
+from piano.core import trainer
+from piano.core.trainer import TrainingRun
 from piano.core.training_data import TrainingData, encode_covariates, query_dataset, sampler_device
-from piano.core.training_output import epoch_label, minibatches, note
-from piano.core.training_plans import PianoTrainingPlan
+from piano.core.training_output import epoch_label, minibatches
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
@@ -452,6 +453,9 @@ class Composer():
         self._build_rng_state = None
         self.checkpoint_path = None
         self.best_epoch = None  # Set by training: the best epoch, as a number of epochs trained (1-based)
+        # Set by training in scVI mode: the cells of scVI's split (None in PIANO mode, which trains on all cells)
+        self.train_indices = None
+        self.validation_indices = None
         # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
         # epoch]} (Python floats holding float32 values); the validation metrics only when the validation set was scored
         self.history = None
@@ -1446,9 +1450,29 @@ class Composer():
             print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
             self.prepare_model(**self.model_kwargs)
 
-    def _initialize_training(self):
-        """PIANO mode's training loader and optimizer; return the optimizer and the batches and cells per epoch (PianoTrainingPlan._initialize_training)."""
-        return PianoTrainingPlan._initialize_training(self)
+    def _training_run(self, output, stream):
+        """
+        The training call the Trainer runs (TrainingRun): the prepared model and training dataset, with the Composer's
+        settings but the call's output settings (output), and the epoch lines on stream.
+        """
+        return TrainingRun(
+            network=self.model, dataset=self.train_adataset, var_names=self.var_names,
+            config=replace(self._config, output=output), stream=stream, build_rng_state=self.exact_training_rng_state,
+            reseed=self.set_determinism, on_setup=self._keep_train_loader,
+        )
+
+    def _keep_train_loader(self, setup):
+        """Keep the call's training loader (train_adata_loader), which callers may read during and after training."""
+        self.train_adata_loader = setup.train_loader
+
+    def _keep_training_result(self, result):
+        """Keep what a training call produced (TrainingResult); the model holds its final weights already."""
+        self.best_epoch = result.best_epoch
+        self.history = result.history
+        self.train_indices = result.train_indices
+        self.validation_indices = result.validation_indices
+        self.checkpoint_path = result.checkpoint_path
+        self.trained_model = True
 
     # ======================
     # scVI mode training
@@ -1544,54 +1568,12 @@ class Composer():
         return metrics.compute('validation', n_cells=len(self.validation_indices))
 
     def _compile_train_step(self, output, training_metric='total', dynamic=None):
-        """The training step, compiled if compile_model; notes which (output: the call's output settings)."""
-        nvtx.range_push("Compile train step")
-
-        def train_step(model, optimizer, batch, kld_weight, adv_weight, training_metric=training_metric):
-            # Forward pass
-            losses_dict = model.training_step(batch, kld_weight, adv_weight)
-            total_ = losses_dict[training_metric]
-
-            # Backward pass
-            optimizer.zero_grad(set_to_none=True)  # Should already be default but make explicit
-            total_.backward()
-            optimizer.step()
-
-            metrics = {k: v.detach() for k, v in losses_dict.items()}  # Detaches from compute graph
-            return metrics
-
-        if self.compile_model:
-            mode = TORCH_COMPILE_MODES[self.device.type]
-            compiled_train_step = torch.compile(train_step, mode=mode, dynamic=dynamic)  # , fullgraph=True)
-            note(output, f"Compiling the training step (torch.compile mode '{mode}'), in the first epoch")
-        else:
-            compiled_train_step = train_step
-            note(output, 'Compilation turned off (compile_model=False)')
-
-        nvtx.range_pop()  # "Compile train step"
-
-        return compiled_train_step
-
-    def _early_stopping(self, n_epochs_no_improvement, curr_loss, prev_loss, output):
-        """PIANO mode's early stopping: whether to stop after this epoch; notes why (output: the call's settings)."""
-        nvtx.range_push("Checking for early stopping")
-        if not self.early_stopping:
-            return False
-
-        trigger_early_stopping = False
-        curr_delta = prev_loss - curr_loss
-        if curr_delta >= self.min_delta:
-            note(output, f'Epoch improvement of {curr_delta:.3f} >= min_delta of {self.min_delta:.3f}')
-            prev_loss.fill_(curr_loss)
-            n_epochs_no_improvement.zero_()
-        else:
-            n_epochs_no_improvement.fill_(n_epochs_no_improvement + 1)
-            if n_epochs_no_improvement >= self.patience:
-                note(output, f'No improvement in the last {self.patience} epochs. Early stopping')
-                trigger_early_stopping = True
-        nvtx.range_pop()  # "Checking for early stopping"
-
-        return trigger_early_stopping
+        """
+        scVI mode's training step (piano.core.trainer.prepared_train_step, which notes whether it compiles), with the
+        call's output settings, until scVI mode trains through the Trainer too.
+        """
+        # Through the module, as the Trainer looks it up, so a patch of it reaches both modes
+        return trainer.prepared_train_step(self._training_run(output, sys.stdout), training_metric, dynamic)
 
     def _save_trained_model(self, best_model_weights, checkpoints, description):
         """
@@ -1675,14 +1657,6 @@ class Composer():
             drop_last=drop_last,
             samples_per_class=samples_per_class,
         )
-
-    def _get_warmup(
-        self,
-        epoch, batch_idx=0, n_batches=1,
-        min_weight=0, max_weight=1.0, n_annealing_epochs=400,
-    ):
-        """PIANO mode's KL or adversary weight at a minibatch of an epoch (PianoTrainingPlan._get_warmup)."""
-        return PianoTrainingPlan._get_warmup(epoch, batch_idx, n_batches, min_weight, max_weight, n_annealing_epochs)
 
 
 # The settings configure_training takes (all its arguments but self)

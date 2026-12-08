@@ -25,8 +25,8 @@ import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 
-import piano.core.training_output as training_output
 from piano import Composer
+from test_trainer import call_at_each_epoch_end
 
 N_CELLS = 200
 N_GENES = 50
@@ -74,14 +74,10 @@ def test_epoch_losses_are_per_cell_when_last_batch_drops_a_key(memory_mode, tmp_
         return losses
     pianist.model.training_step = training_step_without_kld_on_last_batch
 
-    # Keep a copy of the epoch losses that are printed and used to pick the best epoch: training formats them once per
-    # epoch, through the training output module
+    # Keep a copy of the epoch losses that are printed and used to pick the best epoch, at the end of each epoch
     printed = []
-    format_piano_losses = training_output.format_piano_losses
-    def format_and_keep_epoch_losses(epoch_losses, kld_weight, adv_weight):
-        printed.append({k: float(v) for k, v in epoch_losses.items()})
-        return format_piano_losses(epoch_losses, kld_weight, adv_weight)
-    monkeypatch.setattr(training_output, 'format_piano_losses', format_and_keep_epoch_losses)
+    call_at_each_epoch_end(monkeypatch, 'PianoTrainingPlan',
+                           lambda epoch_losses: printed.append({k: float(v) for k, v in epoch_losses.items()}))
 
     pianist.train()
 

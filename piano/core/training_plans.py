@@ -15,201 +15,353 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Training plans: how a Composer trains its model, one class per recipe, chosen by the Composer's implementation (the plan
-of its row of MODEL_IMPLEMENTATIONS in piano.core.model_factory). A plan provides train(composer, early_stopping_metric,
-output, stream): train the Composer's model (called by Composer.train), writing what the call's output settings (output,
-a Config's output group) ask for through piano.core.training_output, with the epoch lines on stream.
+Training plans: what differs between the modes' training, one class per recipe, chosen by the Composer's implementation
+(the plan of its row of MODEL_IMPLEMENTATIONS in piano.core.model_factory). PIANO mode's plan is a TrainingPlan: hooks
+that the shared training loop (piano.core.trainer.Trainer) calls in a fixed order (TrainingPlan documents them), one
+instance per training call, which holds what lives across epochs (best weights, early stopping) and reads the call's
+TrainingRun. scVI mode's plans still train with their own loop: they provide train(composer, early_stopping_metric,
+output, stream), writing what the call's output settings (output, a Config's output group) ask for through
+piano.core.training_output, with the epoch lines on stream.
 
 The mode's defaults and the checks of setting values alone are piano.core.config's; the checks of the settings against
-the number of training cells (scVI mode's split included) are piano.core.adata_checks'. Plans hold no state: their
-methods are static or class methods and read the Composer's settings and data, which the Composer keeps. So a Composer
-looks its plan up from its settings (MODEL_IMPLEMENTATIONS), and a Composer pickle holds no plan: pickles stay small and
-need no new unpickling allowlist entry. Class methods call the plan's other methods through cls, so a subclass's
-override runs (ExactScviTrainingPlan overrides the hooks training_context and loaders). Data and inference rules (the
-categorical covariates, the encoding of categories, inference) stay in the Composer, and inference never calls a plan.
-The plans call the Composer's helpers (loaders, the training step) through the Composer instance, also those whose
-bodies are here (composer._initialize_training(), composer._get_warmup(), composer._train_scvi(),
-composer._scvi_optimizer()): callers and tests replace or patch these Composer attributes, so the round trip must stay.
-The plans' private helpers back those thin Composer methods and are not part of the contract.
+the number of training cells (scVI mode's split included) are piano.core.adata_checks'. A Composer pickle holds no
+plan. scVI mode's plans hold no state: their methods are static or class methods and read the Composer's settings and
+data, and call each other through cls, so a subclass's override runs (ExactScviTrainingPlan overrides the hooks
+training_context and loaders). They call the Composer's helpers through the Composer instance
+(composer._train_scvi(), composer._scvi_optimizer()): callers and tests replace or patch these Composer attributes, so
+the round trip must stay. Inference never calls a plan.
 """
 
 import copy
 import math
 import time
+from abc import ABC, abstractmethod
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 
 import torch
 from torch.cuda import nvtx
 from torch.utils.data import DataLoader
 
-# The module, not its names: tests wrap training_output.format_piano_losses to see each epoch's losses where it ends
-from piano.core import training_output
-from piano.core.config import canonical_early_stopping_metric
+from piano.core.config import LOSS_KEYS, canonical_early_stopping_metric
 from piano.core.random_state import exact_random_state
 from piano.core.scvi_mode import (
     SCVI_ADAM_EPS, ScviEarlyStopping, scvi_kl_weight, scvi_split,
 )
 from piano.core.torch_settings import scvi_tools_backend_settings
-from piano.core.training_output import CheckpointFiles, epoch_label, minibatches, note, write_epoch_line
+from piano.core.trainer import Trainer
+from piano.core.training_data import sampler_device
+from piano.core.training_output import (
+    CheckpointFiles, format_piano_losses, format_scvi_losses, note, write_epoch_line,
+)
+from piano.utils.data import TensorBatchSampler
 
 
-class PianoTrainingPlan:
+@dataclass(frozen=True)
+class TrainingSetup:
+    """What a plan's setup builds for the Trainer: the training loader and the optimizer."""
+    train_loader: DataLoader
+    optimizer: torch.optim.Optimizer
+
+
+@dataclass(frozen=True)
+class EpochSummary:
     """
-    PIANO's training: AdamW, KL and adversary weights warmed up every minibatch (_get_warmup), the best epoch by the
-    training loss as the final model, and PIANO's early stopping on that loss. _initialize_training and _get_warmup back
-    the Composer's thin methods of the same names and are not part of the contract.
+    An epoch's end as a plan reports it: the epoch's losses as each form of the epoch line shows them (the Composer's
+    and the model classes', training_output.write_epoch_line) and the plan's metrics of the epoch.
+    """
+    composer_text: str
+    model_class_text: str
+    metrics: dict
+
+
+def warmup_weight(epoch, batch_idx, n_batches, min_weight, max_weight, n_annealing_epochs):
+    """
+    PIANO mode's KL or adversary weight at minibatch batch_idx of n_batches in an epoch: linear in the training
+    progress (epochs and fractions of an epoch) from min_weight to max_weight over n_annealing_epochs epochs, then
+    max_weight (also from the start without annealing epochs).
+    """
+    # Without annealing epochs, use max_weight from the start
+    if n_annealing_epochs == 0:
+        return max_weight
+    training_progress = epoch + (batch_idx / n_batches)
+
+    # Use a linear beta-annealing schedule, holding max_weight once annealing is done (training may run longer)
+    annealed_fraction = min(training_progress / n_annealing_epochs, 1.0)
+    return min_weight + annealed_fraction * (max_weight - min_weight)
+
+
+class TrainingPlan(ABC):
+    """
+    The hooks of one training call, called by the Trainer in this order:
+
+        check_early_stopping_metric (class method; front ends call it before preparing anything)
+        training_context: entered for the whole call
+        setup: loaders and optimizer (and the plan's note of the training settings)
+        for each epoch:
+            start_epoch, new_epoch_sums
+            for each minibatch: step_weights, then the training step, then the sums' add(losses, n_cells)
+            epoch_metrics: the epoch's means
+            [the epoch's checkpoint, here if checkpoint_before_epoch_end]
+            end_epoch: validation, history; returns the EpochSummary, whose texts the epoch line shows
+            [the epoch line; the epoch's checkpoint, here otherwise]
+            track_best, record_epoch_for_early_stopping, should_stop_early
+        final_weights, describe_final_weights, best_weights
+
+    After the call the Trainer reads best_epoch, history, train_indices and validation_indices. The class attributes
+    step_metric (the loss the training step minimizes) and compile_dynamic (torch.compile's dynamic) shape the
+    training step. A plan writes its notes through training_output.note with the run's output settings.
+    """
+    step_metric = 'total'
+    compile_dynamic = None
+    # Whether the epoch's checkpoint is saved before end_epoch (so its note comes before the epoch line)
+    checkpoint_before_epoch_end = False
+
+    def __init__(self, run, early_stopping_metric):
+        self.run = run
+        # The call's results, filled in by the plan while it trains
+        self.best_epoch = None
+        self.history = None
+        self.train_indices = None
+        self.validation_indices = None
+
+    @classmethod
+    @abstractmethod
+    def check_early_stopping_metric(cls, early_stopping_metric):
+        """Raise if this mode cannot monitor early_stopping_metric."""
+
+    def training_context(self):
+        """The context the whole training call runs in: none by default."""
+        return nullcontext()
+
+    @abstractmethod
+    def setup(self):
+        """Build the training loader and the optimizer (TrainingSetup) and put the network in training mode."""
+
+    def start_epoch(self, epoch_idx):
+        """Prepare an epoch before its first minibatch: nothing by default."""
+
+    @abstractmethod
+    def new_epoch_sums(self):
+        """A new accumulator of the epoch's losses, with add(losses, n_cells) for each minibatch."""
+
+    @abstractmethod
+    def step_weights(self, epoch_idx, batch_idx):
+        """The KL and adversary weights of a minibatch's training step, as the network's training_step takes them."""
+
+    @abstractmethod
+    def epoch_metrics(self, epoch_idx, sums):
+        """The epoch's means from its sums."""
+
+    @abstractmethod
+    def end_epoch(self, epoch_idx, metrics):
+        """Finish the epoch (validation, history); return its EpochSummary."""
+
+    def track_best(self, epoch_idx, summary):
+        """Keep the epoch's weights if it is the best so far: none kept by default."""
+
+    def record_epoch_for_early_stopping(self, summary):
+        """Record the epoch for early stopping (and note why training stops): nothing by default."""
+
+    def should_stop_early(self):
+        """Whether training stops before max_epochs, after the epochs so far: never by default."""
+        return False
+
+    @abstractmethod
+    def final_weights(self):
+        """The weights the trained network ends with (a state dict)."""
+
+    @abstractmethod
+    def describe_final_weights(self, last_epoch_idx):
+        """The final weights in words, for the note on the saved model_checkpoint.pt."""
+
+    def best_weights(self):
+        """The best epoch's weights for model_best.pt, or None when there is no best epoch: none by default."""
+        return None
+
+
+class PianoEpochSums:
+    """
+    PIANO mode's epoch sums: each loss summed over the minibatches as tensors on the training device, so that no
+    minibatch waits for the GPU.
     """
 
-    @staticmethod
-    def train(composer, early_stopping_metric, output, stream):
+    def __init__(self, device):
+        self.losses = {k: torch.zeros((), dtype=torch.float32, device=device) for k in LOSS_KEYS}
+
+    def add(self, losses, n_cells):
+        """Add a minibatch's losses (its sums over its cells, so n_cells is not needed)."""
+        nvtx.range_push("Save mini-batch losses")
+        for k in losses:
+            self.losses[k] += losses[k]
+        nvtx.range_pop()  # "Save mini-batch losses"
+
+
+class PianoTrainingPlan(TrainingPlan):
+    """
+    PIANO's training: all cells (or stratified samples) each epoch, AdamW, KL and adversary weights warmed up every
+    minibatch (warmup_weight), the best epoch by the early stopping metric as the final model, and PIANO's early
+    stopping on that metric.
+    """
+
+    def __init__(self, run, early_stopping_metric):
+        super().__init__(run, early_stopping_metric)
+        self.early_stopping_metric = canonical_early_stopping_metric(early_stopping_metric)
+        device = run.device
+        # Each minibatch's weights, filled in place on the training device (no new tensor per minibatch)
+        self._kld_weight = torch.zeros((), dtype=torch.float32, device=device)
+        self._adv_weight = torch.zeros((), dtype=torch.float32, device=device)
+        # The best epoch so far (0-based) by the early stopping metric, and its weights
+        self._best_epoch_idx = 0
+        self._best_loss = torch.tensor(torch.inf, dtype=torch.float32, device=device)
+        self._best_weights = None
+        # Early stopping: the last loss that improved by min_delta, and the epochs since then
+        self._previous_loss = torch.tensor(torch.inf, dtype=torch.float32, device=device)
+        self._n_epochs_no_improvement = torch.zeros((), dtype=torch.float32, device=device)
+        self._stops = False
+        # Batches and cells of each epoch, as the sampler draws them (set by setup)
+        self.n_batches = None
+        self.n_cells = None
+
+    @classmethod
+    def train(cls, composer, early_stopping_metric, output, stream):
         """
-        Train the Composer's model for up to max_epochs epochs, keeping the best epoch's weights (Composer.train), with
-        the call's output settings (output), writing the epoch lines to stream.
+        Train the Composer's model with the shared Trainer (Composer.train), with the call's output settings (output),
+        writing the epoch lines to stream; the Composer keeps the result.
         """
-        # Check the metric before any training, checkpoint or NVTX range
-        early_stopping_metric = canonical_early_stopping_metric(early_stopping_metric)
-
-        nvtx.range_push(f"Train model")
-
-        # Through the Composer instance, which callers may patch (see the module docstring), as the calls below
-        optimizer, n_batches, n_samples = composer._initialize_training()
-        checkpoints = PianoTrainingPlan._start_output(composer, output)
-        compiled_train_step = composer._compile_train_step(output)
-        prev_loss = torch.tensor(torch.inf, dtype=torch.float32, device=composer.device)
-        n_epochs_no_improvement = torch.zeros((), dtype=torch.float32, device=composer.device)
-
-        nvtx.range_push(f"Train epoch {0}")
-        epoch_losses = {k: torch.zeros((), dtype=torch.float32, device=composer.device) for k in composer.LOSS_KEYS}
-        kld_weight_ = torch.zeros((), dtype=torch.float32, device=composer.device)
-        adv_weight_ = torch.zeros((), dtype=torch.float32, device=composer.device)
-        best_epoch, best_loss, best_model_weights = 0, torch.tensor(torch.inf, dtype=torch.float32, device=composer.device), None
-        for epoch_idx in range(composer.max_epochs):
-            epoch_start = time.perf_counter()
-            nvtx.range_push("Reset initial epoch losses")
-            for _ in epoch_losses.values():
-                _.zero_()
-            nvtx.range_pop()  # "Reset initial epoch losses"
-
-            nvtx.range_push(f"Train mini-batch {0}")
-            nvtx.range_push(f"Load first mini-batch")
-            label = epoch_label(epoch_idx, composer.max_epochs, output)
-            for batch_idx, batch in enumerate(minibatches(composer.train_adata_loader, label, output)):
-                batch = batch.to(device=composer.device, non_blocking=True) # For non-GPU memory modes
-                nvtx.range_pop()  # "Load first mini-batch"; "Load next mini-batch"
-
-                # Train one epoch
-                kld_weight_.fill_(composer._get_warmup(epoch_idx, batch_idx, n_batches, composer.min_kld_weight, composer.max_kld_weight, composer.n_annealing_epochs))
-                adv_weight_.fill_(composer._get_warmup(epoch_idx, batch_idx, n_batches, composer.min_adv_weight, composer.max_adv_weight, composer.n_adv_annealing_epochs))
-                losses_dict = compiled_train_step(composer.model, optimizer, batch, kld_weight=kld_weight_, adv_weight=adv_weight_)
-
-                # Track loss after .backward() is called for graph to be already detached
-                nvtx.range_push(f"Save mini-batch {batch_idx} losses")
-                for _ in losses_dict:
-                    epoch_losses[_] += losses_dict[_]
-                nvtx.range_pop()  # "Save mini-batch {batch_idx} losses"
-
-                # Batch range pop/push
-                nvtx.range_pop()  # "Train mini-batch {0}"; "Train mini-batch {batch_idx + 1}"
-                nvtx.range_push(f"Train mini-batch {batch_idx + 1}")
-                nvtx.range_push(f"Load next mini-batch")
-            # Scale every key epoch_losses was built from, not only the keys the last mini-batch returned
-            for k in composer.LOSS_KEYS:
-                epoch_losses[k] /= n_samples
-            nvtx.range_pop()  # Clear "Load next mini-batch"
-            nvtx.range_pop()  # Clear "Train mini-batch {batch_idx + 1}"
-
-            # Both forms of the line show the same losses (formatting them waits for the GPU)
-            losses_text = training_output.format_piano_losses(epoch_losses, kld_weight_, adv_weight_)
-            write_epoch_line(output, stream, epoch_idx, composer.max_epochs, epoch_start, composer_text=losses_text,
-                             model_class_text=losses_text)
-            checkpoints.save_epoch(epoch_idx, composer.model)
-            if epoch_losses[early_stopping_metric] < best_loss:
-                best_epoch = epoch_idx
-                best_loss.fill_(epoch_losses[early_stopping_metric])
-                best_model_weights = copy.deepcopy(composer.model.state_dict())
-            nvtx.range_pop()  # "Train epoch {0}"; "Train epoch {epoch_idx + 1}"
-
-            metric_loss = epoch_losses[early_stopping_metric]
-            if composer._early_stopping(n_epochs_no_improvement, metric_loss, prev_loss, output):
-                break
-            nvtx.range_push(f"Train epoch {epoch_idx + 1}")
-        nvtx.range_pop()  # Extra "Train epoch {epoch_idx + 1}"
-        # The last epoch's weights first: the final model below is the best epoch, which can be an earlier one
-        checkpoints.save_last(epoch_idx, composer.model)
-        checkpoints.warn_unsaved(n_epochs_trained=epoch_idx + 1)
-        composer._save_trained_model(best_model_weights, checkpoints, f'Best model at epoch {best_epoch}')
-        composer.best_epoch = best_epoch + 1
-        checkpoints.save_best(best_model_weights, composer.best_epoch)
-
-        nvtx.range_pop()  # "Train model"
-
+        # Before preparing anything, so a metric PIANO mode cannot monitor raises before any note or file
+        cls.check_early_stopping_metric(early_stopping_metric)
+        composer._prepare_for_training()
+        result = Trainer(composer._training_run(output, stream), cls, early_stopping_metric).fit()
+        composer._keep_training_result(result)
         return composer.model
 
-    @staticmethod
-    def _initialize_training(composer):
-        """
-        Build the training loader and the optimizer (AdamW); return the optimizer and the batches and cells per epoch
-        (Composer._initialize_training). Prepares the data and the model first if needed.
-        """
-        # Here, not in train: tests call composer._initialize_training() directly
-        composer._prepare_for_training()
+    @classmethod
+    def check_early_stopping_metric(cls, early_stopping_metric):
+        """Raise unless early_stopping_metric is one of the training losses (in any case)."""
+        canonical_early_stopping_metric(early_stopping_metric)
 
+    def setup(self):
+        """
+        The training loader over all cells (or stratified samples) and AdamW, after reseeding from the settings; also
+        counts the batches and cells of an epoch, which the weights and the per-cell losses need.
+        """
         nvtx.range_push("Initialize training")
+        train_loader = self._loader()
+        # Batches and cells per epoch as the sampler draws them; with stratified sampling, an epoch has fewer than all
+        # cells
+        sampler = train_loader.sampler
+        self.n_batches = len(sampler)
+        data, training = self.run.config.data, self.run.config.training
+        self.n_cells = self.n_batches * training.batch_size if data.drop_last else sampler.total_samples
 
-        # Prepare dataloaders
-        nvtx.range_push("Prepare Dataloaders")
-        seed_worker, dataloader_generator = composer.set_determinism()
-        # num_workers is 0 in GPU memory modes: the Composer's settings (piano.core.config) refuse anything else
-        composer.train_adata_loader = DataLoader(
-            composer.train_adataset, batch_size=None, num_workers=composer.num_workers,
-            sampler=composer._get_sampler(composer.train_adataset, batch_size=composer.batch_size, samples_per_class=composer.samples_per_class, shuffle=composer.shuffle, drop_last=composer.drop_last, memory_mode=composer.memory_mode),
-            worker_init_fn=seed_worker,
-            generator=dataloader_generator,
-            persistent_workers = composer.num_workers > 0,
-            pin_memory=(composer.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
-        )
-        # Batches and cells per epoch as the sampler draws them; with stratified sampling, an epoch has fewer than all cells
-        sampler = composer.train_adata_loader.sampler
-        n_batches = len(sampler)
-        n_samples = n_batches * composer.batch_size if composer.drop_last else sampler.total_samples
-        nvtx.range_pop()  # "Prepare Dataloaders"
-
-        nvtx.range_push("Prepare optimizer")
-        optimizer = torch.optim.AdamW(composer.model.parameters(), lr=composer.lr, weight_decay=composer.weight_decay)
-        composer.model.train()  # Set to training mode, as opposed to .eval()
-        nvtx.range_pop()  # "Prepare optimizer"
-
+        note(self.run.config.output,
+             f'Training started using device={self.run.device} and memory_mode={data.memory_mode} with up to '
+             f'{training.max_epochs} epochs and random seed {training.random_seed} for run version: '
+             f'{self.run.config.output.run_name}')
+        optimizer = self.optimizer()
+        self.run.network.train()  # Set to training mode, as opposed to .eval()
         nvtx.range_pop()  # "Initialize training"
+        return TrainingSetup(train_loader, optimizer)
 
-        return optimizer, n_batches, n_samples
-
-    @staticmethod
-    def _start_output(composer, output):
+    def _loader(self):
         """
-        Start the call's output once its loader and optimizer are built: the checkpoint folder (the Composer's
-        checkpoint_path), the note of the training settings and the initial weights if asked; return the call's
-        CheckpointFiles.
+        The training loader after reseeding (the run's reseed, which gives its worker seeding and generator):
+        minibatches of the sampler, stratified with samples_per_class.
         """
-        checkpoints = CheckpointFiles(output)
-        checkpoints.make_folder()
-        composer.checkpoint_path = checkpoints.folder
-        note(output, f'Training started using device={composer.device} and memory_mode={composer.memory_mode} with '
-                     f'up to {composer.max_epochs} epochs and random seed {composer.random_seed} for run version: '
-                     f'{composer.run_name}')
-        checkpoints.save_initial(composer.model)
-        return checkpoints
+        worker_init_fn, generator = self.run.reseed()
+        data, training = self.run.config.data, self.run.config.training
+        sampler = TensorBatchSampler(
+            self.run.dataset, batch_size=training.batch_size, device=sampler_device(data.memory_mode),
+            shuffle=data.shuffle, drop_last=data.drop_last, samples_per_class=data.samples_per_class,
+        )
+        # num_workers is 0 in GPU memory modes: the settings (piano.core.config) refuse anything else
+        return DataLoader(
+            self.run.dataset, batch_size=None, num_workers=data.num_workers, sampler=sampler,
+            worker_init_fn=worker_init_fn, generator=generator, persistent_workers=data.num_workers > 0,
+            pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
+        )
 
-    @staticmethod
-    def _get_warmup(epoch, batch_idx=0, n_batches=1, min_weight=0, max_weight=1.0, n_annealing_epochs=400):
-        """The KL or adversary weight at a minibatch of an epoch (Composer._get_warmup)."""
-        # Without annealing epochs, use max_weight from the start
-        if n_annealing_epochs == 0:
-            return max_weight
-        training_progress = epoch + (batch_idx / n_batches)
+    def optimizer(self):
+        """PIANO's optimizer for the network: AdamW with the settings' learning rate and weight decay."""
+        training = self.run.config.training
+        return torch.optim.AdamW(self.run.network.parameters(), lr=training.lr, weight_decay=training.weight_decay)
 
-        # Use a linear beta-annealing schedule, holding max_weight once annealing is done (training may run longer)
-        annealed_fraction = min(training_progress / n_annealing_epochs, 1.0)
-        return min_weight + annealed_fraction * (max_weight - min_weight)
+    def new_epoch_sums(self):
+        return PianoEpochSums(self.run.device)
+
+    def step_weights(self, epoch_idx, batch_idx):
+        """The minibatch's warmed-up KL and adversary weights, filled into the two weight tensors."""
+        training = self.run.config.training
+        self._kld_weight.fill_(warmup_weight(epoch_idx, batch_idx, self.n_batches, training.min_kld_weight,
+                                             training.max_kld_weight, training.n_annealing_epochs))
+        self._adv_weight.fill_(warmup_weight(epoch_idx, batch_idx, self.n_batches, training.min_adv_weight,
+                                             training.max_adv_weight, training.n_adv_annealing_epochs))
+        return self._kld_weight, self._adv_weight
+
+    def epoch_metrics(self, epoch_idx, sums):
+        """The epoch's losses per cell: each sum divided by the cells of the epoch, on the training device."""
+        # Every key the sums were built from, not only the keys the last minibatch returned
+        for k in LOSS_KEYS:
+            sums.losses[k] /= self.n_cells
+        return sums.losses
+
+    def end_epoch(self, epoch_idx, metrics):
+        """The epoch's losses and the last minibatch's weights, the same text in both forms of the epoch line."""
+        # Formatting the losses waits for the GPU
+        losses_text = format_piano_losses(metrics, self._kld_weight, self._adv_weight)
+        return EpochSummary(composer_text=losses_text, model_class_text=losses_text, metrics=metrics)
+
+    def track_best(self, epoch_idx, summary):
+        """Keep the epoch's weights if its early stopping metric is the lowest so far."""
+        loss = summary.metrics[self.early_stopping_metric]
+        if loss < self._best_loss:
+            self._best_epoch_idx = epoch_idx
+            self.best_epoch = epoch_idx + 1
+            self._best_loss.fill_(loss)
+            self._best_weights = copy.deepcopy(self.run.network.state_dict())
+
+    def record_epoch_for_early_stopping(self, summary):
+        """
+        With early_stopping, count the epochs since the metric last improved by min_delta (noting each improvement),
+        and note when patience epochs have passed without one.
+        """
+        training, output = self.run.config.training, self.run.config.output
+        if not training.early_stopping:
+            return
+        nvtx.range_push("Checking for early stopping")
+        loss = summary.metrics[self.early_stopping_metric]
+        delta = self._previous_loss - loss
+        if delta >= training.min_delta:
+            note(output, f'Epoch improvement of {delta:.3f} >= min_delta of {training.min_delta:.3f}')
+            self._previous_loss.fill_(loss)
+            self._n_epochs_no_improvement.zero_()
+        else:
+            self._n_epochs_no_improvement.fill_(self._n_epochs_no_improvement + 1)
+            if self._n_epochs_no_improvement >= training.patience:
+                note(output, f'No improvement in the last {training.patience} epochs. Early stopping')
+                self._stops = True
+        nvtx.range_pop()  # "Checking for early stopping"
+
+    def should_stop_early(self):
+        return self._stops
+
+    def final_weights(self):
+        """The best epoch's weights; raises if no epoch had a finite loss, so there is no best epoch."""
+        # max_epochs < 1 is rejected at creation, so no best weights means no epoch had a finite loss; saving None would
+        # only fail when it is loaded
+        if self._best_weights is None:
+            raise RuntimeError(
+                "Training has no best model to save: the loss was not finite (NaN or infinite) in any epoch. "
+                "Check that counts and covariates are finite, or lower lr if training diverged"
+            )
+        return self._best_weights
+
+    def describe_final_weights(self, last_epoch_idx):
+        return f'Best model at epoch {self._best_epoch_idx}'
+
+    def best_weights(self):
+        return self._best_weights
 
 
 class ScviTrainingPlan:
@@ -280,7 +432,7 @@ class ScviTrainingPlan:
             # Through the Composer instance, which callers may patch (see the module docstring)
             metrics = composer._train_scvi_epoch(compiled_train_step, optimizer, train_loader, kld_weight, epoch_idx,
                                                  output)
-            fields = training_output.format_scvi_losses(metrics, kld_weight)
+            fields = format_scvi_losses(metrics, kld_weight)
             checkpoints.save_epoch(epoch_idx, composer.model)
             if not composer.early_stopping and composer.checkpoint_epochs is None:
                 composer._record_history(metrics)

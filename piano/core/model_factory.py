@@ -82,7 +82,7 @@ class ModelImplementation:
     # The torch module class, and the function giving its keyword arguments: (model kwargs, Config, Encodings) -> dict
     network: type
     network_arguments: Callable
-    # The training plan class (piano.core.training_plans), which holds no state
+    # The training plan class (piano.core.training_plans); a Composer keeps no plan instance, so its pickle holds none
     plan: type
     # The covariate numbering (piano.utils.covariates), passed to training_data.encode_covariates
     encode_categorical: Callable

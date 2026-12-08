@@ -174,6 +174,10 @@ leads with the model classes. In short (the detailed entries follow):
 - `piano.utils.scvi_mode` moved into the package-private `piano.core`, so importing it fails. Import scVI mode's
   defaults as `from piano.utils.composer import SCVI_DEFAULTS`; exact scVI mode's (`EXACT_SCVI_DEFAULTS`) are the same
   with `matmul_precision='highest'`.
+- Every Composer has `train_indices` and `validation_indices` (None until scVI mode splits the cells). In PIANO mode
+  `checkpoint_path` is set when a training call ends, not when it starts, so a call that fails keeps the previous
+  call's `checkpoint_path` (as it already kept `best_epoch`); the model's weights and `train_adata_loader` are those of
+  the failed call.
 - Models saved by earlier versions of piano (piano 0.2 and development versions of 0.3.0) may no longer load. To keep
   a trained model, load it with the version that saved it and save its weights with
   `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then create a

@@ -60,6 +60,12 @@ def make_adata(n_cells=N_CELLS):
     return adata
 
 
+def warmup_weight(*args, **kwargs):
+    """The plans' warmup_weight, imported here so this file is collected where it does not exist yet."""
+    from piano.core.training_plans import warmup_weight
+    return warmup_weight(*args, **kwargs)
+
+
 def make_composer(mode='piano', **kwargs):
     return Composer(make_adata(), **{**SMALL, **MODES[mode], **kwargs})
 
@@ -87,9 +93,9 @@ def expected_weights(pianist, n_batches, max_kld_weight, n_annealing_epochs, n_a
     weights = []
     for epoch in range(pianist.max_epochs):
         for batch_idx in range(n_batches):
-            kl = pianist._get_warmup(epoch, batch_idx, n_batches, pianist.min_kld_weight, max_kld_weight, n_annealing_epochs)
-            adv = pianist._get_warmup(epoch, batch_idx, n_batches, pianist.min_adv_weight, pianist.max_adv_weight,
-                                      n_adv_annealing_epochs)
+            kl = warmup_weight(epoch, batch_idx, n_batches, pianist.min_kld_weight, max_kld_weight, n_annealing_epochs)
+            adv = warmup_weight(epoch, batch_idx, n_batches, pianist.min_adv_weight, pianist.max_adv_weight,
+                                n_adv_annealing_epochs)
             weights.append((np.float32(kl).item(), np.float32(adv).item()))
     return weights
 
@@ -144,9 +150,8 @@ def test_default_50_epochs_train_as_with_the_old_kl_schedule(adversary):
 def test_nonzero_min_kld_weight_changes_the_warm_up(epoch):
     # Coverage of the documented caveat (passes on the old code too): the same slope as 0.5 over 200 epochs holds only
     # with min_kld_weight 0; with 0.1 the new defaults' (1.0 - 0.1) / 400 per epoch is above the old (0.5 - 0.1) / 200
-    pianist = make_composer()
-    new = pianist._get_warmup(epoch, 0, 2, 0.1, 1.0, 400)
-    old = pianist._get_warmup(epoch, 0, 2, 0.1, 0.5, 200)
+    new = warmup_weight(epoch, 0, 2, 0.1, 1.0, 400)
+    old = warmup_weight(epoch, 0, 2, 0.1, 0.5, 200)
     assert new == pytest.approx(0.1 + 0.9 * epoch / 400)
     assert old == pytest.approx(0.1 + 0.4 * epoch / 200)
     assert new > old
