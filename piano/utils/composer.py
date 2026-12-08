@@ -412,7 +412,7 @@ class Composer():
             check_cpp_compiler()
         self._init_pipeline_flags()
         check_training_adatas(adatas, self._config, model_implementation(self._config.model).adata_checks)
-        self._init_data_config(adatas)
+        self._init_training_data(adatas)
         self._init_results()
         warn_creation_notes(notes)
         self._check_settings_fit_cells(self._config)
@@ -433,8 +433,11 @@ class Composer():
         self.prepared_model = False
         self.trained_model = False
 
-    def _init_data_config(self, adatas):
-        """Set the training data (the AnnDatas, already checked) and no encodings yet."""
+    def _init_training_data(self, adatas):
+        """
+        Set the training data's starting state: the caller's AnnDatas (already checked), with no encodings or loader
+        yet; initialize_features() prepares them.
+        """
         # The caller's AnnDatas, until initialize_features replaces them by the AnnDatas training reads (counts in X)
         self._data = TrainingData(adatas)
         # Set by initialize_features; the encoding attributes (obs_encoding_dict, var_names, ...) read them
