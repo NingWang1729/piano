@@ -92,8 +92,9 @@ def build_query_adataset(composer, adata, memory_mode):
 
 
 def build_training_adataset(composer, memory_mode):
-    # A new dataset over the Composer's training AnnDatas in memory_mode, as its latents without adata build it
-    return composer._data.build_dataset(memory_mode, composer._config, composer._encodings)
+    # The dataset of the Composer's training AnnDatas in memory_mode that its latents without adata run on: a new one,
+    # since no prepare_data() kept one
+    return composer._data.inference_dataset(memory_mode, composer._config, composer._encodings)
 
 
 def assert_encoding_has_only_labels(encoding, values, unlabeled='Unknown'):

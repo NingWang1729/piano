@@ -31,7 +31,7 @@ import pandas as pd
 import torch
 
 from piano._warnings import warn
-from piano.core.adata_checks import class_sizes, warn_missing_categorical_values
+from piano.core.adata_checks import check_adata_memory_mode, class_sizes, warn_missing_categorical_values
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset
 from piano.utils.preprocessing import _get_counts_matrix
@@ -285,12 +285,18 @@ class TrainingData:
         Make memory_mode the training memory mode. Raises RuntimeError if a dataset of another memory mode is kept (the
         Composer refuses a memory mode change after prepare_data first).
         """
-        if self._dataset is not None and memory_mode != self._memory_mode:
+        if self.has_dataset() and memory_mode != self._memory_mode:
             raise RuntimeError(
                 f"The training dataset was built in memory_mode='{self._memory_mode}', so the training memory mode "
                 f"cannot change to '{memory_mode}'"
             )
         self._memory_mode = memory_mode
+
+    def check_memory_mode(self, memory_mode):
+        """Raise ValueError unless memory_mode can read every training AnnData; the error names the first it cannot."""
+        # Only the memory mode is checked: the counts were checked when the AnnDatas were given
+        for index, adata in enumerate(self.adatas):
+            check_adata_memory_mode(adata, index, memory_mode)
 
     def has_dataset(self):
         """Whether the training dataset was built and kept (dataset() in the training memory mode)."""
@@ -302,20 +308,29 @@ class TrainingData:
 
     def dataset(self, config, encodings):
         """
-        The dataset over the training AnnDatas in config's memory mode. In the training memory mode it is built once and
-        kept; in any other memory mode it is built fresh on each call (build_dataset) and never kept.
+        The training dataset, in the training memory mode (set_memory_mode): built on the first call, then kept and
+        returned by later calls. config gives the stratify column and the other settings; its memory_mode is not read.
+        A caller wanting another memory mode uses inference_dataset.
         """
-        memory_mode = config.data.memory_mode
-        if memory_mode != self._memory_mode:
-            return self.build_dataset(memory_mode, config, encodings)
-        if self._dataset is None:
-            self._dataset = self.build_dataset(memory_mode, config, encodings)
-        return self._dataset
+        if not self.has_dataset():
+            self._dataset = self._build_dataset(self._memory_mode, config, encodings)
+        return self.kept_dataset()
 
-    def build_dataset(self, memory_mode, config, encodings):
+    def inference_dataset(self, memory_mode, config, encodings):
         """
-        A new dataset over all training AnnDatas, in their order, in memory_mode (which may differ from config's, e.g.
-        for latents in another memory mode), with the class labels of config's stratify_column. Not kept.
+        The dataset of the training cells for one inference call in memory_mode: the kept training dataset when one is
+        kept in memory_mode (has_dataset() and memory_mode is the training memory mode), else a new one that is not kept
+        (built after checking that memory_mode can read the training AnnDatas; ValueError otherwise).
+        """
+        if self.has_dataset() and memory_mode == self._memory_mode:
+            return self.kept_dataset()
+        self.check_memory_mode(memory_mode)
+        return self._build_dataset(memory_mode, config, encodings)
+
+    def _build_dataset(self, memory_mode, config, encodings):
+        """
+        A new dataset over all training AnnDatas, in their order, in memory_mode, with the class labels of config's
+        stratify_column; the caller decides whether to keep it (dataset) or not (inference_dataset).
         """
         stratify_column = config.data.stratify_column
         datasets = [make_dataset(adata, memory_mode, config, encodings, stratify_column) for adata in self.adatas]

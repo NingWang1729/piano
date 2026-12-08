@@ -35,7 +35,7 @@ from piano._warnings import warn
 from piano.models.base_models import Etude
 from piano.utils.data import TensorBatchSampler
 from piano.core.adata_checks import (
-    categorical_argument, check_adata_memory_mode, check_is_anndata, check_query_adata, check_settings_fit_cells,
+    categorical_argument, check_is_anndata, check_query_adata, check_settings_fit_cells,
     check_training_adatas, format_unseen_values, query_obs,
     unseen_categorical_values, unseen_sparse_categories, warn_unseen_categorical_values, warn_unseen_sparse_categories,
 )
@@ -756,9 +756,9 @@ class Composer():
 
     def _check_model_is_ready(self):
         """
-        Raise if this Composer has no model, so get_latent_representation and get_counterfactual fail before any feature
-        initialization or dataset building. The model is None until prepare_model(), and Composer.load keeps it None for
-        a Composer that was saved before training.
+        Raise if this Composer has no model, so get_latent_representation and get_counterfactual fail before any dataset
+        is built. The model is None until prepare_model(), and Composer.load keeps it None for a Composer that was saved
+        before training.
         """
         if self.model is None:
             raise ValueError(
@@ -1340,8 +1340,7 @@ class Composer():
         config = self._config.replace(**changes)
         if self._data is not None:
             self._check_settings_fit_cells(config)
-            for index, adata in enumerate(self.adata):
-                check_adata_memory_mode(adata, index, config.data.memory_mode)
+            self._data.check_memory_mode(config.data.memory_mode)
         return config
 
     def _set_config(self, config):
@@ -1483,32 +1482,19 @@ class Composer():
     # ======================
     def _inference_dataset(self, adata, memory_mode):
         """
-        The dataset get_latent_representation and get_counterfactual run on, in memory_mode: over the training
-        AnnDatas if adata is None (_training_dataset), else over query adata, which the caller has already checked with
-        check_query_adata (query_dataset).
+        The dataset get_latent_representation and get_counterfactual run on, in memory_mode: over query adata, which the
+        caller has already checked with check_query_adata (query_dataset), or over the training AnnDatas if adata is
+        None (TrainingData.inference_dataset: the kept training dataset if it is kept in memory_mode, else a new one);
+        reusing the kept one prints a note.
+        The callers checked that the model exists, so the features it was built for are initialized.
         """
-        if not self.initialized_features:
-            print("Warning: Features not initialized. Calling self.initialize_features()")
-            self.initialize_features()
-        if adata is None:
-            return self._training_dataset(memory_mode)
-        return query_dataset(adata, memory_mode, self._config, self._encodings)
-
-    def _training_dataset(self, memory_mode):
-        """
-        Dataset over all training AnnDatas, in the order passed, for memory_mode. The training dataset is reused in the
-        training memory mode; otherwise a new dataset is built on each call rather than keeping a second copy (or
-        keeping one before prepare_data).
-        """
+        if adata is not None:
+            return query_dataset(adata, memory_mode, self._config, self._encodings)
         self._check_training_adata_kept()
-        if memory_mode == self.memory_mode and self._has_training_dataset():
-            print(f"Loading train adataset")
-            return self.train_adataset
-
-        # Only the memory mode is checked again: the counts were checked when the Composer was created
-        for index, adata in enumerate(self.adata):
-            check_adata_memory_mode(adata, index, memory_mode)
-        return self._data.build_dataset(memory_mode, self._config, self._encodings)
+        dataset = self._data.inference_dataset(memory_mode, self._config, self._encodings)
+        if dataset is self.train_adataset:
+            print("Loading train adataset")
+        return dataset
 
     def _check_training_adata_kept(self):
         """Raise if this Composer has no training AnnDatas, so that adata=None has no cells to use."""
