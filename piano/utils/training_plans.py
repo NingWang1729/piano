@@ -50,6 +50,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from piano.core.config import canonical_early_stopping_metric
+from piano.core.torch_settings import scvi_tools_backend_settings
 from piano.utils.scvi_mode import (
     SCVI_ADAM_EPS, SCVI_TRAIN_FRACTION, ScviEarlyStopping, scvi_kl_weight, scvi_split, scvi_split_sizes,
 )
@@ -411,7 +412,7 @@ class ExactScviTrainingPlan(ScviTrainingPlan):
         The context exact training runs in: the random state of building the model (_exact_random_state) and
         scvi-tools' backend settings.
         """
-        with cls._exact_random_state(composer), composer._scvi_tools_backend_settings():
+        with cls._exact_random_state(composer), scvi_tools_backend_settings():
             yield
 
     @classmethod

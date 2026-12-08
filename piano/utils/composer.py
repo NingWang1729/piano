@@ -26,7 +26,7 @@ import pickle
 import random
 import time
 from collections.abc import Iterable
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass, fields
 from functools import partial
 from typing import Callable, Iterable, Literal, NamedTuple, Union, List
@@ -56,6 +56,7 @@ from piano.core.devices import (
     available_memory_mode, canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device,
     has_cpu_fallback, inference_num_workers, sampler_device,
 )
+from piano.core.torch_settings import matmul_precision, scvi_tools_backend_settings, set_deterministic
 from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics
 from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
 from piano.utils.preprocessing import _check_adata_has_layer, _get_counts_matrix
@@ -1201,20 +1202,6 @@ class Composer():
         self.prepare_model(**self.model_kwargs)
         self.train()
 
-    @contextmanager
-    def _matmul_precision_scope(self):
-        """
-        Set torch's float32 matmul precision to the Composer's matmul_precision inside the with block, and restore the
-        caller's setting on exit, also on an exception. The setting is process-wide, so other threads of the process see
-        it too inside the block.
-        """
-        caller_precision = torch.get_float32_matmul_precision()
-        torch.set_float32_matmul_precision(self.matmul_precision)
-        try:
-            yield
-        finally:
-            torch.set_float32_matmul_precision(caller_precision)
-
     def get_latent_representation(
         self,
         adata=None,
@@ -1287,8 +1274,8 @@ class Composer():
         )
         # Only the model's passes run matmuls
         # Exact scVI mode also with scvi-tools' cuDNN settings, as its inference runs after training
-        backend_settings = self._scvi_tools_backend_settings() if self.exact else nullcontext()
-        with self._matmul_precision_scope(), backend_settings:
+        backend_settings = scvi_tools_backend_settings() if self.exact else nullcontext()
+        with matmul_precision(self.matmul_precision), backend_settings:
             latent_space = self.model.get_latent_representation(
                 adata_loader, mc_samples=mc_samples,
             )
@@ -1562,7 +1549,7 @@ class Composer():
         elif isinstance(covariates, dict):
             mask, counterfactuals = self._encode_counterfactual_covariates(covariates)
         # Only the model's passes run matmuls
-        with self._matmul_precision_scope():
+        with matmul_precision(self.matmul_precision):
             counterfactual_counts = self.model.get_counterfactuals(
                 adata_loader, mask=mask, counterfactuals=counterfactuals, mc_samples=mc_samples,
             )
@@ -1790,27 +1777,14 @@ class Composer():
         else:
             self.deterministic = deterministic
 
-        if not deterministic:
-            # These settings are process-wide, so turn off what an earlier deterministic Composer turned on
-            torch.backends.cudnn.deterministic = False
-            torch.use_deterministic_algorithms(False)
-            return None, None
-
-        # Deterministic cuBLAS matrix products need a fixed workspace size, set by an environment variable
-        # (https://docs.nvidia.com/cuda/cublas/index.html#results-reproducibility); without it, deterministic training on a
-        # GPU fails at the first matrix product. Set it unless the user chose a value. torch reads it only once, at the first
-        # GPU matrix product in the process (checked with torch 2.7.1), so this works when the Composer is created before
-        # any GPU work, as in a usual script, and is too late if the process already ran GPU matrix products
-        if 'CUBLAS_WORKSPACE_CONFIG' not in os.environ:
-            os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'
+        # set_deterministic sets CUBLAS_WORKSPACE_CONFIG only if the user had not; torch reads it at the first GPU
+        # matrix product in the process, so warn if CUDA already started (it may be too late)
+        if set_deterministic(deterministic).set_cublas_workspace_config:
             print("Note: deterministic=True sets the environment variable CUBLAS_WORKSPACE_CONFIG=':4096:8', which deterministic GPU training needs (set it yourself to choose another value)", flush=True)
             if torch.cuda.is_initialized():
                 warn("CUDA is already in use in this process: if it already ran GPU matrix products, deterministic GPU training fails; set CUBLAS_WORKSPACE_CONFIG=':4096:8' before starting Python, or use deterministic=False")
-
-        # Use deterministic algorithms
-        torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = False
-        torch.use_deterministic_algorithms(True)
+        if not deterministic:
+            return None, None
 
         # Deterministic workers
         def seed_worker(worker_id):
@@ -2152,7 +2126,7 @@ class Composer():
         # The settings may have changed where the cells were not checked (e.g. while no training AnnData was attached)
         if self.adata is not None:
             self._check_settings_fit_cells(self._config)
-        with self._matmul_precision_scope():
+        with matmul_precision(self.matmul_precision):
             return self._get_training_plan().train(self, early_stopping_metric)
 
     def _prepare_for_training(self):
@@ -2208,23 +2182,6 @@ class Composer():
         """Append an epoch's metrics (name: value) to self.history, which holds a list of per-epoch values per name."""
         for name, value in metrics.items():
             self.history.setdefault(name, []).append(value)
-
-    @contextmanager
-    def _scvi_tools_backend_settings(self):
-        """
-        Exact scVI mode: inside the with block, torch's cuDNN and determinism settings are those scvi-tools trains with
-        (cudnn.deterministic and cudnn.benchmark on, no torch.use_deterministic_algorithms), whatever deterministic is;
-        the caller's settings are restored on exit. They are process-wide, so other threads see them during the block.
-        """
-        caller_settings = (torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark,
-                           torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled())
-        torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, True
-        torch.use_deterministic_algorithms(False)
-        try:
-            yield
-        finally:
-            torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = caller_settings[:2]
-            torch.use_deterministic_algorithms(caller_settings[2], warn_only=caller_settings[3])
 
     def _get_subset_loader(self, indices, shuffle, drop_last, worker_init_fn, generator):
         """DataLoader over the given cells of the training dataset, in minibatches of batch_size."""
