@@ -28,8 +28,7 @@ import torch
 
 from piano._warnings import warn
 from piano.core.adata_checks import (
-    checked_adata_list, check_query_adata, check_settings_fit_cells, check_training_adatas, query_obs,
-    unseen_categorical_values, unseen_sparse_categories, warn_unseen_categorical_values, warn_unseen_sparse_categories,
+    checked_adata_list, check_settings_fit_cells, check_training_adatas,
 )
 from piano.core.config import (
     LOSS_KEYS, PER_CALL_OUTPUT_SETTINGS, Config, build_config, canonical_memory_mode,
@@ -42,19 +41,17 @@ from piano.core.devices import (
     canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device, has_cpu_fallback,
 )
 from piano.core.inference import (
-    check_counterfactual_covariates, check_mc_samples, check_unseen_values_not_used, counterfactual_counts,
-    counterfactual_mask_and_values, inference_loader, inference_memory_mode, latent_representation,
-    canonical_counterfactual_covariates, query_dataset,
+    canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
+    counterfactual_mask_and_values, inference_batch_size, inference_loader, inference_memory_mode,
+    latent_representation, query_dataset, validate_counterfactual_query, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
 from piano.core.model_state import read_restricted_pickle, write_pickle
 # Re-exported for users, who import it from here (a public name of piano.utils.composer in piano 0.2)
 from piano.core.model_factory import DEFAULT_INFERENCE_BATCH_SIZE  # noqa: F401
-from piano.core.random_state import loader_generator, seed_everything, seed_worker
 # Re-exported for users, as the signature comment below cites it here (its own module is package-private)
 from piano.core.scvi_mode import SCVI_DEFAULTS  # noqa: F401
-from piano.core.torch_settings import set_deterministic
-from piano.core.trainer import Trainer, TrainingRun
+from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
 from piano.core.training_data import TrainingData, encode_covariates
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
@@ -592,26 +589,12 @@ class Composer():
         TF32 on Ampere and newer GPUs, in both modes; 'highest' in exact scVI mode), then restores the caller's setting.
         """
         self._check_model_is_ready()  # First: nothing below can succeed without a model
-        if batch_size is None:
-            batch_size = model_implementation(self._config.model).inference_batch_size
+        batch_size = inference_batch_size(batch_size, self._config)
         self._warn_untrained_model()
         check_mc_samples(mc_samples)
         memory_mode = inference_memory_mode(memory_mode, self._config)
         if adata is not None:
-            # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
-            check_query_adata(adata, self._config, self.var_names, memory_mode)
-            warn_unseen_sparse_categories(
-                unseen_sparse_categories(adata, self._config, self._encodings),
-                "their cells are encoded as zeros in every column of this covariate, i.e. as untreated; the latent "
-                "representation does not use covariates, so it is not affected",
-            )
-            # E.g. the batch of a new dataset mapped onto a trained reference: the encoder sees the counts alone
-            warn_unseen_categorical_values(
-                unseen_categorical_values(query_obs(adata, memory_mode), self._config, self._encodings),
-                self._config,
-                f"their cells are encoded as unlabeled ('{self.unlabeled}': zeros in every column of this covariate); the "
-                "latent representation does not use covariates, so it is not affected",
-            )
+            validate_latent_query(adata, memory_mode, self._config, self._encodings)
 
         dataset = self._inference_dataset(adata, memory_mode)
         loader = inference_loader(dataset, batch_size, memory_mode, self.num_workers)
@@ -743,20 +726,7 @@ class Composer():
         memory_mode = inference_memory_mode(memory_mode, self._config)
         check_sparse_continuous_covariate_keys(self.sparse_continuous_covariate_keys, memory_mode)  # The decoder needs the covariates the model was trained with
         if adata is not None:
-            # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
-            check_query_adata(adata, self._config, self.var_names, memory_mode)
-            unseen_sparse = unseen_sparse_categories(adata, self._config, self._encodings)
-            unseen_categorical = unseen_categorical_values(query_obs(adata, memory_mode), self._config, self._encodings)
-            # Raise before any warning, and before the query dataset is built (e.g. copied to the GPU)
-            check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, self._config)
-            warn_unseen_sparse_categories(
-                unseen_sparse,
-                "their original category is replaced by the counterfactual values in covariates, so it is not used",
-            )
-            warn_unseen_categorical_values(
-                unseen_categorical, self._config,
-                "their original value is replaced by the counterfactual values in covariates, so it is not used",
-            )
+            validate_counterfactual_query(adata, covariates, memory_mode, self._config, self._encodings)
 
         dataset = self._inference_dataset(adata, memory_mode)
         loader = inference_loader(dataset, batch_size, memory_mode, self.num_workers)
@@ -775,28 +745,13 @@ class Composer():
         setting; given: stored as the setting). Returns the DataLoader's (worker_init_fn, generator): (None, None)
         without determinism.
         """
-        if random_seed is None:
-            random_seed = self.random_seed
-        else:
-            self.random_seed = random_seed
         if random_seed is not None:
-            seed_everything(random_seed)
-
-        if deterministic is None:
-            deterministic = self.deterministic
-        else:
+            self.random_seed = random_seed
+        if deterministic is not None:
             self.deterministic = deterministic
-
-        # set_deterministic sets CUBLAS_WORKSPACE_CONFIG only if the user had not; torch reads it at the first GPU
-        # matrix product in the process, so warn if CUDA already started (it may be too late)
-        if set_deterministic(deterministic).set_cublas_workspace_config:
-            print("Note: deterministic=True sets the environment variable CUBLAS_WORKSPACE_CONFIG=':4096:8', which deterministic GPU training needs (set it yourself to choose another value)", flush=True)
-            if torch.cuda.is_initialized():
-                warn("CUDA is already in use in this process: if it already ran GPU matrix products, deterministic GPU training fails; set CUBLAS_WORKSPACE_CONFIG=':4096:8' before starting Python, or use deterministic=False")
-
-        if not deterministic:
-            return None, None
-        return seed_worker, loader_generator(random_seed)
+        reseed_for_training(self._config.training)
+        set_determinism_flags(self._config.training, self._config.output)
+        return loader_seeding(self._config.training)
 
     # ======================
     # Plumbing: Internal API

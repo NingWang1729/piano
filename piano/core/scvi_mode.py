@@ -116,6 +116,29 @@ def scvi_kl_weight(epoch, n_annealing_epochs, min_kl_weight, max_kl_weight):
     return (max_kl_weight - min_kl_weight) * (epoch / n_annealing_epochs) + min_kl_weight
 
 
+# scvi-tools logs the KL weight once every this many training steps (its history's kl_weight entry)
+KL_WEIGHT_LOG_INTERVAL = 10
+
+
+def scvi_logged_kl_weights(n_epochs, n_steps_per_epoch, training):
+    """
+    Return the KL weights scvi-tools logs in a training call, as (epoch of the call, weight) pairs in order.
+
+    scvi-tools logs the weight once every KL_WEIGHT_LOG_INTERVAL steps of the call. The weight is constant within an
+    epoch, so each epoch that holds a logged step gives one pair.
+
+    :param n_epochs: The epochs of the call.
+    :param n_steps_per_epoch: The training steps of each epoch.
+    :param training: The call's TrainingConfig.
+    """
+    # The epochs of the steps scvi-tools logs at (counted from 0: the 10th, 20th, ... step), each once, in order
+    log_steps = range(KL_WEIGHT_LOG_INTERVAL - 1, n_epochs * n_steps_per_epoch, KL_WEIGHT_LOG_INTERVAL)
+    epochs = dict.fromkeys(step // n_steps_per_epoch for step in log_steps)
+    return [(epoch, scvi_kl_weight(epoch, training.n_annealing_epochs, training.min_kld_weight,
+                                   training.max_kld_weight))
+            for epoch in epochs]
+
+
 class ScviEpochMetrics:
     """
     One epoch's metrics of a set of cells ('train' or 'validation'), computed as scvi-tools 1.4.2 does, so they match

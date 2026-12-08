@@ -21,12 +21,10 @@ import pandas as pd
 
 from piano._warnings import warn
 from piano.core.adata_checks import checked_adata_list
-from piano.core.scvi_mode import scvi_kl_weight, scvi_max_epochs
+from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
 from piano.model._base import _ComposerModel, _settings_from_constructor_arguments
 from piano.utils.data import count_batches
 
-# scvi-tools logs the KL weight once every this many training steps (its history's kl_weight entry)
-KL_WEIGHT_LOG_STEPS = 10
 # The constructor arguments of scvi-tools' that only select options piano does not have, checked and left out of the
 # settings
 SCVI_TOOLS_ONLY_ARGUMENTS = ('labels_key', 'size_factor_key', 'use_observed_lib_size', 'latent_distribution')
@@ -158,16 +156,11 @@ class SCVI(_ComposerModel):
 
     def _get_logged_kl_weights(self):
         """
-        The KL weights scvi-tools logs in a train() call, every KL_WEIGHT_LOG_STEPS-th training step of the call that
-        just ended: (epoch of the call, weight), one per epoch holding such a step (the weight is constant within an
-        epoch), in order.
+        Return the KL weights scvi-tools logs in the train() call that just ended.
+
+        The weights come as (epoch of the call, weight) pairs, one per epoch that holds a logged step, in order.
         """
         composer = self._composer
         n_epochs = len(composer.history['train_loss'])
         n_steps_per_epoch = count_batches(len(composer.train_indices), composer.batch_size, composer.drop_last)
-        # The epochs of the steps scvi-tools logs at (counted from 0: the 10th, 20th, ... step), each once, in order
-        log_steps = range(KL_WEIGHT_LOG_STEPS - 1, n_epochs * n_steps_per_epoch, KL_WEIGHT_LOG_STEPS)
-        epochs = dict.fromkeys(step // n_steps_per_epoch for step in log_steps)
-        return [(epoch, scvi_kl_weight(epoch, composer.n_annealing_epochs, composer.min_kld_weight,
-                                       composer.max_kld_weight))
-                for epoch in epochs]
+        return scvi_logged_kl_weights(n_epochs, n_steps_per_epoch, composer._config.training)
