@@ -31,7 +31,7 @@ import torch
 from piano._warnings import warn
 from piano.models.base_models import Etude
 from piano.core.adata_checks import (
-    check_is_anndata, check_query_adata, check_settings_fit_cells, check_training_adatas, query_obs,
+    checked_adata_list, check_query_adata, check_settings_fit_cells, check_training_adatas, query_obs,
     unseen_categorical_values, unseen_sparse_categories, warn_unseen_categorical_values, warn_unseen_sparse_categories,
 )
 from piano.core.config import (
@@ -396,7 +396,7 @@ class Composer():
         # arguments here. The removed gene arguments are taken out and checked first
         settings = {name: value for name, value in locals().items() if name not in ('self', 'adata')}
         _check_no_removed_gene_arguments({name: settings.pop(name) for name in REMOVED_GENE_ARGUMENTS})
-        adatas = self._get_adata_list(adata)
+        adatas = checked_adata_list(adata)
         # The training memory mode (piano.core.devices), one this machine can use: without a CUDA GPU, a GPU memory mode
         # falls back with a warning, before the settings are checked (num_workers is checked against the memory mode
         # used)
@@ -417,15 +417,6 @@ class Composer():
         warn_creation_notes(notes)
         self._check_settings_fit_cells(self._config)
         self.set_determinism()
-
-    @staticmethod
-    def _get_adata_list(adata):
-        """The training AnnDatas as a list, raising unless adata is an AnnData or a non-empty list (or tuple) of them."""
-        adatas = list(adata) if isinstance(adata, (list, tuple)) else [adata]
-        assert len(adatas) > 0, 'adata must be an AnnData or non-empty list of AnnDatas'
-        for index, one in enumerate(adatas):
-            check_is_anndata(one, index)
-        return adatas
 
     def _init_pipeline_flags(self):
         self.initialized_features = False

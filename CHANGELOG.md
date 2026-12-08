@@ -121,6 +121,10 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Changed
 
+- An empty list or tuple of AnnDatas raises a `ValueError` naming the fix in the Composer (it was an
+  `AssertionError`), `piano.model.SCVI`, `piano.model.PIANO` and their `load()`, whose `adata` is checked as at
+  creation: also a `TypeError` for an entry that is not an AnnData. The `TypeError` for such an entry now says "piano
+  takes AnnData objects" (it said "Composer").
 - Setting a Composer setting by assignment (e.g. `pianist.max_epochs = 100`) runs the checks of creation and
   `configure_training`: a value they refuse, or None for one of `configure_training`'s settings, raises the same error
   and leaves the setting unchanged (it used to be stored and fail later, or not at all); settings that have no check at

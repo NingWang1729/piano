@@ -607,6 +607,25 @@ def test_load_of_a_backed_model_with_an_in_memory_anndata_raises(tmp_path):
         load('SCVI', tmp_path / 'model', adata=make_adata())
 
 
+@pytest.mark.parametrize('class_name', CLASSES)
+@pytest.mark.parametrize('empty', [[], ()], ids=['list', 'tuple'])
+def test_load_with_no_anndata_raises_value_error(tmp_path, class_name, empty):
+    # load() checks its adata as creation does
+    make_model(class_name).save(str(tmp_path / 'model'))
+
+    with pytest.raises(ValueError, match='adata is empty: pass an AnnData or a non-empty list'):
+        load(class_name, tmp_path / 'model', adata=empty)
+
+
+@pytest.mark.parametrize('class_name', CLASSES)
+def test_load_with_a_file_path_raises_type_error(tmp_path, class_name):
+    # An entry that is not an AnnData is a TypeError naming how to read the file, as at creation
+    make_model(class_name).save(str(tmp_path / 'model'))
+
+    with pytest.raises(TypeError, match='piano takes AnnData objects: read the file first'):
+        load(class_name, tmp_path / 'model', adata=[str(tmp_path / 'adata.h5ad')])
+
+
 def test_load_ignores_a_user_file_with_the_anndata_file_name(tmp_path):
     # A save without its AnnData, then a file of the user's under the saved AnnData's name: load does not take it
     adata = make_adata()

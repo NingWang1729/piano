@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from piano._warnings import warn
+from piano.core.adata_checks import checked_adata_list
 from piano.core.scvi_mode import scvi_kl_weight, scvi_max_epochs
 from piano.model._base import _ComposerModel
 from piano.utils.data import count_batches
@@ -130,8 +131,8 @@ class SCVI(_ComposerModel):
         """
         super()._set_adata(adata)
         if adata is not None:
-            adatas = adata if isinstance(adata, (list, tuple)) else [adata]
-            self._default_training_settings['max_epochs'] = scvi_max_epochs(sum(one.n_obs for one in adatas))
+            n_cells = sum(one.n_obs for one in checked_adata_list(adata))
+            self._default_training_settings['max_epochs'] = scvi_max_epochs(n_cells)
 
     def _record_history(self):
         """Append the last train()'s epochs to history, and its logged KL weights to the kl_weight entry."""

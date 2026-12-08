@@ -249,7 +249,7 @@ def test_in_memory_modes_refuse_backed_anndata(files):
 def test_composer_refuses_file_paths(files, memory_mode):
     # Composer takes AnnData objects; reading files is the caller's job
     _, paths = files
-    with pytest.raises(TypeError, match='Composer takes AnnData objects'):
+    with pytest.raises(TypeError, match='piano takes AnnData objects'):
         Composer(paths['csr'], memory_mode=memory_mode, compile_model=False, deterministic=False)
 
 

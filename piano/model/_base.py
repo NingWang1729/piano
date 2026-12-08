@@ -37,7 +37,9 @@ from piano import __version__
 from piano._settings import settings
 from piano._warnings import warn
 from piano.model import _files
-from piano.core.adata_checks import check_adatas_for_trained_model, check_same_genes_as_model, check_training_labels
+from piano.core.adata_checks import (
+    checked_adata_list, check_adatas_for_trained_model, check_same_genes_as_model, check_training_labels,
+)
 from piano.core.config import canonical_memory_mode, check_is_bool
 from piano.core.devices import (
     LOAD_MEMORY_MODE_FALLBACK_WARNING, default_device, load_device, memory_mode_for_device, train_device,
@@ -548,7 +550,7 @@ class _ComposerModel:
         self._adata = adata
         if adata is None:
             return
-        adatas = list(adata) if isinstance(adata, (list, tuple)) else [adata]
+        adatas = checked_adata_list(adata)
         for index, one_adata in enumerate(adatas):
             check_same_genes_as_model(one_adata, self._composer.var_names, index)
         check_adatas_for_trained_model(adatas, self._composer._config, self._composer.var_names)
