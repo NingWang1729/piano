@@ -192,6 +192,6 @@ class ScviEarlyStopping:
         else:
             self.n_epochs_no_improvement += 1
 
-    def should_stop(self):
+    def should_stop_early(self):
         """Whether training stops after the epochs recorded so far."""
         return not self.last_elbo_is_finite or self.n_epochs_no_improvement >= self.patience

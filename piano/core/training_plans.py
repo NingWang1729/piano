@@ -15,46 +15,38 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Training plans: what differs between the modes' training, one class per recipe, chosen by the Composer's implementation
-(the plan of its row of MODEL_IMPLEMENTATIONS in piano.core.model_factory). PIANO mode's plan is a TrainingPlan: hooks
-that the shared training loop (piano.core.trainer.Trainer) calls in a fixed order (TrainingPlan documents them), one
-instance per training call, which holds what lives across epochs (best weights, early stopping) and reads the call's
-TrainingRun. scVI mode's plans still train with their own loop: they provide train(composer, early_stopping_metric,
-output, stream), writing what the call's output settings (output, a Config's output group) ask for through
-piano.core.training_output, with the epoch lines on stream.
+Training plans: what differs between the modes' training, as hooks the shared training loop
+(piano.core.trainer.Trainer) calls in a fixed order (TrainingPlan documents them). One plan class per recipe, chosen by
+the implementation (the plan of its row of MODEL_IMPLEMENTATIONS in piano.core.model_factory); the Trainer makes one
+instance per training call, which holds what lives across epochs (best weights, early stopping, history) and reads the
+call's TrainingRun. A plan writes its notes with piano.core.training_output.note and the call's output settings; the
+Trainer writes the rest.
 
 The mode's defaults and the checks of setting values alone are piano.core.config's; the checks of the settings against
 the number of training cells (scVI mode's split included) are piano.core.adata_checks'. A Composer pickle holds no
-plan. scVI mode's plans hold no state: their methods are static or class methods and read the Composer's settings and
-data, and call each other through cls, so a subclass's override runs (ExactScviTrainingPlan overrides the hooks
-training_context and loaders). They call the Composer's helpers through the Composer instance
-(composer._train_scvi(), composer._scvi_optimizer()): callers and tests replace or patch these Composer attributes, so
-the round trip must stay. Inference never calls a plan.
+plan: a plan lives for one training call. Inference never calls a plan.
+
+Exact scVI mode differs from fast scVI mode only in two hooks of its plan (ExactScviTrainingPlan: training_context and
+loaders), so the loop and every other hook are shared.
 """
 
 import copy
 import math
-import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 
 import torch
 from torch.cuda import nvtx
-from torch.utils.data import DataLoader
+from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 
 from piano.core.config import LOSS_KEYS, canonical_early_stopping_metric
 from piano.core.random_state import exact_random_state
-from piano.core.scvi_mode import (
-    SCVI_ADAM_EPS, ScviEarlyStopping, scvi_kl_weight, scvi_split,
-)
+from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_split
 from piano.core.torch_settings import scvi_tools_backend_settings
-from piano.core.trainer import Trainer
 from piano.core.training_data import sampler_device
-from piano.core.training_output import (
-    CheckpointFiles, format_piano_losses, format_scvi_losses, note, write_epoch_line,
-)
-from piano.utils.data import TensorBatchSampler
+from piano.core.training_output import format_piano_losses, format_scvi_losses, note
+from piano.utils.data import SubsetAnnDataset, TensorBatchSampler
 
 
 @dataclass(frozen=True)
@@ -224,19 +216,6 @@ class PianoTrainingPlan(TrainingPlan):
         self.n_cells = None
 
     @classmethod
-    def train(cls, composer, early_stopping_metric, output, stream):
-        """
-        Train the Composer's model with the shared Trainer (Composer.train), with the call's output settings (output),
-        writing the epoch lines to stream; the Composer keeps the result.
-        """
-        # Before preparing anything, so a metric PIANO mode cannot monitor raises before any note or file
-        cls.check_early_stopping_metric(early_stopping_metric)
-        composer._prepare_for_training()
-        result = Trainer(composer._training_run(output, stream), cls, early_stopping_metric).fit()
-        composer._keep_training_result(result)
-        return composer.model
-
-    @classmethod
     def check_early_stopping_metric(cls, early_stopping_metric):
         """Raise unless early_stopping_metric is one of the training losses (in any case)."""
         canonical_early_stopping_metric(early_stopping_metric)
@@ -364,153 +343,215 @@ class PianoTrainingPlan(TrainingPlan):
         return self._best_weights
 
 
-class ScviTrainingPlan:
+class ScviTrainingPlan(TrainingPlan):
     """
     scVI's training, as scvi-tools' SCVI.train: scVI's split into training and validation cells, the KL weight of each
-    epoch, Adam with scVI's epsilon, the validation ELBO, scVI's early stopping, the last epoch's weights and the history
-    of each epoch's metrics. The hooks training_context and loaders are where exact scVI mode (ExactScviTrainingPlan)
-    differs. _train_epochs and _build_optimizer back the Composer's thin methods _train_scvi and _scvi_optimizer; they
-    and the other private helpers are not part of the contract.
+    epoch, Adam with scVI's epsilon, the validation ELBO (scored with early stopping, or every epoch with
+    checkpoint_epochs, to find the epoch of the lowest one), scVI's early stopping, the last epoch's weights and the
+    history of each epoch's metrics. The hooks training_context and loaders are where exact scVI mode
+    (ExactScviTrainingPlan) differs.
     """
+    step_metric = 'loss'
+    # One compiled graph per minibatch shape (full and the last partial batch), both kept after epoch 0
+    compile_dynamic = False
+    # scVI mode notes the epoch's checkpoint before its epoch line
+    checkpoint_before_epoch_end = True
+
+    def __init__(self, run, early_stopping_metric):
+        super().__init__(run, early_stopping_metric)
+        training = run.config.training
+        # The epoch's KL weight, filled in place on the training device
+        self._kld_weight = torch.zeros((), dtype=torch.float32, device=run.device)
+        self._early_stopping = ScviEarlyStopping(training.min_delta, training.patience)
+        # With checkpoint_epochs, the epoch of the lowest validation ELBO is kept for model_best.pt (no min_delta)
+        self._lowest_validation_elbo, self._best_weights = math.inf, None
+        self._validation_loader = None
+        self.history = {}
 
     @classmethod
-    def train(cls, composer, early_stopping_metric, output, stream):
-        """
-        Train in scVI mode (Composer.train), inside the plan's training_context, with the call's output settings
-        (output), writing the epoch lines to stream.
-        """
+    def check_early_stopping_metric(cls, early_stopping_metric):
+        """Raise unless early_stopping_metric is the default: scVI's early stopping monitors the validation ELBO."""
         if early_stopping_metric != 'ref':
             raise ValueError(
                 "early_stopping_metric cannot be chosen in scVI mode, whose early stopping monitors the validation ELBO, "
                 "as scVI's: leave it at its default"
             )
-        # Before training_context, which can start from the random state of building the model
-        composer._prepare_for_training()
-        # Through the Composer instance, which callers may patch (see the module docstring)
-        with cls.training_context(composer):
-            return composer._train_scvi(output, stream)
 
-    @classmethod
-    def training_context(cls, composer):
-        """The context training runs in: none here (ExactScviTrainingPlan's sets scvi-tools' random and backend state)."""
-        return nullcontext()
-
-    @staticmethod
-    def _write_epoch_line(output, stream, epoch_idx, max_epochs, metrics, fields, epoch_start):
+    def setup(self):
         """
-        Write scVI mode's epoch line: the Composer's form shows the 0-based epoch and fields (format_scvi_losses, and
-        the validation ELBO when scored), the model classes' form adds the training loss first.
+        Split the cells as scVI does (train_indices, validation_indices), build their loaders and the optimizer, and
+        note the training settings.
         """
-        write_epoch_line(output, stream, epoch_idx, max_epochs, epoch_start,
-                         composer_text=f"{epoch_idx} {fields}",
-                         model_class_text=f"Loss: {metrics['train_loss']:.3f}, {fields}")
-
-    @classmethod
-    def _train_epochs(cls, composer, output, stream):
-        """
-        Train as scvi-tools' SCVI.train: on the training cells of scVI's split, with scVI's optimizer and the KL weight of
-        each epoch (scvi_kl_weight), and with early_stopping, score the validation set after each epoch and stop as
-        scVI's early stopping does (scvi_mode.ScviEarlyStopping). Keeps the last epoch's weights, as scVI does. With
-        checkpoint_epochs, also score the validation set every epoch and save the lowest validation ELBO's weights to
-        model_best.pt. Each epoch's metrics, computed as scvi-tools' (scvi_mode.ScviEpochMetrics), go to composer.history.
-        What the call writes follows its output settings (output), with the epoch lines on stream.
-        """
-        composer.best_epoch = None  # Known only when the validation ELBO is scored
-        composer.history = {}
-        nvtx.range_push("Train model (scVI mode)")
-        optimizer, train_loader, validation_loader = cls._initialize_training(composer)
-        checkpoints = cls._start_output(composer, output)
-        # dynamic=False: one compiled graph per minibatch shape (full and the last partial batch), both kept after epoch 0
-        compiled_train_step = composer._compile_train_step(output, training_metric='loss', dynamic=False)
-        kld_weight = torch.zeros((), dtype=torch.float32, device=composer.device)
-        early_stopping = ScviEarlyStopping(composer.min_delta, composer.patience)
-        # With checkpoint_epochs, the epoch of the lowest validation ELBO is kept for model_best.pt (no min_delta)
-        lowest_validation_elbo, best_model_weights = math.inf, None
-        for epoch_idx in range(composer.max_epochs):
-            epoch_start = time.perf_counter()
-            kld_weight.fill_(scvi_kl_weight(epoch_idx, composer.n_annealing_epochs, composer.min_kld_weight, composer.max_kld_weight))
-            # Through the Composer instance, which callers may patch (see the module docstring)
-            metrics = composer._train_scvi_epoch(compiled_train_step, optimizer, train_loader, kld_weight, epoch_idx,
-                                                 output)
-            fields = format_scvi_losses(metrics, kld_weight)
-            checkpoints.save_epoch(epoch_idx, composer.model)
-            if not composer.early_stopping and composer.checkpoint_epochs is None:
-                composer._record_history(metrics)
-                cls._write_epoch_line(output, stream, epoch_idx, composer.max_epochs, metrics, fields, epoch_start)
-                continue
-
-            # Without early stopping the validation set is scored only to find the best epoch, so it must not use up the
-            # random numbers training draws (the posterior samples), or turning checkpoint_epochs on would change training.
-            # With early stopping it draws them, as scVI's validation does
-            metrics |= composer._scvi_validation_metrics(validation_loader, kld_weight, keep_random_state=not composer.early_stopping)
-            composer._record_history(metrics)
-            validation_elbo = metrics['elbo_validation']
-            fields += f", Validation ELBO: {validation_elbo:.3f}"
-            cls._write_epoch_line(output, stream, epoch_idx, composer.max_epochs, metrics, fields, epoch_start)
-            if composer.checkpoint_epochs is not None and validation_elbo < lowest_validation_elbo:
-                lowest_validation_elbo, composer.best_epoch = validation_elbo, epoch_idx + 1
-                best_model_weights = copy.deepcopy(composer.model.state_dict())
-            if composer.early_stopping:
-                early_stopping.record(validation_elbo)
-            if composer.early_stopping and early_stopping.should_stop():
-                reason = (f'No improvement of the validation ELBO in the last {composer.patience} epochs'
-                          if early_stopping.last_elbo_is_finite else 'The validation ELBO is not finite')
-                note(output, f'{reason}. Early stopping')
-                break
-        checkpoints.save_last(epoch_idx, composer.model)
-        checkpoints.warn_unsaved(n_epochs_trained=epoch_idx + 1)
-        composer._save_trained_model(copy.deepcopy(composer.model.state_dict()), checkpoints,
-                                     f'Model of the last epoch ({epoch_idx})')
-        checkpoints.save_best(best_model_weights, composer.best_epoch)
-        nvtx.range_pop()  # "Train model (scVI mode)"
-
-        return composer.model
-
-    @classmethod
-    def _initialize_training(cls, composer):
-        """Split the cells as scVI does (train_indices, validation_indices), then build their loaders and the optimizer."""
+        data, training, output = self.run.config.data, self.run.config.training, self.run.config.output
         # scVI's split; the validation loader reads its cells in order, as scVI's does
-        composer.train_indices, composer.validation_indices = scvi_split(
-            len(composer.train_adataset), composer.train_size, composer.batch_size, composer.drop_last,
-            composer.random_seed)
-        train_loader, validation_loader = cls.loaders(composer, composer.train_indices, composer.validation_indices)
-        composer.model.train()
-        optimizer = composer._scvi_optimizer()  # Through the Composer instance, which callers may patch
-        return optimizer, train_loader, validation_loader
+        self.train_indices, self.validation_indices = scvi_split(
+            len(self.run.dataset), training.train_size, training.batch_size, data.drop_last, training.random_seed)
+        train_loader, self._validation_loader = self.loaders(self.train_indices, self.validation_indices)
+        self.run.network.train()
+        optimizer = self.optimizer()
+        note(output, f'Training in scVI mode on {len(self.train_indices)} cells ({len(self.validation_indices)} for '
+                     f'validation) using device={self.run.device} and memory_mode={data.memory_mode} with up to '
+                     f'{training.max_epochs} epochs and random seed {training.random_seed} for run version: '
+                     f'{output.run_name}')
+        return TrainingSetup(train_loader, optimizer)
 
-    @staticmethod
-    def _start_output(composer, output):
+    def loaders(self, train_indices, validation_indices):
         """
-        Start the call's output once the split, loaders and optimizer are built: the checkpoint folder (the Composer's
-        checkpoint_path), the note of the training settings and the initial weights if asked; return the call's
-        CheckpointFiles.
+        The training and validation loaders of these cells, after reseeding (the run's reseed): both use its worker
+        seeding and loader generator.
         """
-        checkpoints = CheckpointFiles(output)
-        checkpoints.make_folder()
-        composer.checkpoint_path = checkpoints.folder
-        n_train, n_validation = len(composer.train_indices), len(composer.validation_indices)
-        note(output, f'Training in scVI mode on {n_train} cells ({n_validation} for validation) using '
-                     f'device={composer.device} and memory_mode={composer.memory_mode} with up to '
-                     f'{composer.max_epochs} epochs and random seed {composer.random_seed} for run version: '
-                     f'{composer.run_name}')
-        checkpoints.save_initial(composer.model)
-        return checkpoints
-
-    @classmethod
-    def loaders(cls, composer, train_indices, validation_indices):
-        """
-        The training and validation loaders of these cells, after reseeding from the Composer's random_seed: both use
-        set_determinism's worker seeding and loader generator.
-        """
-        seed_worker, dataloader_generator = composer.set_determinism()
-        train_loader = composer._get_subset_loader(train_indices, composer.shuffle, composer.drop_last, seed_worker, dataloader_generator)
-        validation_loader = composer._get_subset_loader(validation_indices, False, False, seed_worker, dataloader_generator)
+        worker_init_fn, generator = self.run.reseed()
+        shuffle, drop_last = self.run.config.data.shuffle, self.run.config.data.drop_last
+        train_loader = self._subset_loader(train_indices, shuffle, drop_last, worker_init_fn, generator)
+        validation_loader = self._subset_loader(validation_indices, False, False, worker_init_fn, generator)
         return train_loader, validation_loader
 
-    @staticmethod
-    def _build_optimizer(composer):
-        """scVI's optimizer: Adam (weight decay as an L2 penalty in the gradient, not AdamW's decoupled decay), with scVI's epsilon."""
-        return torch.optim.Adam(composer.model.parameters(), lr=composer.lr, eps=SCVI_ADAM_EPS, weight_decay=composer.weight_decay)
+    def _subset_loader(self, indices, shuffle, drop_last, worker_init_fn, generator):
+        """A loader over the given cells of the training dataset, in minibatches of batch_size."""
+        data = self.run.config.data
+        subset = SubsetAnnDataset(self.run.dataset, indices, device=sampler_device(data.memory_mode))
+        sampler = TensorBatchSampler(subset, batch_size=self.run.config.training.batch_size,
+                                     device=sampler_device(data.memory_mode), shuffle=shuffle, drop_last=drop_last)
+        return DataLoader(
+            subset, batch_size=None, num_workers=data.num_workers, sampler=sampler, worker_init_fn=worker_init_fn,
+            generator=generator, persistent_workers=data.num_workers > 0,
+            pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
+        )
+
+    def optimizer(self):
+        """
+        scVI's optimizer: Adam (weight decay as an L2 penalty in the gradient, not AdamW's decoupled decay), with scVI's
+        epsilon.
+        """
+        training = self.run.config.training
+        return torch.optim.Adam(self.run.network.parameters(), lr=training.lr, eps=SCVI_ADAM_EPS,
+                                weight_decay=training.weight_decay)
+
+    def start_epoch(self, epoch_idx):
+        """Set the epoch's KL weight (scvi_kl_weight), constant within the epoch."""
+        training = self.run.config.training
+        self._kld_weight.fill_(scvi_kl_weight(epoch_idx, training.n_annealing_epochs, training.min_kld_weight,
+                                              training.max_kld_weight))
+
+    def new_epoch_sums(self):
+        return ScviEpochMetrics(self.run.device)
+
+    def step_weights(self, epoch_idx, batch_idx):
+        """The epoch's KL weight; scVI mode has no adversary."""
+        return self._kld_weight, None
+
+    def epoch_metrics(self, epoch_idx, sums):
+        """
+        The epoch's training metrics, as scvi-tools names them (scvi_mode.ScviEpochMetrics). Raises RuntimeError if they
+        are not finite, since training would then go on with broken weights.
+        """
+        means = sums.compute('train', n_cells=len(self.train_indices))
+        if not all(math.isfinite(v) for v in means.values()):
+            raise RuntimeError(
+                f"Training diverged in epoch {epoch_idx}: the loss is not finite ({means}). Check that counts are finite, "
+                "or lower lr"
+            )
+        return means
+
+    def end_epoch(self, epoch_idx, metrics):
+        """
+        Score the validation set when it is needed and record the epoch's metrics in the history. The Composer's form
+        of the epoch line shows the 0-based epoch and the losses, the model classes' form adds the training loss first.
+        """
+        fields = format_scvi_losses(metrics, self._kld_weight)
+        if self._scores_validation():
+            # Without early stopping the validation set is scored only to find the best epoch, so it must not use up
+            # the random numbers training draws (the posterior samples), or turning checkpoint_epochs on would change
+            # training. With early stopping it draws them, as scVI's validation does
+            if self.run.config.training.early_stopping:
+                metrics = metrics | self._validation_metrics()
+            else:
+                metrics = metrics | self._validation_metrics_keeping_random_state()
+            fields += f", Validation ELBO: {metrics['elbo_validation']:.3f}"
+        self._record_history(metrics)
+        return EpochSummary(composer_text=f"{epoch_idx} {fields}",
+                            model_class_text=f"Loss: {metrics['train_loss']:.3f}, {fields}", metrics=metrics)
+
+    def _scores_validation(self):
+        """
+        Whether each epoch scores the validation set: for early stopping, or to find the best epoch
+        (checkpoint_epochs).
+        """
+        return self.run.config.training.early_stopping or self.run.config.output.checkpoint_epochs is not None
+
+    def _validation_metrics(self):
+        """
+        The validation metrics, as scvi-tools names them (scvi_mode.ScviEpochMetrics), in eval mode: among them the
+        validation ELBO that scVI's early stopping monitors, the mean reconstruction loss plus the mean (unweighted) KL
+        divergence. The KL weight is that of the last training step, as in scvi-tools: it only enters validation_loss.
+        """
+        network, device = self.run.network, self.run.device
+        network.eval()
+        metrics = ScviEpochMetrics(device)
+        with torch.no_grad():
+            for batch in self._validation_loader:
+                batch = batch.to(device=device, non_blocking=True)
+                metrics.add(network.training_step(batch, self._kld_weight, adv_weight=None), batch.shape[0])
+        network.train()
+        return metrics.compute('validation', n_cells=len(self.validation_indices))
+
+    def _validation_metrics_keeping_random_state(self):
+        """
+        _validation_metrics, drawing its random numbers (posterior samples, the loader's seed) from a copy of the random
+        state, so training afterwards draws the same numbers as without this call.
+        """
+        # The CPU's and this CUDA device's global generators, and the loader's own generator (deterministic=True)
+        device = self.run.device
+        cuda_devices = [device] if device.type == 'cuda' else []
+        generator = self._validation_loader.generator
+        generator_state = generator.get_state() if generator is not None else None
+        with torch.random.fork_rng(devices=cuda_devices):
+            metrics = self._validation_metrics()
+        if generator_state is not None:
+            generator.set_state(generator_state)
+        return metrics
+
+    def _record_history(self, metrics):
+        """Append an epoch's metrics (name: value) to the history, which holds a list of per-epoch values per name."""
+        for name, value in metrics.items():
+            self.history.setdefault(name, []).append(value)
+
+    def track_best(self, epoch_idx, summary):
+        """With checkpoint_epochs, keep the epoch's weights if its validation ELBO is the lowest so far."""
+        if self.run.config.output.checkpoint_epochs is None:
+            return
+        validation_elbo = summary.metrics['elbo_validation']
+        if validation_elbo < self._lowest_validation_elbo:
+            self._lowest_validation_elbo, self.best_epoch = validation_elbo, epoch_idx + 1
+            self._best_weights = copy.deepcopy(self.run.network.state_dict())
+
+    def record_epoch_for_early_stopping(self, summary):
+        """With early_stopping, record the epoch's validation ELBO (ScviEarlyStopping), and note when training stops."""
+        training = self.run.config.training
+        if not training.early_stopping:
+            return
+        self._early_stopping.record(summary.metrics['elbo_validation'])
+        if self._early_stopping.should_stop_early():
+            reason = (f'No improvement of the validation ELBO in the last {training.patience} epochs'
+                      if self._early_stopping.last_elbo_is_finite else 'The validation ELBO is not finite')
+            note(self.run.config.output, f'{reason}. Early stopping')
+
+    def should_stop_early(self):
+        return self.run.config.training.early_stopping and self._early_stopping.should_stop_early()
+
+    def final_weights(self):
+        """The last epoch's weights, as scVI keeps them."""
+        return copy.deepcopy(self.run.network.state_dict())
+
+    def describe_final_weights(self, last_epoch_idx):
+        return f'Model of the last epoch ({last_epoch_idx})'
+
+    def best_weights(self):
+        """
+        The weights of the lowest validation ELBO, or None without checkpoint_epochs (no epoch is tracked) or when no
+        epoch's validation ELBO was finite.
+        """
+        return self._best_weights
 
 
 class ExactScviTrainingPlan(ScviTrainingPlan):
@@ -520,23 +561,41 @@ class ExactScviTrainingPlan(ScviTrainingPlan):
     random numbers as scvi-tools' do (loaders).
     """
 
-    @classmethod
     @contextmanager
-    def training_context(cls, composer):
+    def training_context(self):
         """
-        Train from the random state of building the model (prepare_model), with this device's CUDA generator seeded with
-        random_seed, as scvi-tools' training (exact_random_state), and with scvi-tools' backend settings.
+        Train from the random state of building the model (the run's build_rng_state), with this device's CUDA
+        generator seeded with random_seed, as scvi-tools' training (exact_random_state), and with scvi-tools' backend
+        settings.
         """
-        random_state = exact_random_state(composer.exact_training_rng_state, composer.random_seed, composer.device)
+        random_state = exact_random_state(self.run.build_rng_state, self.run.config.training.random_seed,
+                                          self.run.device)
         with random_state, scvi_tools_backend_settings():
             yield
 
-    @classmethod
-    def loaders(cls, composer, train_indices, validation_indices):
+    def loaders(self, train_indices, validation_indices):
         """
-        The training and validation loaders of these cells, as scvi-tools' (Composer._get_exact_subset_loader). Not
-        reseeded: training goes on from the random state of training_context.
+        The training and validation loaders of these cells, as scvi-tools' (_exact_subset_loader). Not reseeded:
+        training goes on from the random state of training_context.
         """
-        train_loader = composer._get_exact_subset_loader(train_indices, shuffle=True, drop_last=composer.drop_last)
-        validation_loader = composer._get_exact_subset_loader(validation_indices, shuffle=False, drop_last=False)
+        drop_last = self.run.config.data.drop_last
+        train_loader = self._exact_subset_loader(train_indices, shuffle=True, drop_last=drop_last)
+        validation_loader = self._exact_subset_loader(validation_indices, shuffle=False, drop_last=False)
         return train_loader, validation_loader
+
+    def _exact_subset_loader(self, indices, shuffle, drop_last):
+        """
+        A loader over the given cells of the training dataset in minibatches of batch_size, drawing its random numbers
+        as scvi-tools' loaders do: each iteration draws the loader's base seed from torch's CPU generator, then, when
+        shuffling, torch's RandomSampler draws its own seed from it and permutes the cells with a generator of that seed.
+        So the loader has no generator of its own, and no persistent workers (which would draw the base seed only once).
+        """
+        data = self.run.config.data
+        subset = SubsetAnnDataset(self.run.dataset, indices, device=sampler_device(data.memory_mode))
+        order = RandomSampler(subset) if shuffle else SequentialSampler(subset)
+        return DataLoader(
+            subset, batch_size=None, num_workers=data.num_workers,
+            sampler=BatchSampler(order, batch_size=self.run.config.training.batch_size, drop_last=drop_last),
+            persistent_workers=False,
+            pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
+        )

@@ -30,6 +30,7 @@ from scipy.sparse import csr_matrix
 from piano import Composer
 from piano.models import EtudeSCVI
 from piano.core.config import scvi_max_epochs
+from test_trainer import training_run
 
 N_CELLS = 200
 N_GENES = 50
@@ -508,8 +509,10 @@ def test_keeps_last_epoch_weights(tmp_path):
 
 def test_optimizer_has_scvi_settings(tmp_path):
     pianist = make_composer(tmp_path, lr=3e-3)
+    pianist.prepare_data()
     pianist.prepare_model()
-    optimizer = pianist._scvi_optimizer()
+    from piano.core.training_plans import ScviTrainingPlan  # Here, so this file is collected where it does not exist
+    optimizer = ScviTrainingPlan(training_run(pianist), 'ref').optimizer()
     assert isinstance(optimizer, torch.optim.Adam) and not isinstance(optimizer, torch.optim.AdamW)
     group = optimizer.param_groups[0]
     assert (group['lr'], group['eps'], group['weight_decay']) == (3e-3, 0.01, 1e-6)
@@ -519,17 +522,23 @@ def test_optimizer_has_scvi_settings(tmp_path):
 def test_training_runs_at_the_composers_matmul_precision(tmp_path, matmul_precision, monkeypatch):
     # scVI training, like PIANO's, runs inside the Composer's precision scope (TF32 by default, FP32 when asked); the
     # caller's setting is restored afterwards
-    pianist = make_composer(tmp_path, matmul_precision=matmul_precision)
+    pianist = make_composer(tmp_path, matmul_precision=matmul_precision, max_epochs=1)
     pianist.prepare_data()
     pianist.prepare_model()
-    seen = []
-    monkeypatch.setattr(pianist, '_train_scvi', lambda *args: seen.append(torch.get_float32_matmul_precision()))
+    seen = set()
+    training_step = pianist.model.training_step
+
+    def recording_training_step(batch, kld_weight, adv_weight):
+        seen.add(torch.get_float32_matmul_precision())
+        return training_step(batch, kld_weight, adv_weight)
+
+    monkeypatch.setattr(pianist.model, 'training_step', recording_training_step)
     # A caller setting different from both choices, so the scope is visible either way
     previous = torch.get_float32_matmul_precision()
     torch.set_float32_matmul_precision('medium')
     try:
         pianist.train()
-        assert seen == [matmul_precision or 'high']
+        assert seen == {matmul_precision or 'high'}
         assert torch.get_float32_matmul_precision() == 'medium'
     finally:
         torch.set_float32_matmul_precision(previous)
@@ -593,7 +602,7 @@ def test_early_stopping_compares_in_float32():
     early_stopping = scvi_mode().ScviEarlyStopping(min_delta=4e-8, patience=2)
     for elbo in (1.0, float(np.float32(1) - np.float32(2**-24))):
         early_stopping.record(elbo)
-        assert not early_stopping.should_stop()
+        assert not early_stopping.should_stop_early()
     assert early_stopping.n_epochs_no_improvement == 1
 
 
@@ -603,7 +612,7 @@ def test_early_stopping_waits_patience_epochs_after_the_last_improvement():
     stops = []
     for elbo in [10.0, 9.8, 9.0, 8.9, 8.8]:
         early_stopping.record(elbo)
-        stops.append(early_stopping.should_stop())
+        stops.append(early_stopping.should_stop_early())
     assert stops == [False, False, False, False, True]
 
 

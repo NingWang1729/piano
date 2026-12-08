@@ -178,6 +178,10 @@ leads with the model classes. In short (the detailed entries follow):
   `checkpoint_path` is set when a training call ends, not when it starts, so a call that fails keeps the previous
   call's `checkpoint_path` (as it already kept `best_epoch`); the model's weights and `train_adata_loader` are those of
   the failed call.
+- scVI mode keeps its training loader in `train_adata_loader`, as PIANO mode does (it stayed None). As in PIANO mode,
+  `checkpoint_path` is set when a training call ends, so a call that fails keeps the previous call's `history`,
+  `best_epoch`, `train_indices`, `validation_indices` and `checkpoint_path` (it left a partial history); the model's
+  weights and `train_adata_loader` are those of the failed call.
 - Models saved by earlier versions of piano (piano 0.2 and development versions of 0.3.0) may no longer load. To keep
   a trained model, load it with the version that saved it and save its weights with
   `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then create a

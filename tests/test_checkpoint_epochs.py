@@ -298,25 +298,25 @@ def test_scvi_mode_best_model_is_the_lowest_validation_elbo(tmp_path, capsys):
     pianist.prepare_model(**pianist.model_kwargs)
 
     # Make the validation ELBO of every epoch after the first much worse, so the best epoch is the first, not the last
-    # scVI mode keeps; only the model's eval-mode (validation) losses change, so training is unchanged
-    finished_epochs = 0
-    train_scvi_epoch = pianist._train_scvi_epoch
-    def count_finished_epochs(*args, **kwargs):
-        nonlocal finished_epochs
-        terms = train_scvi_epoch(*args, **kwargs)
-        finished_epochs += 1
-        return terms
-    pianist._train_scvi_epoch = count_finished_epochs
-
+    # scVI mode keeps; only the model's eval-mode (validation) losses change, so training is unchanged. Validation runs
+    # in eval mode after each epoch's training steps, so each switch from training to eval mode starts an epoch's
+    # validation
+    validations_started, last_step_trained = 0, True
     training_step = pianist.model.training_step
     def training_step_with_later_validation_worse(batch, kld_weight, adv_weight):
+        nonlocal validations_started, last_step_trained
+        if last_step_trained and not pianist.model.training:
+            validations_started += 1
+        last_step_trained = pianist.model.training
         losses = training_step(batch, kld_weight, adv_weight)
-        if not pianist.model.training and finished_epochs > 1:
+        if not pianist.model.training and validations_started > 1:
             losses['reconstruction'] = losses['reconstruction'] + 1e6
         return losses
     pianist.model.training_step = training_step_with_later_validation_worse
 
     pianist.train()
+    # One validation per epoch, as the counter above assumes
+    assert validations_started == pianist.max_epochs
     elbos = [float(value) for value in re.findall(r'Validation ELBO: ([-\d.e+]+)', capsys.readouterr().out)]
     assert len(elbos) == 3, 'the validation ELBO is printed every epoch'
     assert int(np.argmin(elbos)) + 1 == pianist.best_epoch == 1

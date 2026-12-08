@@ -540,3 +540,36 @@ def test_a_failed_piano_call_keeps_the_previous_results(tmp_path, monkeypatch):
 
     assert pianist.checkpoint_path is None and pianist.best_epoch is None
     assert not pianist.trained_model
+
+
+def test_scvi_mode_keeps_its_training_loader(tmp_path):
+    # Its minibatches hold the training cells of scVI's split, each once
+    pianist = make_composer(tmp_path, mode='scvi', batch_key='batch', max_epochs=1, drop_last=False)
+    pianist.run_pipeline()
+
+    assert pianist.train_adata_loader is not None
+    assert sum(batch.shape[0] for batch in pianist.train_adata_loader) == len(pianist.train_indices)
+
+
+def test_a_failed_call_keeps_the_previous_calls_results(tmp_path, monkeypatch):
+    # The second call diverges in its first epoch: the first call's history, best epoch and split stay
+    # (NaN is added, as in test_scvi_mode_raises_on_divergence_before_saving_the_epoch)
+    pianist = make_composer(tmp_path, mode='scvi', batch_key='batch', max_epochs=2, checkpoint_epochs=[1, 2])
+    pianist.run_pipeline()
+    history, best_epoch = copy.deepcopy(pianist.history), pianist.best_epoch
+    # The second call draws the same split as the first (same seed and sizes), so stand-ins (the first split, reversed)
+    # tell a kept split from one the failed call wrote
+    pianist.train_indices, pianist.validation_indices = pianist.train_indices[::-1], pianist.validation_indices[::-1]
+    train_indices, validation_indices = pianist.train_indices.copy(), pianist.validation_indices.copy()
+    training_step = pianist.model.training_step
+
+    def diverging_training_step(batch, kld_weight, adv_weight):
+        return {key: value + float('nan') for key, value in training_step(batch, kld_weight, adv_weight).items()}
+
+    monkeypatch.setattr(pianist.model, 'training_step', diverging_training_step)
+    with pytest.raises(RuntimeError, match='Training diverged'):
+        pianist.train()
+
+    assert pianist.history == history and pianist.best_epoch == best_epoch
+    assert np.array_equal(pianist.train_indices, train_indices)
+    assert np.array_equal(pianist.validation_indices, validation_indices)
