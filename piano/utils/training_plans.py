@@ -15,16 +15,16 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Training plans: how a Composer trains its model, one class per recipe, chosen by the Composer's variant (TRAINING_PLANS
-in piano.utils.composer). A plan provides train(composer, early_stopping_metric): train the Composer's model (called by
-Composer.train).
+Training plans: how a Composer trains its model, one class per recipe, chosen by the Composer's implementation (the plan
+of its row of MODEL_IMPLEMENTATIONS in piano.core.model_factory). A plan provides
+train(composer, early_stopping_metric): train the Composer's model (called by Composer.train).
 
 The mode's defaults and the checks of setting values alone are piano.core.config's; the checks of the settings against
 the number of training cells (scVI mode's split included) are piano.core.adata_checks'. Plans hold no state: their
 methods are static or class methods and read the Composer's settings and data, which the Composer keeps. So a Composer
-looks its plan up from its settings (TRAINING_PLANS), and a Composer pickle holds no plan: pickles stay small and need
-no new unpickling allowlist entry. Class methods call the plan's other methods through cls, so a subclass's override
-runs (ExactScviTrainingPlan overrides the hooks training_context and loaders). Data and inference rules (the
+looks its plan up from its settings (MODEL_IMPLEMENTATIONS), and a Composer pickle holds no plan: pickles stay small and
+need no new unpickling allowlist entry. Class methods call the plan's other methods through cls, so a subclass's
+override runs (ExactScviTrainingPlan overrides the hooks training_context and loaders). Data and inference rules (the
 categorical covariates, the encoding of categories, inference) stay in the Composer, and inference never calls a plan.
 The plans call the Composer's helpers (checkpoints, loaders, printing) through the Composer instance, also those whose
 bodies are here (composer._initialize_training(), composer._get_warmup(), composer._train_scvi(),

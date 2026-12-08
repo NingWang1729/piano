@@ -24,8 +24,8 @@ Composer's argument names. Each check of a setting value alone (no AnnData) live
   values (numpy scalars become int, float or bool; covariate key lists become tuples; outdir a str);
 - Config.__post_init__: the rules across groups, scVI mode's and exact scVI mode's included; it stores train_size as a
   float and checkpoint_epochs as a tuple of ints;
-- build_config: creation only, filling in the mode's defaults (DEFAULTS_BY_VARIANT) and returning the creation notes
-  (warnings that must fire once, at creation, not at every change).
+- build_config: creation only, filling in the mode's defaults (DEFAULTS_BY_IMPLEMENTATION) and returning the creation
+  notes (warnings that must fire once, at creation, not at every change).
 
 Every Config(...) and Config.replace(...) runs the first two, so a value set at creation or changed later is checked by
 the same code, with the same messages. Checks that need the AnnDatas (columns, cell counts) are not here.
@@ -85,9 +85,10 @@ SCVI_MODE_FIXED_SETTINGS = (
     'batchnorm_eps', 'batchnorm_momentum', 'epsilon', 'min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate',
 )
 
-# The settings left as None that each variant fills in, by variant name (variant_name): the mode's defaults, and whether
-# to compile the training step (exact scVI mode's training is bit-identical to scvi-tools' only uncompiled)
-DEFAULTS_BY_VARIANT = {
+# The settings left as None that each implementation fills in, by implementation name (implementation_name): the mode's
+# defaults, and whether to compile the training step (exact scVI mode's training is bit-identical to scvi-tools' only
+# uncompiled)
+DEFAULTS_BY_IMPLEMENTATION = {
     'piano-ksi-psi': {**PIANO_DEFAULTS, 'compile_model': True},
     'piano-mu-theta': {**PIANO_DEFAULTS, 'compile_model': True},
     'scvi': {**SCVI_DEFAULTS, 'compile_model': True},
@@ -659,7 +660,7 @@ def _group_of(name):
 # ---------------------------------------------------------------------------
 # Creation: the mode's defaults and the creation notes
 # ---------------------------------------------------------------------------
-def variant_name(model_config):
+def implementation_name(model_config):
     """'piano-<parameterization>' in PIANO mode; 'scvi' or 'scvi-exact' in scVI mode."""
     if model_config.mode == 'piano':
         return f'piano-{model_config.parameterization}'
@@ -685,14 +686,15 @@ def build_config(n_cells, **arguments):
     The Config of a new Composer, and its creation notes: (Config, tuple of warning texts). arguments are every
     Composer argument by name, but adata and the removed gene arguments; n_cells is the number of training cells.
 
-    Settings left as None take the variant's defaults (DEFAULTS_BY_VARIANT); in scVI mode max_epochs comes from n_cells
-    (scvi_max_epochs). adversarial is turned off without categorical covariates, where it has no effect. The notes are
-    the warnings that must be given once, at creation (the caller warns them after its AnnData checks): batch_key
-    unused in PIANO mode, scVI's 1-epoch default, adversarial turned off, and stratify_column without samples_per_class.
+    Settings left as None take the implementation's defaults (DEFAULTS_BY_IMPLEMENTATION); in scVI mode max_epochs comes
+    from n_cells (scvi_max_epochs). adversarial is turned off without categorical covariates, where it has no effect.
+    The notes are the warnings that must be given once, at creation (the caller warns them after its AnnData checks):
+    batch_key unused in PIANO mode, scVI's 1-epoch default, adversarial turned off, and stratify_column without
+    samples_per_class.
     """
-    # The network's settings first: they name the variant, whose defaults fill in the others
+    # The network's settings first: they name the implementation, whose defaults fill in the others
     model = ModelConfig(**_group_arguments(ModelConfig, arguments))
-    defaults = DEFAULTS_BY_VARIANT[variant_name(model)]
+    defaults = DEFAULTS_BY_IMPLEMENTATION[implementation_name(model)]
     filled = {name: defaults[name] if value is None and name in defaults else value for name, value in arguments.items()}
     notes = []
     if model.mode == 'piano' and filled['batch_key'] is not None:

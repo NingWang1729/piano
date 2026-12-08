@@ -21,9 +21,9 @@ values, labels, the stratify column, the memory mode, and the settings against t
 values alone are piano.core.config's.
 
 Plain functions of AnnDatas, a Config and plain values. index labels an AnnData in messages: its position among the
-training AnnDatas, or 'query'. Warnings point at the caller's line (piano._warnings.warn). A variant's own checks (exact
-scVI mode's) are passed in by the caller as extra_checks, callables check(adatas, config), so this module never asks
-which variant it checks for.
+training AnnDatas, or 'query'. Warnings point at the caller's line (piano._warnings.warn). An implementation's own
+checks (exact scVI mode's) are passed in by the caller as extra_checks, callables check(adatas, config), so this module
+never asks which implementation it checks for.
 """
 
 import numbers

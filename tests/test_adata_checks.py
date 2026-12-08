@@ -29,8 +29,8 @@ from scipy.sparse import csr_matrix
 
 from piano import Composer
 from piano.core import adata_checks
-from piano.core.config import build_config, variant_name
-from piano.utils.composer import ADATA_CHECKS
+from piano.core.config import build_config
+from piano.core.model_factory import model_implementation
 from piano.utils.covariates import encode_categorical_covariates, encode_sparse_continuous_covariates
 
 # The expected messages are the Composer's, copied as text; the Composer cases pin that the Composer raises and warns
@@ -135,8 +135,8 @@ def make_encodings(adatas, config):
 
 
 def exact_checks(config):
-    """The extra training-AnnData checks of config's variant, as the Composer looks them up (exact scVI mode's only)."""
-    return ADATA_CHECKS.get(variant_name(config.model), ())
+    """Config's extra training-AnnData checks, as the Composer looks them up (exact scVI mode's only)."""
+    return model_implementation(config.model).adata_checks
 
 
 def n_obs(adatas):
@@ -266,7 +266,7 @@ def test_check_training_adatas_accepts_valid_adatas_silently():
 
 
 def test_check_training_adatas_runs_the_extra_checks():
-    # The variant's extra checks get the AnnDatas and the Config, and their errors pass through
+    # The implementation's extra checks get the AnnDatas and the Config, and their errors pass through
     adatas = [make_adata()]
     config = make_config()
     calls = []

@@ -131,7 +131,7 @@ def _builtin(value):
 def encode_covariates(adatas, config, encode_categorical):
     """
     The Encodings of the training AnnDatas' covariates for config. encode_categorical numbers the categories (a function
-    of piano.utils.covariates, the variant's: encode_categorical_covariates, or exact scVI mode's
+    of piano.utils.covariates, the implementation's: encode_categorical_covariates, or exact scVI mode's
     encode_categorical_covariates_as_pandas); sparse continuous covariates are numbered in sorted order.
     """
     obs_list = [adata.obs for adata in adatas]
