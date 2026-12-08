@@ -32,9 +32,7 @@ from scipy.sparse import csr_matrix
 from piano import Composer
 from piano.core.adata_checks import unseen_categorical_values, unseen_sparse_categories
 from piano.core.config import build_config
-from piano.core.training_data import (
-    Encodings, TrainingData, encode_covariates, make_dataset, query_dataset, sampler_device,
-)
+from piano.core.training_data import Encodings, TrainingData, encode_covariates, make_dataset, sampler_device
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 from piano.utils.data import AnnDataset, BackedAnnDataset, SparseCPUAnnDataset
 
@@ -96,10 +94,6 @@ EXACT_CATEGORICAL = {
 NO_TRAINING_ADATA_MESSAGE = (
     "This Composer holds no training AnnData: Composer.save/load and copies of a Composer do not keep it; pass adata "
     "to get_latent_representation / get_counterfactual"
-)
-GENE_SUBSET_WARNING = (
-    "adata has other genes than the model's, or another order: only the model's genes (var_names), in its order, are "
-    "used"
 )
 
 # Skips a case without a CUDA GPU
@@ -415,18 +409,6 @@ def test_backed_dataset_gives_the_training_rows(tmp_path):
     data, config = prepared_training_data([adata], memory_mode='backed', **PIANO)
     dataset = data.dataset(config, encode([make_adata()], **PIANO))
     assert type(dataset) is BackedAnnDataset
-    np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
-
-
-def test_query_dataset_uses_the_training_genes_in_order():
-    config = make_config(**PIANO)
-    encodings = encode([make_adata()], **PIANO)
-    query = make_adata()
-    query = query[:, query.var_names[::-1]].copy()
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter('always')
-        dataset = query_dataset(query, 'CPU', config, encodings)
-    assert [str(warning.message) for warning in record] == [GENE_SUBSET_WARNING]
     np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
 
 

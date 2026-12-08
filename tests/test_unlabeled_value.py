@@ -24,7 +24,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
-from piano.core.training_data import query_dataset
+from piano.core.inference import query_dataset
 
 UNLABELED = 'NA'  # A custom unlabeled value, instead of the default 'Unknown'
 BATCHES = ['a', 'b', UNLABELED, 'Unknown']  # 'Unknown' is an ordinary category when the unlabeled value is 'NA'

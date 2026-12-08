@@ -604,7 +604,7 @@ def test_training_memory_mode_raises_for_a_gpu_memory_mode_on_the_cpu_accelerato
 
 
 # ---------------------------------------------------------------------------
-# check_cpp_compiler, inference_num_workers (sampler_device: test_training_data.py)
+# check_cpp_compiler (sampler_device: test_training_data.py; inference loader workers: test_inference.py)
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def no_cpp_compiler():
@@ -622,17 +622,6 @@ def test_check_cpp_compiler_passes_with_a_compiler(device_rules):
 def test_check_cpp_compiler_raises_without_a_compiler(device_rules, no_cpp_compiler):
     with pytest.raises(RuntimeError, match=r'needs a C\+\+ compiler.*compile_model=False'):
         device_rules.check_cpp_compiler()
-
-
-@pytest.mark.parametrize('num_workers, memory_mode, expected', [
-    (4, 'GPU', 0), (4, 'SparseGPU', 0), (0, 'GPU', 0), (4, 'CPU', 4), (4, 'SparseCPU', 4), (4, 'backed', 4),
-    (0, 'CPU', 0),
-])
-def test_inference_num_workers(num_workers, memory_mode, expected, device_rules):
-    # GPU memory modes hold CUDA tensors, which worker processes cannot use. Whether the rule or its caller warns is
-    # not pinned here (the Composer's warning: test_num_workers.py)
-    result, _ = recorded_messages(lambda: device_rules.inference_num_workers(num_workers, memory_mode))
-    assert result == expected
 
 
 # ---------------------------------------------------------------------------

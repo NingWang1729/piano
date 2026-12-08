@@ -26,7 +26,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
-from piano.core.training_data import query_dataset
+from piano.core.inference import query_dataset
 
 N_CELLS = 40
 N_GENES = 20

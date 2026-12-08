@@ -16,11 +16,11 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Training data: the encodings of the training covariates (Encodings, from encode_covariates), the training AnnDatas
-(TrainingData: the caller's, then the AnnDatas training reads), the datasets built over them or over a query for a
-memory mode, and the device of the minibatch indices drawn from them (sampler_device).
+(TrainingData: the caller's, then the AnnDatas training reads), the datasets built over them for a memory mode
+(make_dataset, which core/inference also uses for queries), and the device of the minibatch indices drawn from them
+(sampler_device).
 Settings come from a Config passed to each call, never stored, apart from the training memory mode, which decides the
-one dataset TrainingData keeps. No function here prints (the dataset classes it builds may); only query_dataset
-warns (at the caller's line).
+one dataset TrainingData keeps. No function here prints (the dataset classes it builds may) or warns.
 """
 
 from dataclasses import asdict, dataclass
@@ -30,17 +30,10 @@ import numpy as np
 import pandas as pd
 import torch
 
-from piano._warnings import warn
-from piano.core.adata_checks import check_adata_memory_mode, class_sizes, warn_missing_categorical_values
+from piano.core.adata_checks import check_adata_memory_mode, class_sizes
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset
 from piano.utils.preprocessing import _get_counts_matrix
-
-# Warning of query_dataset for a query whose genes differ from the training genes (other genes, or another order)
-GENE_SUBSET_WARNING = (
-    "adata has other genes than the model's, or another order: only the model's genes (var_names), in its order, are "
-    "used"
-)
 
 
 @dataclass(frozen=True)
@@ -205,26 +198,6 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
             dataset.set_var_subset(pd.Index(encodings.var_names))
             return dataset
     raise NotImplementedError('Only GPU, SparseGPU, SparseCPU, CPU, and backed modes are supported')
-
-
-def query_dataset(adata, memory_mode, config, encodings):
-    """
-    The dataset over query adata (already checked with check_query_adata) in memory_mode, with the training genes in
-    their order. Warns about categorical covariate columns with missing values, and if adata has other genes than the
-    training genes or another order (only the training genes are used).
-    """
-    warn_missing_categorical_values(adata, 'query', config)
-    if memory_mode != 'backed':
-        var_names = pd.Index(encodings.var_names)
-        if config.data.layer is not None:
-            # The datasets read counts from X: an AnnData whose X is the query's layer, not copied (the datasets copy
-            # it). obs and var stay the caller's: the query dataset lives only for one call
-            adata = ad.AnnData(X=_get_counts_matrix(adata, config.data.layer), obs=adata.obs, var=adata.var)
-        if not (len(adata.var_names) == len(var_names) and (adata.var_names == var_names).all()):
-            # The datasets copy X, so a view with the training genes is enough
-            warn(GENE_SUBSET_WARNING)
-            adata = adata[:, var_names]
-    return make_dataset(adata, memory_mode, config, encodings, stratify_column=None)
 
 
 def sampler_device(memory_mode):

@@ -16,8 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Devices and memory modes, that is, where training runs: turns accelerator, device and memory-mode requests into what
-this machine can run, with each policy written once, as plain functions of plain values, plus the compiler and
-DataLoader worker rules that depend on the device. Two policies live side by side, as their callers differ:
+this machine can run, with each policy written once, as plain functions of plain values, plus the compiler rule
+that depends on the device. Two policies live side by side, as their callers differ:
 
 - the Composer's (available_memory_mode, available_device): a request this machine cannot run falls back to the CPU,
   with a warning;
@@ -257,18 +257,3 @@ def check_cpp_compiler():
             f"none ({error}). Install one (e.g. g++) or point the CXX environment variable to it, or pass "
             f"compile_model=False (--compile_model False on the command line) to train without compiling."
         ) from error
-
-
-def inference_num_workers(num_workers, memory_mode):
-    """
-    Return the number of DataLoader workers for an inference loader over a dataset in memory_mode (the one it actually
-    uses, after any CPU fallback): 0 in a GPU memory mode, with a warning if num_workers > 0, else num_workers.
-    """
-    # GPU and SparseGPU datasets hold CUDA tensors, which forked worker processes cannot use
-    if memory_mode in ('GPU', 'SparseGPU') and num_workers > 0:
-        warn(
-            f"memory_mode='{memory_mode}' holds the data on the GPU, which worker processes cannot use: using "
-            f"num_workers=0 for this call instead of num_workers={num_workers}"
-        )
-        return 0
-    return num_workers

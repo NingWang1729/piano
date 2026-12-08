@@ -24,7 +24,7 @@ import torch
 from scipy.sparse import csr_array, csr_matrix
 
 from piano import Composer
-from piano.core.training_data import query_dataset
+from piano.core.inference import query_dataset
 from piano.utils.data import to_stored_csr, to_stored_dense
 
 N_CELLS = 200
