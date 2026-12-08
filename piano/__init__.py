@@ -25,7 +25,7 @@ __version__ = '0.2.3'
 from ._settings import settings
 from .models.base_models import Etude, EtudeMuTheta
 from .models.base_modules import GradReverse, grad_reverse
-from .models.scvi_models import EtudeSCVI
+from .models.scvi_models import EtudeSCVI, ExactEtudeSCVI
 from .utils.composer import Composer
 from .utils.covariates import encode_categorical_covariates, encode_continuous_covariates
 from .utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, TensorBatchSampler
@@ -58,6 +58,7 @@ __all__ = [
     'grad_reverse',
     ## .scvi_models
     'EtudeSCVI',
+    'ExactEtudeSCVI',
     # .utils
     ## .composer
     'Composer',

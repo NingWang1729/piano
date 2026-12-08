@@ -79,7 +79,7 @@ leads with the model classes. In short (the detailed entries follow):
   `device`, `train_indices` and `validation_indices` follow scvi-tools. Its defaults are scvi-tools' except the network
   (3 x 256, 32 latent dimensions), and `exact=True` with scvi-tools' network is bit-identical to scvi-tools.
   `train()` takes `train_size`, None or a fraction in (0, 1], as scvi-tools; each call splits by its own `train_size`.
-  Unsupported scvi-tools arguments raise `NotImplementedError`. `piano.models` (the PyTorch modules) is unchanged.
+  Unsupported scvi-tools arguments raise `NotImplementedError`. `piano.models` (the PyTorch modules) is unchanged by it.
 - `save(dir_path, prefix=None, overwrite=False, save_anndata=False)` and the classmethod `load(dir_path, adata=None,
   accelerator='auto', device='auto', prefix=None)` for piano's model classes, as in scvi-tools: weights, history,
   `is_trained` and the training split survive, and `train()` on a loaded model trains it for more epochs, starting from
@@ -253,6 +253,9 @@ leads with the model classes. In short (the detailed entries follow):
   `n_annealing_epochs`, where `n_adv_annealing_epochs` was added, and those after `drop_last`, where `train_size` was
   added: pass them by keyword.
 - `n_top_genes` from `piano.utils.scvi_mode.SCVI_DEFAULTS`, which no Composer reads any more.
+- `EtudeSCVI`'s `exact` argument (passing it raises a `TypeError`): exact scVI mode's model is its own class,
+  `ExactEtudeSCVI` (`piano.ExactEtudeSCVI`, `piano.models.ExactEtudeSCVI`), with `EtudeSCVI`'s other arguments.
+  `Composer(mode='scvi', exact=True)` and `piano.model.SCVI(exact=True)` build it and train as before.
 
 ### Fixed
 

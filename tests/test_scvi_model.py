@@ -26,7 +26,7 @@ import torch
 import torch.nn.functional as F
 from torch.distributions import Normal, kl_divergence
 
-from piano.models import EtudeSCVI
+from piano.models import EtudeSCVI, ExactEtudeSCVI
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 N_CELLS = 64
@@ -478,9 +478,10 @@ def test_training_step_without_batch_column_is_one_batch(dispersion, exact):
     # Without the batch block (batch_key=None) the model reads every cell as in its one batch: the same losses as the
     # same weights given an all-ones batch column, with a categorical and a continuous covariate after it
     torch.manual_seed(0)
-    kwargs = {'n_layers': 2, 'n_continuous_cov': 1, 'dispersion': dispersion, 'exact': exact, **ARCH}
-    with_column = EtudeSCVI(N_GENES, 1, (5,), **kwargs)
-    without_column = EtudeSCVI(N_GENES, 1, (5,), has_batch_column=False, **kwargs)
+    model_class = ExactEtudeSCVI if exact else EtudeSCVI
+    kwargs = {'n_layers': 2, 'n_continuous_cov': 1, 'dispersion': dispersion, **ARCH}
+    with_column = model_class(N_GENES, 1, (5,), **kwargs)
+    without_column = model_class(N_GENES, 1, (5,), has_batch_column=False, **kwargs)
     without_column.load_state_dict(with_column.state_dict())
     x_aug = augmented_matrix(1, (5,))
     x_aug = torch.cat([x_aug, continuous_covariates(x_aug[:, :N_GENES], 1)], dim=1)
@@ -503,8 +504,8 @@ def test_one_batch_inverse_dispersion_matches_the_one_hot_matmul():
     torch.manual_seed(0)
     batch_one_hot = torch.ones(N_CELLS, 1)
     batch_one_hot[::3] = 0  # Unlabeled cells
-    for exact in (False, True):
-        model = EtudeSCVI(N_GENES, 1, exact=exact, **ARCH)
+    for model_class in (EtudeSCVI, ExactEtudeSCVI):
+        model = model_class(N_GENES, 1, **ARCH)
         nb_mu = torch.rand(N_CELLS, N_GENES)
         theta = model._inverse_dispersion(batch_one_hot, nb_mu)
         assert torch.equal(theta, torch.exp(batch_one_hot @ model.log_dispersion.T))
@@ -571,7 +572,7 @@ def test_training_step_compiles_into_one_graph(distribution, dispersion):
 
 
 # ---------------------------------------------------------------------------
-# exact=True: bit for bit as scvi-tools 1.4.2's VAE, from the same seed (initial weights) and the same random state
+# ExactEtudeSCVI: bit for bit as scvi-tools 1.4.2's VAE, from the same seed (initial weights) and the same random state
 # (training step); EXACT_CONFIGS adds continuous covariates (the last number) to CONFIGS' settings
 # ---------------------------------------------------------------------------
 EXACT_CONFIGS = [(3, (), 1, 0), (3, (5,), 2, 0), (1, (), 2, 0), (3, (1, 5), 2, 2)]
@@ -579,9 +580,9 @@ EXACT_CONFIGS = [(3, (), 1, 0), (3, (5,), 2, 0), (1, (), 2, 0), (3, (1, 5), 2, 2
 
 def exact_model(n_batch, n_cats_per_cov, n_layers, distribution, n_continuous_cov, dropout_rate=0.1,
                 dispersion='gene-batch'):
-    return EtudeSCVI(
+    return ExactEtudeSCVI(
         N_GENES, n_batch, n_cats_per_cov, n_layers=n_layers, dropout_rate=dropout_rate, distribution=distribution,
-        n_continuous_cov=n_continuous_cov, exact=True, dispersion=dispersion, **ARCH,
+        n_continuous_cov=n_continuous_cov, dispersion=dispersion, **ARCH,
     )
 
 
@@ -693,10 +694,17 @@ def test_exact_training_step_equals_scvi_with_gene_dispersion_on_gpu(n_batch, n_
 
 
 def test_exact_is_kept_with_the_model():
-    # The flag is part of the model, so a pickled or copied model computes the same way
-    model = EtudeSCVI(N_GENES, 3, exact=True, **ARCH)
+    # Exactness is the model's class, so a pickled or copied model computes the same way
+    model = ExactEtudeSCVI(N_GENES, 3, **ARCH)
     assert model.exact and not EtudeSCVI(N_GENES, 3, **ARCH).exact
-    assert copy.deepcopy(model).exact
+    copied = copy.deepcopy(model)
+    assert type(copied) is ExactEtudeSCVI and copied.exact
+
+
+def test_exact_is_not_a_constructor_argument():
+    # Exact scVI mode's module is its own class, ExactEtudeSCVI
+    with pytest.raises(TypeError, match='exact'):
+        EtudeSCVI(N_GENES, 3, exact=True, **ARCH)
 
 
 # ---------------------------------------------------------------------------
