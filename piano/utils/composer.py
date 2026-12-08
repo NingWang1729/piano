@@ -819,17 +819,18 @@ class Composer():
             number averages the expected counts decoded from that many random draws from each cell's posterior (one draw
             for 1).
         :type mc_samples: int
-        :raises ValueError: If covariates is not one of the above, or names a key that is not a covariate of this Composer,
-            or gives a categorical value that is not a training label or is a missing value (NaN, None, pd.NA; pass the
-            unlabeled value instead), or is a 0-dimensional array; if mc_samples is negative; if adata is None on a
-            Composer rebuilt by Composer.load or copied, or has no cells; if a categorical covariate column of adata is
-            missing; if a continuous covariate column is missing, not numeric or not finite; if a sparse continuous
-            covariate column is missing, or its value column is not numeric or not finite; or if a sparse continuous
-            covariate category column has values not seen in training and covariates keeps that covariate (None,
-            'marginal', or a dict without that category column; a dict that replaces it only warns); or if a categorical
-            covariate column has values not seen in training and covariates keeps that covariate (None, or a dict
-            without that column; 'marginal' and a dict that replaces it only warn); or if the Composer has no model
-            (model is None: prepare_model(), train() or Composer.load never built one).
+        :raises ValueError: If covariates is not one of the above, or names a key that is not a covariate of this
+            Composer, or gives a categorical value that is not a training label or is a missing value (NaN, None, pd.NA;
+            pass the unlabeled value instead), or is a 0-dimensional array, or no values (an empty list, tuple or
+            array); if mc_samples is negative; if adata is None on a Composer rebuilt by Composer.load or copied, or has
+            no cells; if a categorical covariate column of adata is missing; if a continuous covariate column is
+            missing, not numeric or not finite; if a sparse continuous covariate column is missing, or its value column
+            is not numeric or not finite; or if a sparse continuous covariate category column has values not seen in
+            training and covariates keeps that covariate (None, 'marginal', or a dict without that category column; a
+            dict that replaces it only warns); or if a categorical covariate column has values not seen in training and
+            covariates keeps that covariate (None, or a dict without that column; 'marginal' and a dict that replaces it
+            only warn); or if the Composer has no model (model is None: prepare_model(), train() or Composer.load never
+            built one).
         :raises NotImplementedError: In scVI mode (mode='scvi'), which has no counterfactuals yet.
 
         Warns (UserWarning) once per categorical covariate column of adata with missing values (NaN, None, pd.NA), which

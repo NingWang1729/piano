@@ -330,10 +330,53 @@ def test_check_counterfactual_covariates_passes(covariates, inference):
                     "{'drug': {category: value}}"),
     ({'cls': np.nan}, "Missing value in covariates for categorical covariate 'cls' (got nan): missing values are not "
                       "labels; pass the unlabeled value 'Unknown' to mean 'no label'"),
+    # Several problems: the keys first, then missing values, then empty value lists
+    ({'nope': 1, 'cls': []}, "Unknown covariate keys ['nope'] in covariates; valid keys are ['cls', 'tissue', 'age', "
+                             "'drug']"),
+    ({'tissue': [], 'cls': [np.nan]}, "Missing value in covariates for categorical covariate 'cls' (got [nan]): "
+                                      "missing values are not labels; pass the unlabeled value 'Unknown' to mean "
+                                      "'no label'"),
 ])
 def test_check_counterfactual_covariates_raises(covariates, expected, inference):
     config = make_config(**ALL_COVARIATES)
     assert raised_message(lambda: inference.check_counterfactual_covariates(covariates, config)) == expected
+
+
+def empty_values_error(got):
+    """The error for no values (an empty iterable) of categorical covariate cls, given as got (its repr)."""
+    return (
+        f"No values in covariates for categorical covariate 'cls' (got {got}): give a training label, a list of them, "
+        f"or 'marginal'"
+    )
+
+
+@pytest.mark.parametrize('values, got', [
+    ([], '[]'), ((), '()'), (np.array([], dtype=object), 'array([], dtype=object)'),
+], ids=['list', 'tuple', 'array'])
+def test_empty_categorical_values_raise_a_value_error(values, got, inference):
+    # Behavior change: no values (an empty list, tuple or array) used to fail an assert (AssertionError) after the data
+    # were loaded
+    config = make_config(**ALL_COVARIATES)
+    message = raised_message(lambda: inference.check_counterfactual_covariates({'cls': values}, config))
+    assert message == empty_values_error(got)
+
+
+def test_composer_counterfactual_with_empty_values_raises_a_value_error():
+    # The training cells and valid settings, so nothing else raises (the code before this check failed an assert in
+    # the encoder, after the dataset was built)
+    composer = make_composer(categorical_covariate_keys=['cls'])
+    message = raised_message(lambda: composer.get_counterfactual(covariates={'cls': []}))
+    assert message == empty_values_error('[]')
+
+
+def test_composer_counterfactual_with_empty_values_raises_before_reading_data():
+    # The query lacks the continuous covariate column and mc_samples is negative, which later checks refuse: the empty
+    # list is refused first, before the query is read
+    composer = make_composer(categorical_covariate_keys=['cls'], continuous_covariate_keys=['age'])
+    query = make_adata()
+    del query.obs['age']
+    message = raised_message(lambda: composer.get_counterfactual(query, covariates={'cls': []}, mc_samples=-1))
+    assert message == empty_values_error('[]')
 
 
 def test_composer_counterfactual_checks_covariates_before_mc_samples():

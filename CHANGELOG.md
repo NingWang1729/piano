@@ -315,6 +315,9 @@ leads with the model classes. In short (the detailed entries follow):
   `TypeError`; it now raises a `ValueError` that names the covariate and the fix, before the other covariate checks.
 - The error for an unknown sparse continuous category in `get_counterfactual`'s covariates named the category as if it
   were the covariate; it now names both.
+- `get_counterfactual` with no values for a categorical covariate (an empty list, tuple or array, e.g.
+  `covariates={key: []}`) failed an `assert` after the data were loaded; it now raises a `ValueError` naming the
+  covariate before any data are read.
 
 ## [0.2.3] - 2026-12-05
 

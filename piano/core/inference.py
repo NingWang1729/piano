@@ -182,6 +182,7 @@ def check_counterfactual_covariates(covariates, config):
     if isinstance(covariates, dict):
         _check_counterfactual_covariate_keys(covariates, config)
         _check_counterfactual_categorical_values_not_missing(covariates, config)
+        _check_counterfactual_categorical_values_not_empty(covariates, config)
     elif not (covariates is None or _is_marginal(covariates)):
         raise ValueError(
             f"covariates must be 'marginal', None or a dict mapping covariate keys to values, got {covariates!r}"
@@ -231,6 +232,19 @@ def _check_counterfactual_categorical_values_not_missing(covariates, config):
             raise ValueError(
                 f"Missing value in covariates for categorical covariate '{key}' (got {value!r}): missing values are "
                 f"not labels; pass the unlabeled value '{config.data.unlabeled}' to mean 'no label'"
+            )
+
+
+def _check_counterfactual_categorical_values_not_empty(covariates, config):
+    """
+    Raise if a categorical covariate in covariates is given no values (an empty list, tuple or array), which name no
+    label to decode the cells with.
+    """
+    for key in config.categorical_covariate_keys:
+        if key in covariates and not _counterfactual_label_list(key, covariates[key]):
+            raise ValueError(
+                f"No values in covariates for categorical covariate '{key}' (got {covariates[key]!r}): give a training "
+                f"label, a list of them, or 'marginal'"
             )
 
 
@@ -336,11 +350,12 @@ def counterfactual_mask_and_values(covariates, encodings):
 def _encode_counterfactual_covariates(covariates, encodings):
     """
     The mask and values the decoder uses in place of the cells' covariates for covariates (a dict, checked with
-    check_counterfactual_covariates): the columns of each covariate covariates names get mask 0 and the given values;
-    the others keep the cells' own values (mask 1, value 0). Both are float32 arrays over the covariate columns of
-    encodings, in the network's order (categorical, continuous, sparse continuous). A categorical covariate takes a
-    label, a list of labels or 'marginal' (_categorical_values), a continuous one a number, and a sparse continuous one
-    {category: value} or None (_sparse_values).
+    check_counterfactual_covariates, so no categorical covariate has an empty list of values): the columns of each
+    covariate covariates names get mask 0 and the given values; the others keep the cells' own values (mask 1, value
+    0). Both are float32 arrays over the covariate columns of encodings, in the network's order (categorical,
+    continuous, sparse continuous). A categorical covariate takes a label, a list of labels or 'marginal'
+    (_categorical_values), a continuous one a number, and a sparse continuous one {category: value} or None
+    (_sparse_values).
     """
     blocks = [
         *_categorical_blocks(covariates, encodings),
@@ -379,9 +394,10 @@ def _categorical_blocks(covariates, encodings):
 def _categorical_values(key, value, codes, n_categories):
     """
     The values of the categorical covariate key (its codes {label: code}, n_categories columns) for the counterfactual
-    value(s) value: one value is one-hot; k values are each 1/k; 'marginal' sets all n values to 1/n. The unlabeled
-    value (e.g. 'Unknown') is all zeros, as unlabeled cells are in training. Values are matched to the training labels
-    by str(value), as the labels were built, so 1, 1.0 or True match the labels '1', '1.0' or 'True'.
+    value(s) value (not empty: check_counterfactual_covariates): one value is one-hot; k values are each 1/k;
+    'marginal' sets all n values to 1/n. The unlabeled value (e.g. 'Unknown') is all zeros, as unlabeled cells are in
+    training. Values are matched to the training labels by str(value), as the labels were built, so 1, 1.0 or True
+    match the labels '1', '1.0' or 'True'.
     """
     if _is_marginal(value):
         return np.full(n_categories, 1.0 / n_categories, dtype=np.float32)  # Marginalize over all n possible values
@@ -390,7 +406,6 @@ def _categorical_values(key, value, codes, n_categories):
     # remove duplicates after the conversion (e.g. 1 and '1'), preserving order
     labels = list(dict.fromkeys(str(v) for v in _counterfactual_label_list(key, value)))
     k = len(labels)
-    assert k > 0, f"ERROR: Cannot specify empty list of categorical covariates for covariate: {key}"
 
     values = np.zeros(n_categories, dtype=np.float32)
     for label in labels:
