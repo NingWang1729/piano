@@ -16,8 +16,8 @@ from piano import time_code, read_gene_set_genes, plot_umaps
 from piano.model import PIANO, SCVI
 from piano.model._files import get_save_path  # Private: the saved model's Composer pickle, copied to pianist.pkl
 from piano.utils.io import read_adata  # Reads .h5ad, .zarr or .loom files by extension
-from piano.core.config import MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
-from piano.utils.composer import CPU_FALLBACK_MEMORY_MODES
+from piano.core.config import MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
+from piano.core.devices import cpu_fallback, has_cpu_fallback
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
 from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 
@@ -173,12 +173,13 @@ def get_train_kwargs(args):
 def get_usable_memory_mode(memory_mode):
     """
     --memory_mode, or without a CUDA GPU, for a GPU memory mode (in any case), its CPU counterpart, as the Composer falls
-    back (CPU_FALLBACK_MEMORY_MODES), with one warning naming the flag to pass.
+    back (piano.core.devices.cpu_fallback), with one warning naming the flag to pass.
     """
-    fallbacks = {gpu_mode.lower(): cpu_mode for gpu_mode, cpu_mode in CPU_FALLBACK_MEMORY_MODES.items()}
-    if torch.cuda.is_available() or memory_mode.lower() not in fallbacks:
+    # The flag's canonical spelling, for the fallback rule; every other flag (CPU or unknown) is returned as typed
+    canonical = {mode.lower(): mode for mode in MEMORY_MODES}.get(memory_mode.lower())
+    if torch.cuda.is_available() or not has_cpu_fallback(canonical):
         return memory_mode
-    fallback = fallbacks[memory_mode.lower()]
+    fallback = cpu_fallback(canonical)
     warnings.warn(f"--memory_mode {memory_mode} needs a CUDA GPU, but none is available: training with --memory_mode "
                   f"{fallback} on the CPU instead. Pass --memory_mode {fallback} to use the CPU without this warning",
                   UserWarning)

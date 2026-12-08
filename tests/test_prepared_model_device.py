@@ -81,7 +81,7 @@ def no_gpu(monkeypatch):
 def test_prepared_model_is_on_the_composers_device(memory_mode, tmp_path):
     # With a GPU, the Composer's device is 'cuda' in every memory mode (the CPU modes keep only the data on the CPU)
     pianist = prepare_composer(tmp_path, memory_mode)
-    assert pianist.device == 'cuda'
+    assert pianist.device == torch.device('cuda', torch.cuda.current_device())
     assert parameter_device_types(pianist.model) == {'cuda'}
     assert pianist.model.device == pianist.device
     # Moving the model does not switch it to eval mode: a freshly prepared model stays in training mode
@@ -101,9 +101,9 @@ def test_inference_on_prepared_model(memory_mode, tmp_path):
 def test_prepared_model_stays_on_cpu_without_gpu(no_gpu, tmp_path):
     # Coverage: a CPU Composer keeps its model on the CPU, and inference before training works
     pianist = prepare_composer(tmp_path)
-    assert pianist.device == 'cpu'
+    assert pianist.device == torch.device('cpu')
     assert parameter_device_types(pianist.model) == {'cpu'}
-    assert pianist.model.device == 'cpu'
+    assert pianist.model.device == torch.device('cpu')
     assert pianist.model.training
     assert pianist.get_latent_representation().shape == (N_CELLS, pianist.model_kwargs['latent_size'])
 

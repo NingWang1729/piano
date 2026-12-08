@@ -355,15 +355,17 @@ def test_cuda_device_falls_back_with_a_warning_at_the_call():
     with pytest.warns(UserWarning, match="device='cuda' needs a CUDA GPU") as record:
         pianist.configure_training(device='cuda')
     assert get_warning_files(record, 'needs a CUDA GPU') == [__file__]
-    assert pianist.device == 'cpu'
+    # The model is then built on the CPU
+    pianist.prepare_model()
+    assert pianist.device == torch.device('cpu')
 
 
 def test_cpu_device_puts_a_built_model_on_the_cpu():
     pianist = make_composer()
     pianist.prepare_model()
     pianist.configure_training(device='cpu')
-    assert pianist.device == 'cpu'
-    assert pianist.model.device == 'cpu'
+    assert pianist.device == torch.device('cpu')
+    assert pianist.model.device == torch.device('cpu')
     assert all(weights.device.type == 'cpu' for weights in pianist.model.parameters())
 
 
@@ -372,10 +374,10 @@ def test_device_change_moves_a_built_model():
     pianist = make_composer()
     pianist.prepare_model()
     pianist.configure_training(device='cpu')
-    assert pianist.model.device == 'cpu'
+    assert pianist.model.device == torch.device('cpu')
     assert all(weights.device.type == 'cpu' for weights in pianist.model.parameters())
     pianist.configure_training(device='cuda')
-    assert pianist.model.device == 'cuda'
+    assert pianist.model.device == torch.device('cuda', torch.cuda.current_device())
     assert all(weights.device.type == 'cuda' for weights in pianist.model.parameters())
     pianist.train()
     assert pianist.trained_model
@@ -388,7 +390,7 @@ def test_device_change_after_prepare_data_in_a_gpu_memory_mode_moves_the_model()
     pianist.prepare_data()
     pianist.prepare_model()
     pianist.configure_training(device='cpu')
-    assert pianist.model.device == 'cpu'
+    assert pianist.model.device == torch.device('cpu')
     assert all(weights.device.type == 'cpu' for weights in pianist.model.parameters())
     pianist.train()
     assert pianist.trained_model
@@ -412,7 +414,8 @@ def test_move_to_the_cpu_checks_the_cpp_compiler_with_compile_model(monkeypatch)
     pianist.prepare_model()
     def check_cpp_compiler():
         raise RuntimeError('no C++ compiler')
-    monkeypatch.setattr(Composer, '_check_cpp_compiler', staticmethod(check_cpp_compiler))
+    # The name the Composer calls (imported from piano.core.devices)
+    monkeypatch.setattr('piano.utils.composer.check_cpp_compiler', check_cpp_compiler)
     before = get_settings(pianist)
     with pytest.raises(RuntimeError, match='no C\\+\\+ compiler'):
         pianist.configure_training(device='cpu')
@@ -449,7 +452,7 @@ def test_loaded_composer_sets_settings_that_need_no_data(tmp_path):
     loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
 
     loaded.configure_training(lr=1e-3, max_epochs=4, device='cpu')
-    assert (loaded.lr, loaded.max_epochs, loaded.device) == (1e-3, 4, 'cpu')
+    assert (loaded.lr, loaded.max_epochs, loaded.device) == (1e-3, 4, torch.device('cpu'))
     # Previously settings checked against the training cells raised without training AnnDatas; they are now set,
     # checked by value only (the cells are checked when train() starts)
     loaded.configure_training(lr=1e-2, batch_size=32)

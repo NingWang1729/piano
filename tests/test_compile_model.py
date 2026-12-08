@@ -127,7 +127,7 @@ pianist.run_pipeline()
 latent = pianist.get_latent_representation()
 print(json.dumps({{
     'warnings': [str(warning.message) for warning in record], 'compile_model': compile_model,
-    'device': pianist.device, 'graphs': n_compiled_graphs(), 'latent_shape': list(latent.shape),
+    'device': str(pianist.device), 'graphs': n_compiled_graphs(), 'latent_shape': list(latent.shape),
     'latent_finite': bool(np.isfinite(latent).all()),
 }}))
 """
