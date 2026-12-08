@@ -276,6 +276,9 @@ leads with the model classes. In short (the detailed entries follow):
   warning about clipped counts, raised as the data loader reads a batch, still points at piano's dataset. The warnings
   now carry the module of your code, so a filter by `module='piano'` no longer matches them: filter by message or
   category instead.
+- `get_counterfactual(covariates={key: np.array(['marginal'])})`, a one-element array holding `'marginal'`, averaged
+  over the categories; it is now the label `'marginal'` (which raises unless it is a training label), as the list
+  `['marginal']` already was. Pass the string `'marginal'` to average.
 
 ### Removed
 
@@ -303,6 +306,15 @@ leads with the model classes. In short (the detailed entries follow):
 - `deterministic=True` with `num_workers > 0` failed to start the DataLoader workers under the spawn and forkserver
   start methods (the default on macOS and Windows, and on Linux from Python 3.14), because their seed function could
   not be pickled. It is now a module-level function, which pickles.
+- `get_counterfactual` with several labels for a categorical covariate given as an array (a numpy array, or a pandas
+  Series, Index or Categorical, e.g. `adata.obs[key].unique()`) failed with numpy's "truth value of an array is
+  ambiguous" error; such labels now count as a list, each of the k labels weighted 1/k.
+- `get_counterfactual` with a generator of labels for a categorical covariate failed an `assert` saying the list was
+  empty (the missing-value check used the generator up); each covariate's labels are now read once, before any check,
+  and the checks' errors show them as a list (e.g. `[nan]`). A 0-dimensional numpy array as a label raised a bare
+  `TypeError`; it now raises a `ValueError` that names the covariate and the fix, before the other covariate checks.
+- The error for an unknown sparse continuous category in `get_counterfactual`'s covariates named the category as if it
+  were the covariate; it now names both.
 
 ## [0.2.3] - 2026-12-05
 

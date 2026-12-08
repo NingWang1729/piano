@@ -46,7 +46,8 @@ from piano.core.devices import (
 )
 from piano.core.inference import (
     check_counterfactual_covariates, check_mc_samples, check_unseen_values_not_used, counterfactual_counts,
-    counterfactual_mask_and_values, inference_loader, inference_memory_mode, latent_representation, query_dataset,
+    counterfactual_mask_and_values, inference_loader, inference_memory_mode, latent_representation,
+    canonical_counterfactual_covariates, query_dataset,
 )
 from piano.core.model_factory import build_network, model_implementation
 # Re-exported for users, who import it from here (a public name of piano.utils.composer in piano 0.2)
@@ -785,7 +786,8 @@ class Composer():
                     - One value can be specified (treated as one-hot encoded where that value is set to 1, and all others set to 0).
                       The unlabeled value (e.g. 'Unknown') sets all values to 0, as for unlabeled cells in training.
                       A missing value (NaN, None, pd.NA) is not a label and raises: pass the unlabeled value instead.
-                    - Multiple can be specified (each value specified set to 1/k, for k total specified, and all others set to 0).
+                    - Multiple can be specified (each value specified set to 1/k, for k total specified, and all others set to 0),
+                      as a list, tuple, numpy array, pandas Series or other iterable (e.g. a generator, read once).
                     - 'marginal', where every possible value is set to 1/n, for all n total possible covariate values for the given covariate.
                     Values are matched to the training labels as strings, so a column of integers, floats or bools can be
                     given 1, 1.0 or True as well as '1', '1.0' or 'True'.
@@ -819,7 +821,7 @@ class Composer():
         :type mc_samples: int
         :raises ValueError: If covariates is not one of the above, or names a key that is not a covariate of this Composer,
             or gives a categorical value that is not a training label or is a missing value (NaN, None, pd.NA; pass the
-            unlabeled value instead); if mc_samples is negative; if adata is None on a
+            unlabeled value instead), or is a 0-dimensional array; if mc_samples is negative; if adata is None on a
             Composer rebuilt by Composer.load or copied, or has no cells; if a categorical covariate column of adata is
             missing; if a continuous covariate column is missing, not numeric or not finite; if a sparse continuous
             covariate column is missing, or its value column is not numeric or not finite; or if a sparse continuous
@@ -846,6 +848,8 @@ class Composer():
             )
         self._check_model_is_ready()  # First: nothing below can succeed without a model
         self._warn_untrained_model()
+        # Each categorical covariate's labels as a list, read once: a generator would be used up by the first check
+        covariates = canonical_counterfactual_covariates(covariates, self._config)
         check_counterfactual_covariates(covariates, self._config)  # Before loading data, so typos fail fast
         check_mc_samples(mc_samples)
         memory_mode = inference_memory_mode(memory_mode, self._config)

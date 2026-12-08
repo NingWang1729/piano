@@ -243,6 +243,58 @@ def test_marginal_mask_and_values_are_the_encodings(inference):
     np.testing.assert_array_equal(values, encodings.counterfactual_covariates)
 
 
+@pytest.mark.parametrize('labels', [np.array(['x', 'y']), pd.Series(['x', 'y']), pd.Categorical(['x', 'y'])],
+                         ids=['numpy', 'series', 'categorical'])
+def test_counterfactual_labels_as_an_array_get_1_over_k_each(labels, inference):
+    # Behavior change: an array of several labels used to raise numpy's 'truth value of an array is ambiguous' error
+    mask, values = encoded(inference, {'tissue': labels})
+    np.testing.assert_array_equal(mask, np.float32([1, 1, 1, 0, 0, 1, 1, 1, 1]))
+    np.testing.assert_array_equal(values, np.float32([0, 0, 0, 0.5, 0.5, 0, 0, 0, 0]))
+
+
+def test_one_element_array_holding_marginal_is_the_label_marginal(inference):
+    # Behavior change: np.array(['marginal']) used to be the marginal; now it is the label, as ['marginal'] already was
+    expected = raised_message(lambda: encoded(inference, {'tissue': ['marginal']}))
+    assert expected.startswith("Invalid value 'marginal' for covariate 'tissue'")
+    assert raised_message(lambda: encoded(inference, {'tissue': np.array(['marginal'])})) == expected
+
+
+def test_composer_counterfactual_takes_labels_as_a_numpy_array():
+    # End to end: the same counts as the list of the same labels
+    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
+    np.testing.assert_array_equal(composer.get_counterfactual(covariates={'tissue': np.array(['x', 'y'])}),
+                                  composer.get_counterfactual(covariates={'tissue': ['x', 'y']}))
+
+
+def test_canonical_counterfactual_covariates_list_the_categorical_labels(inference):
+    # Each categorical covariate's labels become a list, read once; 'marginal' and the other covariates stay as given
+    config = make_config(**ALL_COVARIATES)
+    covariates = {'cls': (label for label in ['1', '2']), 'tissue': 'x', 'age': 1.5, 'drug': {3: 0.5}}
+    assert inference.canonical_counterfactual_covariates(covariates, config) == {
+        'cls': ['1', '2'], 'tissue': ['x'], 'age': 1.5, 'drug': {3: 0.5},
+    }
+    assert inference.canonical_counterfactual_covariates({'cls': 'marginal'}, config) == {'cls': 'marginal'}
+    for covariates in ['marginal', None]:
+        assert inference.canonical_counterfactual_covariates(covariates, config) == covariates
+
+
+def test_composer_counterfactual_takes_labels_as_a_generator():
+    # Behavior change: the missing-value check used up a generator, so the encoder's empty-list assert failed
+    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
+    np.testing.assert_array_equal(composer.get_counterfactual(covariates={'tissue': (t for t in ['x', 'y'])}),
+                                  composer.get_counterfactual(covariates={'tissue': ['x', 'y']}))
+
+
+def test_composer_counterfactual_with_a_0d_array_label_raises_a_value_error():
+    # Behavior change: a 0-dimensional array used to raise a bare TypeError ('iteration over a 0-d array')
+    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
+    message = raised_message(lambda: composer.get_counterfactual(covariates={'tissue': np.array('x')}))
+    assert message == (
+        "Categorical covariate 'tissue' got a 0-dimensional array (array('x', dtype='<U1')): pass the label itself, "
+        "e.g. value.item(), or a list of labels"
+    )
+
+
 def test_counterfactual_label_that_is_not_a_training_label_raises(inference):
     message = raised_message(lambda: encoded(inference, {'cls': [1, 7]}))
     assert message == (
@@ -253,7 +305,7 @@ def test_counterfactual_label_that_is_not_a_training_label_raises(inference):
 
 def test_unknown_sparse_category_raises(inference):
     message = raised_message(lambda: encoded(inference, {'drug': {9: 0.5}}))
-    assert message.startswith("No encoding for sparse continuous covariate '9' found!")
+    assert message == "Unknown category '9' for sparse continuous covariate 'drug': use a category seen in training"
 
 
 def test_non_numeric_sparse_value_raises(inference):

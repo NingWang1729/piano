@@ -157,10 +157,27 @@ def check_mc_samples(mc_samples):
         )
 
 
+def canonical_counterfactual_covariates(covariates, config):
+    """
+    The canonical form of get_counterfactual's covariates, which the checks and the encoding expect: each categorical
+    covariate's labels as a list (_counterfactual_label_list), read from the caller's object once, so that a one-shot
+    iterable (e.g. a generator) is never read again. 'marginal', the other covariates, and covariates that are not a
+    dict are kept as given. Raises ValueError for a 0-dimensional array label.
+    """
+    if not isinstance(covariates, dict):
+        return covariates
+    categorical_keys = set(config.categorical_covariate_keys)
+    return {
+        key: _counterfactual_label_list(key, value) if key in categorical_keys and not _is_marginal(value) else value
+        for key, value in covariates.items()
+    }
+
+
 def check_counterfactual_covariates(covariates, config):
     """
     Raise if covariates is not 'marginal', None or a dict of config's covariates with usable values, since anything else
-    would return a reconstruction silently.
+    would return a reconstruction silently. A dict is expected as canonical_counterfactual_covariates gives it, so
+    that one-shot iterables of labels were read once already.
     """
     if isinstance(covariates, dict):
         _check_counterfactual_covariate_keys(covariates, config)
@@ -172,8 +189,10 @@ def check_counterfactual_covariates(covariates, config):
 
 
 def _is_marginal(value):
-    """Whether covariates (value) is 'marginal': every categorical covariate averaged over its categories."""
-    # The type is tested first, so a value of another type is never compared with ==
+    """
+    Whether value, covariates or one categorical covariate's value, is 'marginal' (averaged over every category).
+    """
+    # The type is tested first: == on an array of labels compares elementwise, and its truth value is ambiguous
     return isinstance(value, str) and value == 'marginal'
 
 
@@ -208,18 +227,24 @@ def _check_counterfactual_categorical_values_not_missing(covariates, config):
             continue
         value = covariates[key]
         # pd.isna is only asked about scalars, since it is elementwise for arrays
-        if any(pd.api.types.is_scalar(v) and pd.isna(v) for v in _counterfactual_label_list(value)):
+        if any(pd.api.types.is_scalar(v) and pd.isna(v) for v in _counterfactual_label_list(key, value)):
             raise ValueError(
                 f"Missing value in covariates for categorical covariate '{key}' (got {value!r}): missing values are "
                 f"not labels; pass the unlabeled value '{config.data.unlabeled}' to mean 'no label'"
             )
 
 
-def _counterfactual_label_list(value):
+def _counterfactual_label_list(key, value):
     """
-    The labels given for one categorical covariate of a counterfactual, as a list: a single label (a string too) becomes
-    a list of one.
+    The labels given for the categorical covariate key of a counterfactual, as a list: a single label (a string too)
+    becomes a list of one; a list, tuple, array, pandas Series or other iterable is read once. Raises ValueError for a
+    0-dimensional numpy array, which holds one label but cannot be iterated.
     """
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        raise ValueError(
+            f"Categorical covariate '{key}' got a 0-dimensional array ({value!r}): pass the label itself, e.g. "
+            f"value.item(), or a list of labels"
+        )
     if isinstance(value, Iterable) and not isinstance(value, (str, bytes)):
         return list(value)
     return [value]
@@ -296,8 +321,9 @@ def _replaced_columns(covariates, marginal_columns):
 # ---------------------------------------------------------------------------
 def counterfactual_mask_and_values(covariates, encodings):
     """
-    The (mask, values) counterfactual_counts decodes with for counterfactual covariates 'marginal' or a dict (checked
-    with check_counterfactual_covariates; covariates=None needs neither, as the cells' own covariates are decoded):
+    The (mask, values) counterfactual_counts decodes with for counterfactual covariates 'marginal' or a dict (as
+    canonical_counterfactual_covariates gives it, checked with check_counterfactual_covariates; covariates=None needs
+    neither, as the cells' own covariates are decoded):
     for 'marginal', the Encodings' marginal mask and values (each categorical covariate averaged over its categories,
     the others kept); for a dict, _encode_counterfactual_covariates. Both are float32 arrays with one entry per
     covariate column of encodings, in the network's order.
@@ -357,12 +383,12 @@ def _categorical_values(key, value, codes, n_categories):
     value (e.g. 'Unknown') is all zeros, as unlabeled cells are in training. Values are matched to the training labels
     by str(value), as the labels were built, so 1, 1.0 or True match the labels '1', '1.0' or 'True'.
     """
-    if value == 'marginal':
+    if _is_marginal(value):
         return np.full(n_categories, 1.0 / n_categories, dtype=np.float32)  # Marginalize over all n possible values
 
     # Training labels are stored as str(value) (encode_categorical_covariates), so match values by the same string;
     # remove duplicates after the conversion (e.g. 1 and '1'), preserving order
-    labels = list(dict.fromkeys(str(v) for v in _counterfactual_label_list(value)))
+    labels = list(dict.fromkeys(str(v) for v in _counterfactual_label_list(key, value)))
     k = len(labels)
     assert k > 0, f"ERROR: Cannot specify empty list of categorical covariates for covariate: {key}"
 
@@ -419,8 +445,8 @@ def _sparse_values(category_column, values_by_category, n_categories, indices):
     for category in values_by_category:
         if category not in indices:
             raise ValueError(
-                f"No encoding for sparse continuous covariate '{category}' found! Please ensure this sparse continuous "
-                f"covariate was encoded during training."
+                f"Unknown category '{category}' for sparse continuous covariate '{category_column}': use a category "
+                f"seen in training"
             )
         try:
             value = float(values_by_category[category])
