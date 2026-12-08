@@ -18,8 +18,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import copy
 import inspect
-import io
-import pickle
 import sys
 from dataclasses import fields, replace
 from typing import Literal, Union, List
@@ -29,7 +27,6 @@ import pandas as pd
 import torch
 
 from piano._warnings import warn
-from piano.models.base_models import Etude
 from piano.core.adata_checks import (
     checked_adata_list, check_query_adata, check_settings_fit_cells, check_training_adatas, query_obs,
     unseen_categorical_values, unseen_sparse_categories, warn_unseen_categorical_values, warn_unseen_sparse_categories,
@@ -50,6 +47,7 @@ from piano.core.inference import (
     canonical_counterfactual_covariates, query_dataset,
 )
 from piano.core.model_factory import build_network, model_implementation
+from piano.core.model_state import read_restricted_pickle, write_pickle
 # Re-exported for users, who import it from here (a public name of piano.utils.composer in piano 0.2)
 from piano.core.model_factory import DEFAULT_INFERENCE_BATCH_SIZE  # noqa: F401
 from piano.core.random_state import loader_generator, seed_everything, seed_worker
@@ -62,109 +60,6 @@ from piano.core.training_data import TrainingData, encode_covariates
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
 REMOVED_GENE_ARGUMENTS = ('n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor')
-
-# Error of Composer.load for pickled tensor bytes that hold more than tensor data
-TENSOR_BYTES_REFUSED_MESSAGE = (
-    "Composer.load refuses to load the tensors in this file: their bytes hold objects other than tensor data, which a "
-    "Composer saved by Composer.save does not hold, so this file was changed or written by another program. Only load "
-    "files you trust: unpickling a file can run code."
-)
-
-# Every global (module, name) a Composer pickle holds, so the only ones Composer.load unpickles. Recorded from Composers
-# saved on master in every memory mode and model configuration, by both CLI entry points, and before #89 (tensors on a
-# GPU), and for scVI mode (EtudeSCVI) in every memory mode and distribution. A new type stored in a Composer (or a new layer class of its model) must be added here, else load refuses it
-_COMPOSER_PICKLE_GLOBALS = frozenset({
-    # Python: getattr rebuilds the model's bound methods (see _get_pickled_model_method)
-    ('builtins', 'getattr'), ('collections', 'OrderedDict'),
-    # numpy arrays and scalars
-    ('numpy', 'dtype'), ('numpy', 'ndarray'), ('numpy._core.multiarray', '_reconstruct'),
-    ('numpy._core.multiarray', 'scalar'),
-    # pandas indexes
-    ('pandas.core.indexes.base', 'Index'), ('pandas.core.indexes.base', '_new_Index'),
-    # piano
-    ('piano.models.base_models', 'Etude'), ('piano.models.base_models', 'EtudeMuTheta'),
-    ('piano.models.scvi_models', 'EtudeSCVI'), ('piano.models.scvi_models', 'ExactEtudeSCVI'),
-    ('piano.utils.composer', 'Composer'),
-    # The Composer's settings (Composer._config)
-    ('piano.core.config', 'Config'), ('piano.core.config', 'ModelConfig'), ('piano.core.config', 'DataConfig'),
-    ('piano.core.config', 'TrainingConfig'), ('piano.core.config', 'OutputConfig'),
-    # The Composer's encodings (Composer._encodings); its training data (Composer._data) is never pickled
-    ('piano.core.training_data', 'Encodings'),
-    # torch tensors (torch.storage._load_from_bytes is replaced by _ComposerUnpickler._load_tensor_bytes)
-    ('torch._utils', '_rebuild_tensor_v2'), ('torch._utils', '_rebuild_parameter'),
-    ('torch.storage', '_load_from_bytes'),
-    # torch layer classes of the model (any number of each)
-    ('torch.nn.modules.linear', 'Linear'), ('torch.nn.modules.batchnorm', 'BatchNorm1d'),
-    ('torch.nn.modules.dropout', 'Dropout'), ('torch.nn.modules.activation', 'ReLU'),
-    ('torch.nn.modules.activation', 'Softmax'), ('torch.nn.modules.container', 'Sequential'),
-    ('torch.nn.modules.container', 'ModuleList'),  # EtudeSCVI's encoder and decoder layers
-    # The device a Composer without a model will build it on (Composer._requested_device, a torch.device)
-    ('torch', 'device'),
-})
-# The methods an Etude stores as bound-method attributes (_decode_latent, _nll_loss and forward, set in Etude.__init__
-# by distribution and adversarial), which a pickle rebuilds as getattr(model, name)
-_PICKLED_MODEL_METHODS = frozenset({
-    '_decode_latent_nb', '_decode_latent_zinb', '_nll_loss_nb', '_nll_loss_zinb', '_forward_adv', '_forward_no_adv',
-})
-# Error of Composer.load for a global outside _COMPOSER_PICKLE_GLOBALS, filled in with its module and name
-GLOBAL_REFUSED_MESSAGE = (
-    "Composer.load refuses to unpickle {module}.{name}: a Composer saved by Composer.save holds only piano, torch, "
-    "numpy and pandas objects, so this file was changed or written by another program. Only load files you trust: "
-    "unpickling a file can run code."
-)
-# Error of Composer.load for a pickled getattr other than a model method, filled in with the type and attribute name
-GETATTR_REFUSED_MESSAGE = (
-    "Composer.load refuses to unpickle getattr({type_name}, {name!r}): a Composer saved by Composer.save only gets "
-    "the methods {methods} of its model, so this file was changed or written by another program. Only load files you "
-    "trust: unpickling a file can run code."
-)
-
-
-def _get_pickled_model_method(obj, name):
-    """
-    The getattr of Composer.load's unpickler: returns the bound method name of an Etude if it is one the model stores
-    (_PICKLED_MODEL_METHODS), else raises pickle.UnpicklingError. Plain getattr would let a pickle reach any object,
-    e.g. os.system through Composer.__init__.__globals__.
-    """
-    if isinstance(obj, Etude) and name in _PICKLED_MODEL_METHODS:
-        return getattr(obj, name)
-    raise pickle.UnpicklingError(GETATTR_REFUSED_MESSAGE.format(
-        type_name=type(obj).__name__, name=name, methods=', '.join(sorted(_PICKLED_MODEL_METHODS)),
-    ))
-
-
-class _ComposerUnpickler(pickle.Unpickler):
-    """
-    Unpickler of Composer.load. It only unpickles the globals a Composer pickle holds (_COMPOSER_PICKLE_GLOBALS) and
-    raises pickle.UnpicklingError for any other, before the pickle can call it; pickled getattr only gets the model's
-    methods (_get_pickled_model_method). It loads the pickled torch tensors to a given device: a pickled tensor is
-    rebuilt by torch.storage._load_from_bytes, which calls torch.load without map_location, so a model pickled on a GPU
-    fails to unpickle on a machine without one ("Attempting to deserialize object on a CUDA device"). This unpickler
-    swaps that function for _load_tensor_bytes, which passes map_location=device and loads the tensor bytes
-    weights-only, so they cannot run code.
-    """
-    def __init__(self, file, device):
-        super().__init__(file)
-        self.device = device
-
-    def find_class(self, module, name):
-        if (module, name) not in _COMPOSER_PICKLE_GLOBALS:
-            raise pickle.UnpicklingError(GLOBAL_REFUSED_MESSAGE.format(module=module, name=name))
-        if (module, name) == ('torch.storage', '_load_from_bytes'):
-            return self._load_tensor_bytes
-        if (module, name) == ('builtins', 'getattr'):
-            return _get_pickled_model_method
-        return super().find_class(module, name)
-
-    def _load_tensor_bytes(self, data):
-        # The bytes of a pickled tensor hold only tensor data, so torch.load unpickles them weights-only: other objects
-        # raise instead of running code (weights_only=False would let these bytes run any code)
-        try:
-            return torch.load(io.BytesIO(data), map_location=self.device, weights_only=True)
-        except pickle.UnpicklingError as err:
-            # torch's message suggests weights_only=False, which Composer.load does not take and which is unsafe
-            raise pickle.UnpicklingError(TENSOR_BYTES_REFUSED_MESSAGE) from err
-
 
 def _join_as_prose_list(names):
     """Return names as English prose for a message: 'a', 'a and b', 'a, b and c'."""
@@ -532,8 +427,7 @@ class Composer():
             Pickles the Composer without its training AnnDatas and their dataset and loader. The pickle holds a CPU
             copy of the model, so it loads without a GPU; the Composer's own model stays on its device.
         """
-        with open(path, 'wb') as f:
-            pickle.dump(self, f)
+        write_pickle(path, self)
 
     @staticmethod
     def load(path, model_checkpoint_path=None, device=None):
@@ -555,8 +449,7 @@ class Composer():
         """
         device = available_device(default_device() if device is None else device)
         # Unpickle the tensors straight to the device, so a Composer pickled with its model on a GPU loads without one
-        with open(path, 'rb') as f:
-            pianist = _ComposerUnpickler(f, device).load()
+        pianist = read_restricted_pickle(path, device)
         if not torch.cuda.is_available() and has_cpu_fallback(pianist.memory_mode):
             # Without a CUDA GPU, the CPU memory mode with the same data layout, with a warning; compile_model is kept
             memory_mode = available_memory_mode(pianist.memory_mode, LOAD_MEMORY_MODE_FALLBACK_WARNING)
@@ -988,7 +881,8 @@ class Composer():
         device = self._target_device()
         # Built on the CPU from the CPU generator (a fork seeded with random_seed, or the caller's generator with
         # random_seed=None). The state after building is kept in every mode as a numpy copy, which a Composer pickle
-        # may hold (see _COMPOSER_PICKLE_GLOBALS): exact scVI mode's training starts from it (exact_training_rng_state)
+        # may hold (see piano.core.model_state.ALLOWED_PICKLE_GLOBALS): exact scVI mode's training starts from it
+        # (exact_training_rng_state)
         self.model, self._build_rng_state = build_network(self._config, self._encodings, self.random_seed, model_kwargs)
         # The weights are built on the CPU above and moved afterwards, so they do not depend on the device
         self._move_model_to_device(device)

@@ -250,7 +250,7 @@ def test_saved_untrained_composer_loads(tmp_path):
 @pytest.mark.parametrize('parameterization', ['ksi-psi', 'mu-theta'])
 @pytest.mark.parametrize('distribution', ['nb', 'zinb'])
 def test_allowlist_covers_model_layers_and_methods(tmp_path, distribution, parameterization, adversarial):
-    from piano.utils.composer import _COMPOSER_PICKLE_GLOBALS, _PICKLED_MODEL_METHODS
+    from piano.core.model_state import ALLOWED_PICKLE_GLOBALS, _PICKLED_MODEL_METHODS
 
     pianist = make_composer(
         make_adata(), 'CPU', tmp_path, distribution=distribution, parameterization=parameterization,
@@ -264,14 +264,14 @@ def test_allowlist_covers_model_layers_and_methods(tmp_path, distribution, param
     layer_classes = {(type(module).__module__, type(module).__qualname__) for module in pianist.model.modules()}
     methods = {value.__func__.__name__ for value in vars(pianist.model).values() if inspect.ismethod(value)}
     assert methods
-    assert layer_classes <= _COMPOSER_PICKLE_GLOBALS
+    assert layer_classes <= ALLOWED_PICKLE_GLOBALS
     assert methods <= _PICKLED_MODEL_METHODS
 
 
 @pytest.mark.parametrize('distribution', ['nb', 'zinb'])
 def test_allowlist_covers_scvi_model_layers_and_methods(tmp_path, distribution):
     """The same guard for scVI mode's model (EtudeSCVI), which stores no bound methods today."""
-    from piano.utils.composer import _COMPOSER_PICKLE_GLOBALS, _PICKLED_MODEL_METHODS
+    from piano.core.model_state import ALLOWED_PICKLE_GLOBALS, _PICKLED_MODEL_METHODS
 
     pianist = make_composer(make_adata(), 'CPU', tmp_path, distribution=distribution, **SCVI_KWARGS)
     pianist.initialize_features()
@@ -281,5 +281,5 @@ def test_allowlist_covers_scvi_model_layers_and_methods(tmp_path, distribution):
     layer_classes = {(type(module).__module__, type(module).__qualname__) for module in pianist.model.modules()}
     methods = {value.__func__.__name__ for value in vars(pianist.model).values() if inspect.ismethod(value)}
     assert ('piano.models.scvi_models', 'EtudeSCVI') in layer_classes
-    assert layer_classes <= _COMPOSER_PICKLE_GLOBALS
+    assert layer_classes <= ALLOWED_PICKLE_GLOBALS
     assert methods <= _PICKLED_MODEL_METHODS
