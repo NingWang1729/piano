@@ -35,12 +35,12 @@ from scipy.sparse import issparse
 
 from piano._warnings import warn
 from piano.core.config import check_layer_memory_mode
+from piano.core.scvi_mode import SCVI_TRAIN_FRACTION, scvi_split_sizes
 from piano.utils.covariates import get_unseen_values
 from piano.utils.data import (
     _check_backed_view_keeps_cells, _read_stored_obs, backed_h5ad_path, count_batches, count_cells_per_epoch,
 )
 from piano.utils.preprocessing import _check_adata_has_layer, _get_counts_matrix
-from piano.utils.scvi_mode import SCVI_TRAIN_FRACTION, scvi_split_sizes
 
 
 # ---------------------------------------------------------------------------

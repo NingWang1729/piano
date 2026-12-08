@@ -19,23 +19,21 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import copy
 import inspect
 import io
-import math
 import pickle
 import sys
 from collections.abc import Iterable
-from dataclasses import fields
+from dataclasses import fields, replace
 from typing import Iterable, Literal, Union, List
 
 import anndata as ad
 import numpy as np
 import pandas as pd
 import torch
-from torch.cuda import nvtx
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
+from torch.utils.data import DataLoader
 
 from piano._warnings import warn
 from piano.models.base_models import Etude
-from piano.utils.data import SubsetAnnDataset, TensorBatchSampler
+from piano.utils.data import TensorBatchSampler
 from piano.core.adata_checks import (
     categorical_argument, check_adata_memory_mode, check_is_anndata, check_query_adata, check_settings_fit_cells,
     check_training_adatas, format_unseen_values, query_obs,
@@ -48,19 +46,19 @@ from piano.core.config import (
 # Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
 from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: F401
 from piano.core.devices import (
-    LOAD_MEMORY_MODE_FALLBACK_WARNING, MEMORY_MODE_FALLBACK_WARNING, TORCH_COMPILE_MODES, available_device,
-    available_memory_mode, canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device,
-    has_cpu_fallback, inference_num_workers,
+    LOAD_MEMORY_MODE_FALLBACK_WARNING, MEMORY_MODE_FALLBACK_WARNING, available_device, available_memory_mode,
+    canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device, has_cpu_fallback,
+    inference_num_workers,
 )
 from piano.core.model_factory import build_network, model_implementation
 # Re-exported for users, who import it from here (a public name of piano.utils.composer in piano 0.2)
 from piano.core.model_factory import DEFAULT_INFERENCE_BATCH_SIZE  # noqa: F401
 from piano.core.random_state import loader_generator, seed_everything, seed_worker
+# Re-exported for users, as the signature comment below cites it here (its own module is package-private)
+from piano.core.scvi_mode import SCVI_DEFAULTS  # noqa: F401
 from piano.core.torch_settings import matmul_precision, set_deterministic
+from piano.core.trainer import Trainer, TrainingRun
 from piano.core.training_data import TrainingData, encode_covariates, query_dataset, sampler_device
-from piano.core.training_output import epoch_label, minibatches, note
-from piano.utils.scvi_mode import ScviEpochMetrics
-from piano.utils.training_plans import PianoTrainingPlan
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
@@ -278,7 +276,7 @@ class Composer():
         # (NB or ZINB likelihood, from distribution; inverse dispersion from dispersion), with scVI's training (Adam,
         # mean loss, per-epoch KL warmup, 90/10 training/validation split (train_size), optional early stopping on the
         # validation ELBO, last epoch's weights) and, for the settings left as None below, scVI's defaults
-        # (piano.utils.scvi_mode.SCVI_DEFAULTS), which users may override. They differ from scvi-tools' in the
+        # (piano.utils.composer.SCVI_DEFAULTS), which users may override. They differ from scvi-tools' in the
         # architecture (3 hidden layers of 256 units and 32 latent dimensions instead of 1 x 128 and 10), the batch size
         # (512 instead of 128) and the matmul precision (TF32 instead of FP32). Settings without a counterpart in scVI
         # raise at creation unless left at their default. batch_key (scVI mode only) is the batch column: one-hot in the
@@ -414,7 +412,7 @@ class Composer():
             check_cpp_compiler()
         self._init_pipeline_flags()
         check_training_adatas(adatas, self._config, model_implementation(self._config.model).adata_checks)
-        self._init_data_config(adatas)
+        self._init_training_data(adatas)
         self._init_results()
         warn_creation_notes(notes)
         self._check_settings_fit_cells(self._config)
@@ -435,8 +433,11 @@ class Composer():
         self.prepared_model = False
         self.trained_model = False
 
-    def _init_data_config(self, adatas):
-        """Set the training data (the AnnDatas, already checked) and no encodings yet."""
+    def _init_training_data(self, adatas):
+        """
+        Set the training data's starting state: the caller's AnnDatas (already checked), with no encodings or loader
+        yet; initialize_features() prepares them.
+        """
         # The caller's AnnDatas, until initialize_features replaces them by the AnnDatas training reads (counts in X)
         self._data = TrainingData(adatas)
         # Set by initialize_features; the encoding attributes (obs_encoding_dict, var_names, ...) read them
@@ -450,6 +451,9 @@ class Composer():
         self._build_rng_state = None
         self.checkpoint_path = None
         self.best_epoch = None  # Set by training: the best epoch, as a number of epochs trained (1-based)
+        # Set by training in scVI mode: the cells of scVI's split (None in PIANO mode, which trains on all cells)
+        self.train_indices = None
+        self.validation_indices = None
         # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
         # epoch]} (Python floats holding float32 values); the validation metrics only when the validation set was scored
         self.history = None
@@ -1429,8 +1433,14 @@ class Composer():
         # The settings may have changed where the cells were not checked (e.g. while no training AnnData was attached)
         if self._data is not None:
             self._check_settings_fit_cells(self._config)
-        with matmul_precision(self.matmul_precision):
-            return model_implementation(self._config.model).plan.train(self, early_stopping_metric, output, stream)
+        plan_class = model_implementation(self._config.model).plan
+        # Before preparing anything, so a metric the mode cannot monitor raises before any note, file or model
+        plan_class.check_early_stopping_metric(early_stopping_metric)
+        self._prepare_for_training()
+        # The Trainer runs at the settings' matmul precision; preparing builds the model, which multiplies no matrices
+        result = Trainer(self._training_run(output, stream), plan_class, early_stopping_metric).fit()
+        self._keep_training_result(result)
+        return self.model
 
     def _prepare_for_training(self):
         """
@@ -1444,173 +1454,29 @@ class Composer():
             print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
             self.prepare_model(**self.model_kwargs)
 
-    def _initialize_training(self):
-        """PIANO mode's training loader and optimizer; return the optimizer and the batches and cells per epoch (PianoTrainingPlan._initialize_training)."""
-        return PianoTrainingPlan._initialize_training(self)
-
-    # ======================
-    # scVI mode training
-    # ======================
-    def _train_scvi(self, output, stream):
+    def _training_run(self, output, stream):
         """
-        Train in scVI mode (the plan's _train_epochs) with the call's output settings, writing epoch lines to stream:
-        called by the plan's train, inside its training_context.
+        The training call the Trainer runs (TrainingRun): the prepared model and training dataset, with the Composer's
+        settings but the call's output settings (output), and the epoch lines on stream.
         """
-        return model_implementation(self._config.model).plan._train_epochs(self, output, stream)
-
-    def _record_history(self, metrics):
-        """Append an epoch's metrics (name: value) to self.history, which holds a list of per-epoch values per name."""
-        for name, value in metrics.items():
-            self.history.setdefault(name, []).append(value)
-
-    def _get_subset_loader(self, indices, shuffle, drop_last, worker_init_fn, generator):
-        """DataLoader over the given cells of the training dataset, in minibatches of batch_size."""
-        subset = SubsetAnnDataset(self.train_adataset, indices, device=sampler_device(self.memory_mode))
-        return DataLoader(
-            subset, batch_size=None, num_workers=self.num_workers,
-            sampler=self._get_sampler(subset, batch_size=self.batch_size, samples_per_class=None, shuffle=shuffle, drop_last=drop_last, memory_mode=self.memory_mode),
-            worker_init_fn=worker_init_fn,
-            generator=generator,
-            persistent_workers=self.num_workers > 0,
-            pin_memory=(self.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
+        return TrainingRun(
+            network=self.model, dataset=self.train_adataset, var_names=self.var_names,
+            config=replace(self._config, output=output), stream=stream, build_rng_state=self.exact_training_rng_state,
+            reseed=self.set_determinism, on_setup=self._keep_train_loader,
         )
 
-    def _get_exact_subset_loader(self, indices, shuffle, drop_last):
-        """
-        DataLoader over the given cells of the training dataset in minibatches of batch_size, drawing its random numbers
-        as scvi-tools' loaders do: each iteration draws the loader's base seed from torch's CPU generator, then, when
-        shuffling, torch's RandomSampler draws its own seed from it and permutes the cells with a generator of that seed.
-        So the loader has no generator of its own, and no persistent workers (which would draw the base seed only once).
-        """
-        subset = SubsetAnnDataset(self.train_adataset, indices, device=sampler_device(self.memory_mode))
-        order = RandomSampler(subset) if shuffle else SequentialSampler(subset)
-        return DataLoader(
-            subset, batch_size=None, num_workers=self.num_workers,
-            sampler=BatchSampler(order, batch_size=self.batch_size, drop_last=drop_last),
-            persistent_workers=False,
-            pin_memory=(self.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
-        )
+    def _keep_train_loader(self, setup):
+        """Keep the call's training loader (train_adata_loader), which callers may read during and after training."""
+        self.train_adata_loader = setup.train_loader
 
-    def _scvi_optimizer(self):
-        """scVI's optimizer for the model (the plan's _build_optimizer)."""
-        return model_implementation(self._config.model).plan._build_optimizer(self)
-
-    def _train_scvi_epoch(self, train_step, optimizer, train_loader, kld_weight, epoch_idx, output):
-        """
-        Train one epoch, with the minibatch bar of the call's output settings; return its training metrics, as
-        scvi-tools names them (scvi_mode.ScviEpochMetrics). Raises RuntimeError if they are not finite, since training
-        would then go on with broken weights.
-        """
-        metrics = ScviEpochMetrics(self.device)
-        label = epoch_label(epoch_idx, self.max_epochs, output)
-        for batch in minibatches(train_loader, label, output):
-            batch = batch.to(device=self.device, non_blocking=True)  # For non-GPU memory modes
-            metrics.add(train_step(self.model, optimizer, batch, kld_weight=kld_weight, adv_weight=None), batch.shape[0])
-        means = metrics.compute('train', n_cells=len(self.train_indices))
-        if not all(math.isfinite(v) for v in means.values()):
-            raise RuntimeError(
-                f"Training diverged in epoch {epoch_idx}: the loss is not finite ({means}). Check that counts are finite, "
-                "or lower lr"
-            )
-        return means
-
-    def _scvi_validation_metrics(self, validation_loader, kld_weight, keep_random_state=False):
-        """
-        The validation metrics, as scvi-tools names them (scvi_mode.ScviEpochMetrics), in eval mode: among them the
-        validation ELBO that scVI's early stopping monitors, the mean reconstruction loss plus the mean (unweighted) KL
-        divergence. kld_weight is that of the last training step, as in scvi-tools: it only enters validation_loss.
-        With keep_random_state, the random numbers it draws (posterior samples, the loader's seed) come from a copy of
-        the random state, so training afterwards draws the same numbers as without this call.
-        """
-        if keep_random_state:
-            # The CPU's and this CUDA device's global generators, and the loader's own generator (deterministic=True)
-            cuda_devices = [self.device] if self.device.type == 'cuda' else []
-            generator_state = validation_loader.generator.get_state() if validation_loader.generator is not None else None
-            with torch.random.fork_rng(devices=cuda_devices):
-                metrics = self._scvi_validation_metrics(validation_loader, kld_weight)
-            if generator_state is not None:
-                validation_loader.generator.set_state(generator_state)
-            return metrics
-
-        self.model.eval()
-        metrics = ScviEpochMetrics(self.device)
-        with torch.no_grad():
-            for batch in validation_loader:
-                batch = batch.to(device=self.device, non_blocking=True)
-                metrics.add(self.model.training_step(batch, kld_weight, adv_weight=None), batch.shape[0])
-        self.model.train()
-        return metrics.compute('validation', n_cells=len(self.validation_indices))
-
-    def _compile_train_step(self, output, training_metric='total', dynamic=None):
-        """The training step, compiled if compile_model; notes which (output: the call's output settings)."""
-        nvtx.range_push("Compile train step")
-
-        def train_step(model, optimizer, batch, kld_weight, adv_weight, training_metric=training_metric):
-            # Forward pass
-            losses_dict = model.training_step(batch, kld_weight, adv_weight)
-            total_ = losses_dict[training_metric]
-
-            # Backward pass
-            optimizer.zero_grad(set_to_none=True)  # Should already be default but make explicit
-            total_.backward()
-            optimizer.step()
-
-            metrics = {k: v.detach() for k, v in losses_dict.items()}  # Detaches from compute graph
-            return metrics
-
-        if self.compile_model:
-            mode = TORCH_COMPILE_MODES[self.device.type]
-            compiled_train_step = torch.compile(train_step, mode=mode, dynamic=dynamic)  # , fullgraph=True)
-            note(output, f"Compiling the training step (torch.compile mode '{mode}'), in the first epoch")
-        else:
-            compiled_train_step = train_step
-            note(output, 'Compilation turned off (compile_model=False)')
-
-        nvtx.range_pop()  # "Compile train step"
-
-        return compiled_train_step
-
-    def _early_stopping(self, n_epochs_no_improvement, curr_loss, prev_loss, output):
-        """PIANO mode's early stopping: whether to stop after this epoch; notes why (output: the call's settings)."""
-        nvtx.range_push("Checking for early stopping")
-        if not self.early_stopping:
-            return False
-
-        trigger_early_stopping = False
-        curr_delta = prev_loss - curr_loss
-        if curr_delta >= self.min_delta:
-            note(output, f'Epoch improvement of {curr_delta:.3f} >= min_delta of {self.min_delta:.3f}')
-            prev_loss.fill_(curr_loss)
-            n_epochs_no_improvement.zero_()
-        else:
-            n_epochs_no_improvement.fill_(n_epochs_no_improvement + 1)
-            if n_epochs_no_improvement >= self.patience:
-                note(output, f'No improvement in the last {self.patience} epochs. Early stopping')
-                trigger_early_stopping = True
-        nvtx.range_pop()  # "Checking for early stopping"
-
-        return trigger_early_stopping
-
-    def _save_trained_model(self, best_model_weights, checkpoints, description):
-        """
-        Write the final model's files (checkpoints: the call's CheckpointFiles; description: the plan's words for the
-        final model in its note), then use best_model_weights as the model's weights and mark it trained.
-        """
-        # No best weights means no epoch had a finite loss (max_epochs < 1 is rejected when the Composer is created); saving
-        # None would only fail when it is loaded
-        if best_model_weights is None:
-            raise RuntimeError(
-                "Training has no best model to save: the loss was not finite (NaN or infinite) in any epoch. "
-                "Check that counts and covariates are finite, or lower lr if training diverged"
-            )
-        nvtx.range_push("Save model and var_names")
-        # With outdir=None (no folder) the weights and var_names stay in the Composer only
-        checkpoints.save_final(best_model_weights, self.var_names, description)
-
-        # Use the best weights from here on too, so results in this session match the saved checkpoint (with an outdir)
-        self.model.load_state_dict(best_model_weights)
+    def _keep_training_result(self, result):
+        """Keep what a training call produced (TrainingResult); the model holds its final weights already."""
+        self.best_epoch = result.best_epoch
+        self.history = result.history
+        self.train_indices = result.train_indices
+        self.validation_indices = result.validation_indices
+        self.checkpoint_path = result.checkpoint_path
         self.trained_model = True
-        nvtx.range_pop()  # "Save model and var_names"
 
     # ======================
     # Internal utilities
@@ -1673,14 +1539,6 @@ class Composer():
             drop_last=drop_last,
             samples_per_class=samples_per_class,
         )
-
-    def _get_warmup(
-        self,
-        epoch, batch_idx=0, n_batches=1,
-        min_weight=0, max_weight=1.0, n_annealing_epochs=400,
-    ):
-        """PIANO mode's KL or adversary weight at a minibatch of an epoch (PianoTrainingPlan._get_warmup)."""
-        return PianoTrainingPlan._get_warmup(epoch, batch_idx, n_batches, min_weight, max_weight, n_annealing_epochs)
 
 
 # The settings configure_training takes (all its arguments but self)

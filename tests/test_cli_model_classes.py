@@ -56,7 +56,8 @@ from scipy.sparse import csr_matrix
 
 from piano import Composer
 from piano.utils.composer import PIANO_DEFAULTS
-from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
+# scVI mode's defaults as piano.core.config holds them (it does before and after scvi_mode moved into piano.core)
+from piano.core.config import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS, without_rapids_env
 
 # Above 512, PIANO's default batch size, which the PIANO class may check at construction (with drop_last, fewer cells

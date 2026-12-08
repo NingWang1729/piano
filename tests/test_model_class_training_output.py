@@ -353,17 +353,19 @@ def test_no_output_file_is_kept_after_train(name, tmp_path):
     model.save(str(tmp_path / 'model'))
 
 
-def fail_to_compile(self, *args, **kwargs):
+def fail_to_compile(*args, **kwargs):
     raise RuntimeError('training failed (test)')
 
 
 @pytest.mark.parametrize('name', CLASS_NAMES)
 def test_no_output_file_is_kept_after_train_raises(name, tmp_path, capfd, monkeypatch):
-    # Training fails after it started (the training step cannot be built, patched on the class so that the Composer
-    # instance itself is unchanged): the model still saves, and a later train() prints its lines as usual
+    # Training fails after it started (the training step cannot be built, patched in the training loop's module so
+    # that the Composer instance itself is unchanged): the model still saves, and a later train() prints its lines as
+    # usual
+    import piano.core.trainer  # Here, so this file is collected where the module does not exist
     model = make_model(name)
     with monkeypatch.context() as patch, pytest.raises(RuntimeError, match='training failed'):
-        patch.setattr(Composer, '_compile_train_step', fail_to_compile)
+        patch.setattr(piano.core.trainer, 'prepared_train_step', fail_to_compile)
         model.train(**TRAIN)
 
     assert_no_output_file_kept(model._composer)

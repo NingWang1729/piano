@@ -18,6 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import contextlib
 import fractions
+import importlib
 
 import anndata as ad
 import numpy as np
@@ -28,7 +29,8 @@ from scipy.sparse import csr_matrix
 
 from piano import Composer
 from piano.models import EtudeSCVI
-from piano.utils.scvi_mode import ScviEarlyStopping, scvi_kl_weight, scvi_max_epochs, scvi_split_sizes
+from piano.core.config import scvi_max_epochs
+from test_trainer import training_run
 
 N_CELLS = 200
 N_GENES = 50
@@ -52,6 +54,12 @@ def make_adata(n_cells=N_CELLS, seed=0):
     adata = ad.AnnData(X=csr_matrix(rng.poisson(1.0, size=(n_cells, N_GENES)).astype(np.float32)), obs=obs)
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
     return adata
+
+
+def scvi_mode():
+    """piano.core.scvi_mode, imported here so this file is collected where it does not exist yet."""
+    from piano.core import scvi_mode
+    return scvi_mode
 
 
 def make_composer(tmp_path, adata=None, **kwargs):
@@ -132,7 +140,7 @@ def test_split_sizes_match_scvi(n_cells, batch_size, drop_last):
     # left out when there is no validation set)
     splitting = pytest.importorskip('scvi.dataloaders._data_splitting')
     expected = splitting.validate_data_split(n_cells, 0.9, None, batch_size, drop_last, True)
-    assert scvi_split_sizes(n_cells, None, batch_size, drop_last) == tuple(expected)
+    assert scvi_mode().scvi_split_sizes(n_cells, None, batch_size, drop_last) == tuple(expected)
 
 
 # (n_cells, train_size, batch_size, drop_last, training and validation cells), observed with scvi-tools 1.4.2: None
@@ -175,7 +183,7 @@ OBSERVED_SPLITS = [
 
 @pytest.mark.parametrize('n_cells, train_size, batch_size, drop_last, expected', OBSERVED_SPLITS)
 def test_split_sizes_follow_train_size_as_observed_in_scvi_tools(n_cells, train_size, batch_size, drop_last, expected):
-    assert scvi_split_sizes(n_cells, train_size, batch_size, drop_last) == expected
+    assert scvi_mode().scvi_split_sizes(n_cells, train_size, batch_size, drop_last) == expected
 
 
 @pytest.mark.parametrize('n_annealing_epochs', [400, 5, 7])
@@ -186,7 +194,7 @@ def test_kl_weight_matches_scvi(n_annealing_epochs, min_kl_weight, max_kl_weight
     trainingplans = pytest.importorskip('scvi.train._trainingplans')
     for epoch in range(12):
         expected = trainingplans._compute_kl_weight(epoch, 0, n_annealing_epochs, None, max_kl_weight, min_kl_weight)
-        assert scvi_kl_weight(epoch, n_annealing_epochs, min_kl_weight, max_kl_weight) == expected
+        assert scvi_mode().scvi_kl_weight(epoch, n_annealing_epochs, min_kl_weight, max_kl_weight) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -501,8 +509,10 @@ def test_keeps_last_epoch_weights(tmp_path):
 
 def test_optimizer_has_scvi_settings(tmp_path):
     pianist = make_composer(tmp_path, lr=3e-3)
+    pianist.prepare_data()
     pianist.prepare_model()
-    optimizer = pianist._scvi_optimizer()
+    from piano.core.training_plans import ScviTrainingPlan  # Here, so this file is collected where it does not exist
+    optimizer = ScviTrainingPlan(training_run(pianist), 'ref').optimizer()
     assert isinstance(optimizer, torch.optim.Adam) and not isinstance(optimizer, torch.optim.AdamW)
     group = optimizer.param_groups[0]
     assert (group['lr'], group['eps'], group['weight_decay']) == (3e-3, 0.01, 1e-6)
@@ -512,17 +522,23 @@ def test_optimizer_has_scvi_settings(tmp_path):
 def test_training_runs_at_the_composers_matmul_precision(tmp_path, matmul_precision, monkeypatch):
     # scVI training, like PIANO's, runs inside the Composer's precision scope (TF32 by default, FP32 when asked); the
     # caller's setting is restored afterwards
-    pianist = make_composer(tmp_path, matmul_precision=matmul_precision)
+    pianist = make_composer(tmp_path, matmul_precision=matmul_precision, max_epochs=1)
     pianist.prepare_data()
     pianist.prepare_model()
-    seen = []
-    monkeypatch.setattr(pianist, '_train_scvi', lambda *args: seen.append(torch.get_float32_matmul_precision()))
+    seen = set()
+    training_step = pianist.model.training_step
+
+    def recording_training_step(batch, kld_weight, adv_weight):
+        seen.add(torch.get_float32_matmul_precision())
+        return training_step(batch, kld_weight, adv_weight)
+
+    monkeypatch.setattr(pianist.model, 'training_step', recording_training_step)
     # A caller setting different from both choices, so the scope is visible either way
     previous = torch.get_float32_matmul_precision()
     torch.set_float32_matmul_precision('medium')
     try:
         pianist.train()
-        assert seen == [matmul_precision or 'high']
+        assert seen == {matmul_precision or 'high'}
         assert torch.get_float32_matmul_precision() == 'medium'
     finally:
         torch.set_float32_matmul_precision(previous)
@@ -583,20 +599,20 @@ def test_history_holds_float32_means_over_cells(tmp_path, name, training, n_cell
 def test_early_stopping_compares_in_float32():
     # An ELBO one float32 step below the best improves on it by 2**-24, less than min_delta = 4e-8 in float64, but
     # adding min_delta in float32 rounds back to the best: no improvement, as in scvi-tools
-    early_stopping = ScviEarlyStopping(min_delta=4e-8, patience=2)
+    early_stopping = scvi_mode().ScviEarlyStopping(min_delta=4e-8, patience=2)
     for elbo in (1.0, float(np.float32(1) - np.float32(2**-24))):
         early_stopping.record(elbo)
-        assert not early_stopping.should_stop()
+        assert not early_stopping.should_stop_early()
     assert early_stopping.n_epochs_no_improvement == 1
 
 
 def test_early_stopping_waits_patience_epochs_after_the_last_improvement():
     # The count of epochs without improvement restarts at each improvement; training stops when it reaches patience
-    early_stopping = ScviEarlyStopping(min_delta=0.5, patience=2)
+    early_stopping = scvi_mode().ScviEarlyStopping(min_delta=0.5, patience=2)
     stops = []
     for elbo in [10.0, 9.8, 9.0, 8.9, 8.8]:
         early_stopping.record(elbo)
-        stops.append(early_stopping.should_stop())
+        stops.append(early_stopping.should_stop_early())
     assert stops == [False, False, False, False, True]
 
 
@@ -742,3 +758,19 @@ def test_no_batches_error_in_scvi_mode_names_train_size(tmp_path):
     # training cells) would hold one, so the message names train_size among the fixes
     with pytest.raises(ValueError, match='no batches.*train_size'):
         make_composer(tmp_path, batch_size=190, drop_last=True)
+
+
+# ---------------------------------------------------------------------------
+# Where scVI mode's rules and the training plans are imported from
+# ---------------------------------------------------------------------------
+def test_scvi_defaults_stay_importable_from_the_composer_module():
+    # The Composer's signature comment cites this path for scVI mode's defaults
+    from piano.core.config import SCVI_DEFAULTS as config_defaults
+    from piano.utils.composer import SCVI_DEFAULTS
+    assert SCVI_DEFAULTS == config_defaults
+
+
+@pytest.mark.parametrize('module', ['piano.utils.scvi_mode', 'piano.utils.training_plans'])
+def test_old_training_module_paths_are_gone(module):
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(module)

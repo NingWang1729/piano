@@ -18,8 +18,8 @@ from piano.model._files import get_save_path  # Private: the saved model's Compo
 from piano.utils.io import read_adata  # Reads .h5ad, .zarr or .loom files by extension
 from piano.core.config import MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
 from piano.core.devices import cpu_fallback, has_cpu_fallback
+from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
-from piano.utils.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 
 
 try:

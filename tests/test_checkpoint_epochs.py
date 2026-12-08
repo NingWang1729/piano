@@ -31,8 +31,8 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-import piano.core.training_output as training_output
 from piano import Composer
+from test_trainer import call_at_each_epoch_end
 
 N_CELLS = 200
 N_GENES = 30
@@ -261,14 +261,12 @@ def test_piano_mode_best_model_is_the_final_saved_model(tmp_path, monkeypatch):
 
     # Make every epoch after the first look worse in the loss that picks the best epoch ('ref'), so the best epoch is the
     # first, not the last; training itself follows the 'total' loss and is unchanged (as in test_training_checkpoints.py)
-    # Epochs are counted where training ends each one: it formats the epoch's losses once
+    # Epochs are counted where training ends each one
     finished_epochs = 0
-    format_piano_losses = training_output.format_piano_losses
-    def count_finished_epochs(*args, **kwargs):
+    def count_finished_epochs(epoch_losses):
         nonlocal finished_epochs
         finished_epochs += 1
-        return format_piano_losses(*args, **kwargs)
-    monkeypatch.setattr(training_output, 'format_piano_losses', count_finished_epochs)
+    call_at_each_epoch_end(monkeypatch, 'PianoTrainingPlan', count_finished_epochs)
 
     training_step = pianist.model.training_step
     def training_step_with_later_epochs_worse(batch, kld_weight, adv_weight):
@@ -300,25 +298,25 @@ def test_scvi_mode_best_model_is_the_lowest_validation_elbo(tmp_path, capsys):
     pianist.prepare_model(**pianist.model_kwargs)
 
     # Make the validation ELBO of every epoch after the first much worse, so the best epoch is the first, not the last
-    # scVI mode keeps; only the model's eval-mode (validation) losses change, so training is unchanged
-    finished_epochs = 0
-    train_scvi_epoch = pianist._train_scvi_epoch
-    def count_finished_epochs(*args, **kwargs):
-        nonlocal finished_epochs
-        terms = train_scvi_epoch(*args, **kwargs)
-        finished_epochs += 1
-        return terms
-    pianist._train_scvi_epoch = count_finished_epochs
-
+    # scVI mode keeps; only the model's eval-mode (validation) losses change, so training is unchanged. Validation runs
+    # in eval mode after each epoch's training steps, so each switch from training to eval mode starts an epoch's
+    # validation
+    validations_started, last_step_trained = 0, True
     training_step = pianist.model.training_step
     def training_step_with_later_validation_worse(batch, kld_weight, adv_weight):
+        nonlocal validations_started, last_step_trained
+        if last_step_trained and not pianist.model.training:
+            validations_started += 1
+        last_step_trained = pianist.model.training
         losses = training_step(batch, kld_weight, adv_weight)
-        if not pianist.model.training and finished_epochs > 1:
+        if not pianist.model.training and validations_started > 1:
             losses['reconstruction'] = losses['reconstruction'] + 1e6
         return losses
     pianist.model.training_step = training_step_with_later_validation_worse
 
     pianist.train()
+    # One validation per epoch, as the counter above assumes
+    assert validations_started == pianist.max_epochs
     elbos = [float(value) for value in re.findall(r'Validation ELBO: ([-\d.e+]+)', capsys.readouterr().out)]
     assert len(elbos) == 3, 'the validation ELBO is printed every epoch'
     assert int(np.argmin(elbos)) + 1 == pianist.best_epoch == 1

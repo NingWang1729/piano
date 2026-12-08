@@ -22,8 +22,8 @@ import pandas as pd
 import torch
 from scipy.sparse import csr_matrix
 
-import piano.core.training_output as training_output
 from piano import Composer
+from test_trainer import call_at_each_epoch_end
 
 N_CELLS = 400
 N_GENES = 60
@@ -56,14 +56,12 @@ def test_model_after_training_is_the_saved_best_model(tmp_path, capsys, monkeypa
 
     # Make every epoch after the first look worse in the loss that picks the best epoch ('ref'), so the best epoch is 0, not
     # the last; training itself follows the 'total' loss and is unchanged. Epochs are counted where training ends each
-    # one (it formats the epoch's losses once), so this does not depend on the number of cells or the batch size
+    # one, so this does not depend on the number of cells or the batch size
     finished_epochs = 0
-    format_piano_losses = training_output.format_piano_losses
-    def count_finished_epochs(*args, **kwargs):
+    def count_finished_epochs(epoch_losses):
         nonlocal finished_epochs
         finished_epochs += 1
-        return format_piano_losses(*args, **kwargs)
-    monkeypatch.setattr(training_output, 'format_piano_losses', count_finished_epochs)
+    call_at_each_epoch_end(monkeypatch, 'PianoTrainingPlan', count_finished_epochs)
 
     training_step = pianist.model.training_step
     def training_step_with_later_epochs_worse(batch, kld_weight, adv_weight):

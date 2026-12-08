@@ -171,6 +171,17 @@ leads with the model classes. In short (the detailed entries follow):
 - The Composer's `exact_training_rng_state`, torch's CPU generator state right after `prepare_model()` built the model,
   is kept in every mode, not only in exact scVI mode (so a saved Composer holds it in every mode). It is read-only and
   returns a copy, so changing the array changes nothing; before a model is built it is None.
+- `piano.utils.scvi_mode` moved into the package-private `piano.core`, so importing it fails. Import scVI mode's
+  defaults as `from piano.utils.composer import SCVI_DEFAULTS`; exact scVI mode's (`EXACT_SCVI_DEFAULTS`) are the same
+  with `matmul_precision='highest'`.
+- Every Composer has `train_indices` and `validation_indices` (None until scVI mode splits the cells). In PIANO mode
+  `checkpoint_path` is set when a training call ends, not when it starts, so a call that fails keeps the previous
+  call's `checkpoint_path` (as it already kept `best_epoch`); the model's weights and `train_adata_loader` are those of
+  the failed call.
+- scVI mode keeps its training loader in `train_adata_loader`, as PIANO mode does (it stayed None). As in PIANO mode,
+  `checkpoint_path` is set when a training call ends, so a call that fails keeps the previous call's `history`,
+  `best_epoch`, `train_indices`, `validation_indices` and `checkpoint_path` (it left a partial history); the model's
+  weights and `train_adata_loader` are those of the failed call.
 - Models saved by earlier versions of piano (piano 0.2 and development versions of 0.3.0) may no longer load. To keep
   a trained model, load it with the version that saved it and save its weights with
   `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then create a
@@ -278,7 +289,8 @@ leads with the model classes. In short (the detailed entries follow):
   path)`). The Composer's parameters after `exact`, from `copy_adata` on, moved position, as did those after
   `n_annealing_epochs`, where `n_adv_annealing_epochs` was added, and those after `drop_last`, where `train_size` was
   added: pass them by keyword.
-- `n_top_genes` from `piano.utils.scvi_mode.SCVI_DEFAULTS`, which no Composer reads any more.
+- `n_top_genes` from `piano.utils.scvi_mode.SCVI_DEFAULTS` (the module is now `piano.core.scvi_mode`), which no
+  Composer reads any more.
 - `EtudeSCVI`'s `exact` argument (passing it raises a `TypeError`): exact scVI mode's model is its own class,
   `ExactEtudeSCVI` (`piano.ExactEtudeSCVI`, `piano.models.ExactEtudeSCVI`), with `EtudeSCVI`'s other arguments.
   `Composer(mode='scvi', exact=True)` and `piano.model.SCVI(exact=True)` build it and train as before.

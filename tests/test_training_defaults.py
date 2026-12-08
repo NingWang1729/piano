@@ -31,6 +31,7 @@ import torch
 
 from piano import Composer
 from piano.models.base_models import Etude, EtudeMuTheta
+from test_trainer import training_run
 
 N_GENES = 50
 SMALL_BATCH = 32  # Tests on tiny data pass a small batch_size; only the default checks below leave it out
@@ -71,6 +72,12 @@ def make_adata(n_cells=300, seed=0):
 # ---------------------------------------------------------------------------
 # Composer and model defaults
 # ---------------------------------------------------------------------------
+def warmup_weight(*args, **kwargs):
+    """The plans' warmup_weight, imported here so this file is collected where it does not exist yet."""
+    from piano.core.training_plans import warmup_weight
+    return warmup_weight(*args, **kwargs)
+
+
 @pytest.mark.parametrize('mode', list(MODE_KWARGS))
 def test_default_network_is_3_layers_of_256_with_32_latent_dimensions(tmp_path, mode):
     # In every mode (previously 4 x 512, with 32 latent dimensions in PIANO mode and 10 in scVI mode). batch_size is
@@ -120,7 +127,7 @@ def test_kl_weight_reaches_its_maximum_at_epoch_400_whatever_max_epochs(tmp_path
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        max_epochs=max_epochs, deterministic=False, outdir=str(tmp_path))
     assert pianist.n_annealing_epochs == N_ANNEALING_EPOCHS
-    weight = pianist._get_warmup(epoch, 0, 10, pianist.min_kld_weight, pianist.max_kld_weight, pianist.n_annealing_epochs)
+    weight = warmup_weight(epoch, 0, 10, pianist.min_kld_weight, pianist.max_kld_weight, pianist.n_annealing_epochs)
     assert weight == pytest.approx(expected)
 
 
@@ -150,8 +157,10 @@ def test_default_optimizer_settings(tmp_path):
     # AdamW with lr 2e-4 (unchanged), torch's default eps (1e-8) and no weight decay
     pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
                        deterministic=False, outdir=str(tmp_path))
+    pianist.prepare_data()
     pianist.prepare_model()
-    optimizer, _, _ = pianist._initialize_training()
+    from piano.core.training_plans import PianoTrainingPlan  # Here, so this file is collected where it does not exist
+    optimizer = PianoTrainingPlan(training_run(pianist), 'ref').optimizer()
     settings = optimizer.param_groups[0]
     assert isinstance(optimizer, torch.optim.AdamW)
     assert (settings['lr'], settings['eps'], settings['weight_decay']) == (DEFAULTS['lr'], 1e-8, 0.0)

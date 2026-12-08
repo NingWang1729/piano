@@ -38,7 +38,6 @@ from piano.core.training_data import encode_covariates
 from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
-from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
 
 # Networks are compared bit for bit with a reference built directly from the module class, with literal sizes, under a
 # CPU generator seeded as a seeded build seeds it.
@@ -123,32 +122,38 @@ CONFIGURATIONS = {
 ONE_PER_ROW = ['piano-ksi-psi', 'piano-mu-theta', 'scvi-gene-no-batch', 'scvi-exact-nb']
 
 # Each row's expected pieces: the network class (prepare_model) and its constructor arguments (PIANO mode's or
-# scVI mode's), the training plan, the covariate numbering (initialize_features), the inference batch size and context
-# (get_latent_representation: scvi-tools' 128 cells under its backend settings in exact scVI mode, else 4096 cells),
-# and the extra training-AnnData checks (exact scVI mode: one AnnData, a label in every cell)
+# scVI mode's), the training plan (by name), the covariate numbering (initialize_features), the inference batch size and
+# context (get_latent_representation: scvi-tools' 128 cells under its backend settings in exact scVI mode, else 4096
+# cells), and the extra training-AnnData checks (exact scVI mode: one AnnData, a label in every cell)
 ROWS = {
     'piano-ksi-psi': {
-        'network': Etude, 'network_arguments': piano_network_arguments, 'plan': PianoTrainingPlan,
+        'network': Etude, 'network_arguments': piano_network_arguments, 'plan': 'PianoTrainingPlan',
         'encode_categorical': encode_categorical_covariates, 'inference_batch_size': 4096,
         'inference_context': nullcontext, 'adata_checks': (),
     },
     'piano-mu-theta': {
-        'network': EtudeMuTheta, 'network_arguments': piano_network_arguments, 'plan': PianoTrainingPlan,
+        'network': EtudeMuTheta, 'network_arguments': piano_network_arguments, 'plan': 'PianoTrainingPlan',
         'encode_categorical': encode_categorical_covariates, 'inference_batch_size': 4096,
         'inference_context': nullcontext, 'adata_checks': (),
     },
     'scvi': {
-        'network': EtudeSCVI, 'network_arguments': scvi_network_arguments, 'plan': ScviTrainingPlan,
+        'network': EtudeSCVI, 'network_arguments': scvi_network_arguments, 'plan': 'ScviTrainingPlan',
         'encode_categorical': encode_categorical_covariates, 'inference_batch_size': 4096,
         'inference_context': nullcontext, 'adata_checks': (),
     },
     'scvi-exact': {
-        'network': ExactEtudeSCVI, 'network_arguments': scvi_network_arguments, 'plan': ExactScviTrainingPlan,
+        'network': ExactEtudeSCVI, 'network_arguments': scvi_network_arguments, 'plan': 'ExactScviTrainingPlan',
         'encode_categorical': encode_categorical_covariates_as_pandas, 'inference_batch_size': 128,
         'inference_context': scvi_tools_backend_settings,
         'adata_checks': (check_one_adata, check_exact_categorical_labels),
     },
 }
+
+
+def plan_class(name):
+    """The training plan class of that name, imported here so this file is collected where its module does not exist."""
+    from piano.core import training_plans
+    return getattr(training_plans, name)
 
 
 @pytest.fixture(autouse=True)
@@ -264,7 +269,7 @@ def test_each_row_has_its_pieces(implementation_key):
     row, expected = MODEL_IMPLEMENTATIONS[implementation_key], ROWS[implementation_key]
     assert row.network is expected['network']
     assert row.network_arguments is expected['network_arguments']
-    assert row.plan is expected['plan']
+    assert row.plan is plan_class(expected['plan'])
     assert row.encode_categorical is expected['encode_categorical']
     assert row.inference_batch_size == expected['inference_batch_size']
     assert row.inference_context is expected['inference_context']

@@ -24,6 +24,7 @@ from scipy.sparse import csr_matrix
 
 from piano import Composer
 from piano.utils.data import TensorBatchSampler
+from test_trainer import training_run
 
 CLASS_SIZES = {'x': 200, 'y': 80, 'z': 20}  # Uneven, so a cap of 50 cells per class trims x and y but not z
 N_GENES = 50
@@ -44,11 +45,16 @@ def make_adata(seed=0):
     return adata
 
 
+def warmup_weight(*args, **kwargs):
+    """The plans' warmup_weight, imported here so this file is collected where it does not exist yet."""
+    from piano.core.training_plans import warmup_weight
+    return warmup_weight(*args, **kwargs)
+
+
 @pytest.mark.parametrize('epoch, expected', [(0, 0.0), (100, 0.125), (200, 0.25), (300, 0.25), (399, 0.25)])
 def test_annealed_weight_stops_at_its_maximum(epoch, expected):
     # Annealing over 200 epochs from 0 to 0.25; training may run longer, e.g. --max_epochs 400 with the CLI's default 200
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=32, deterministic=False)
-    weight = pianist._get_warmup(epoch, batch_idx=0, n_batches=10, min_weight=0.0, max_weight=0.25, n_annealing_epochs=200)
+    weight = warmup_weight(epoch, batch_idx=0, n_batches=10, min_weight=0.0, max_weight=0.25, n_annealing_epochs=200)
     # Previously the weight kept growing after annealing (0.499 at epoch 399)
     assert weight == pytest.approx(expected)
 
@@ -67,10 +73,12 @@ def test_epoch_counts_follow_the_sampler(stratified, drop_last, expected):
     pianist.initialize_features()
     pianist.prepare_data()
     pianist.prepare_model(**pianist.model_kwargs)
-    _, n_batches, n_samples = pianist._initialize_training()
+    from piano.core.training_plans import PianoTrainingPlan  # Here, so this file is collected where it does not exist
+    plan = PianoTrainingPlan(training_run(pianist), 'ref')
+    setup = plan.setup()
     # Previously these came from the total cell count, so stratified epochs were counted as 300 cells
-    assert (n_batches, n_samples) == expected
-    assert n_batches == len(list(pianist.train_adata_loader))
+    assert (plan.n_batches, plan.n_cells) == expected
+    assert plan.n_batches == len(list(setup.train_loader))
 
 
 @pytest.mark.parametrize('drop_last, expected', [(True, 0), (False, 1)])
@@ -115,9 +123,9 @@ def test_composer_with_one_batch_trains(n_cells, drop_last, tmp_path):
 
 @pytest.mark.parametrize('epoch, batch_idx', [(0, 0), (0, 5), (3, 0)])
 def test_no_annealing_epochs_gives_maximum_weight_from_the_start(epoch, batch_idx):
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=32, deterministic=False)
     # Previously failed with "ZeroDivisionError: float division by zero"
-    weight = pianist._get_warmup(epoch, batch_idx=batch_idx, n_batches=10, min_weight=0.0, max_weight=0.25, n_annealing_epochs=0)
+    weight = warmup_weight(epoch, batch_idx=batch_idx, n_batches=10, min_weight=0.0, max_weight=0.25,
+                           n_annealing_epochs=0)
     assert weight == 0.25
 
 
