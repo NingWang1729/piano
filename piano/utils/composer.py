@@ -55,11 +55,11 @@ from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: 
 from piano.core.devices import (
     LOAD_MEMORY_MODE_FALLBACK_WARNING, MEMORY_MODE_FALLBACK_WARNING, TORCH_COMPILE_MODES, available_device,
     available_memory_mode, canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device,
-    has_cpu_fallback, inference_num_workers, sampler_device,
+    has_cpu_fallback, inference_num_workers,
 )
 from piano.core.random_state import loader_generator, seed_everything, seed_worker, seeded_cpu_generator
 from piano.core.torch_settings import matmul_precision, scvi_tools_backend_settings, set_deterministic
-from piano.core.training_data import Encodings, TrainingData, encode_covariates, query_dataset
+from piano.core.training_data import Encodings, TrainingData, encode_covariates, query_dataset, sampler_device
 from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics
 from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
 

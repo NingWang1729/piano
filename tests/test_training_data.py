@@ -26,12 +26,13 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
 from piano.core.adata_checks import unseen_categorical_values, unseen_sparse_categories
 from piano.core.config import build_config
-from piano.core.training_data import Encodings, TrainingData, encode_covariates, query_dataset
+from piano.core.training_data import Encodings, TrainingData, encode_covariates, query_dataset, sampler_device
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 from piano.utils.data import AnnDataset, BackedAnnDataset, SparseCPUAnnDataset
 
@@ -99,10 +100,19 @@ GENE_SUBSET_WARNING = (
     "used"
 )
 
+# Skips a case without a CUDA GPU
+GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
+
 
 # ---------------------------------------------------------------------------
-# Helpers: a small AnnData, its Config from build_config, and the encodings
+# Helpers: a small AnnData, its Config from build_config, the encodings, and no GPU
 # ---------------------------------------------------------------------------
+@pytest.fixture
+def no_gpu(monkeypatch):
+    """Pretend that no CUDA GPU is available, so the CPU rule is tested on GPU nodes too."""
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+
+
 def make_adata(**columns):
     """
     COUNTS in X (CSR) with obs columns batch (a/b/c), cls (int), tissue (str with 'Unknown'), age (float), drug (int)
@@ -374,6 +384,21 @@ def test_query_dataset_uses_the_training_genes_in_order():
         dataset = query_dataset(query, 'CPU', config, encodings)
     assert [str(warning.message) for warning in record] == [GENE_SUBSET_WARNING]
     np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
+
+
+# ---------------------------------------------------------------------------
+# sampler_device: the device of the minibatch indices
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('memory_mode', ['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'])
+def test_sampler_device_is_the_cpu_without_a_gpu(memory_mode, no_gpu):
+    assert sampler_device(memory_mode) == 'cpu'
+
+
+@GPU
+@pytest.mark.parametrize('memory_mode, expected', [('GPU', 'cuda'), ('SparseGPU', 'cuda'), ('CPU', 'cpu'),
+                                                   ('SparseCPU', 'cpu'), ('backed', 'cpu')])
+def test_sampler_device_with_a_gpu(memory_mode, expected):
+    assert sampler_device(memory_mode) == expected
 
 
 # ---------------------------------------------------------------------------

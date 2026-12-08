@@ -16,8 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Training data: the encodings of the training covariates (Encodings, from encode_covariates), the training AnnDatas
-(TrainingData: the caller's, then the AnnDatas training reads) and the datasets built over them or over a query for a
-memory mode.
+(TrainingData: the caller's, then the AnnDatas training reads), the datasets built over them or over a query for a
+memory mode, and the device of the minibatch indices drawn from them (sampler_device).
 Settings come from a Config passed to each call, never stored, apart from the training memory mode, which decides the
 one dataset TrainingData keeps. No function here prints (the dataset classes it builds may); only query_dataset
 warns (at the caller's line).
@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass
 import anndata as ad
 import numpy as np
 import pandas as pd
+import torch
 
 from piano._warnings import warn
 from piano.core.adata_checks import class_sizes, warn_missing_categorical_values
@@ -224,6 +225,11 @@ def query_dataset(adata, memory_mode, config, encodings):
             warn(GENE_SUBSET_WARNING)
             adata = adata[:, var_names]
     return make_dataset(adata, memory_mode, config, encodings, stratify=False)
+
+
+def sampler_device(memory_mode):
+    """Return the device of the minibatch indices: the GPU in the GPU memory modes if one is available, else the CPU."""
+    return 'cuda' if memory_mode in ("GPU", "SparseGPU") and torch.cuda.is_available() else 'cpu'
 
 
 class TrainingData:
