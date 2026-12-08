@@ -250,17 +250,17 @@ def test_replace_raises_as_configure_training_and_keeps_the_config(mode, changes
 # ---------------------------------------------------------------------------
 # build_config: the mode's defaults, scVI's epochs and the creation notes
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('variant', ['piano', 'scvi', 'exact'])
-def test_build_config_fills_the_mode_defaults(variant):
+@pytest.mark.parametrize('implementation', ['piano', 'scvi', 'exact'])
+def test_build_config_fills_the_mode_defaults(implementation):
     from piano.core.config import EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS, build_config
 
-    defaults = {'piano': PIANO_DEFAULTS, 'scvi': SCVI_DEFAULTS, 'exact': EXACT_SCVI_DEFAULTS}[variant]
-    arguments = {**MODES[variant], 'compile_model': None}
+    defaults = {'piano': PIANO_DEFAULTS, 'scvi': SCVI_DEFAULTS, 'exact': EXACT_SCVI_DEFAULTS}[implementation]
+    arguments = {**MODES[implementation], 'compile_model': None}
     config, _ = build_config(N_CELLS, **config_arguments(**arguments))
     for name, value in defaults.items():
         assert get_field(config, name) == value, name
     # None compiles, except in exact scVI mode
-    assert config.training.compile_model is (variant != 'exact')
+    assert config.training.compile_model is (implementation != 'exact')
     # A value given is kept
     config, _ = build_config(N_CELLS, **config_arguments(**arguments, lr=0.5, n_hidden=8))
     assert (config.training.lr, config.model.n_hidden) == (0.5, 8)
@@ -319,23 +319,24 @@ def test_build_config_returns_the_creation_warnings_as_notes(case):
     ('scvi', {}, 'scvi'),
     ('exact', {}, 'scvi-exact'),
 ])
-def test_variant_name(mode, settings, name):
-    from piano.core.config import variant_name
+def test_implementation_name(mode, settings, name):
+    from piano.core.config import implementation_name
 
     config, _ = small_config(mode, **settings)
-    assert variant_name(config.model) == name
+    assert implementation_name(config.model) == name
 
 
-def test_defaults_by_variant():
-    from piano.core.config import DEFAULTS_BY_VARIANT, EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS
+def test_defaults_by_implementation():
+    from piano.core.config import DEFAULTS_BY_IMPLEMENTATION, EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS
 
     expected = {'piano-ksi-psi': PIANO_DEFAULTS, 'piano-mu-theta': PIANO_DEFAULTS, 'scvi': SCVI_DEFAULTS,
                 'scvi-exact': EXACT_SCVI_DEFAULTS}
-    assert set(DEFAULTS_BY_VARIANT) == set(expected)
-    for variant, defaults in expected.items():
-        assert defaults.items() <= DEFAULTS_BY_VARIANT[variant].items(), variant
-        # compile_model's default is the variant's: only exact scVI mode trains uncompiled
-        assert DEFAULTS_BY_VARIANT[variant]['compile_model'] is (variant != 'scvi-exact'), variant
+    assert set(DEFAULTS_BY_IMPLEMENTATION) == set(expected)
+    for implementation, defaults in expected.items():
+        assert defaults.items() <= DEFAULTS_BY_IMPLEMENTATION[implementation].items(), implementation
+        # compile_model's default is the implementation's: only exact scVI mode trains uncompiled
+        compiles = implementation != 'scvi-exact'
+        assert DEFAULTS_BY_IMPLEMENTATION[implementation]['compile_model'] is compiles, implementation
 
 
 # ---------------------------------------------------------------------------

@@ -824,6 +824,19 @@ def test_training_a_loaded_exact_model_on_a_missing_label_raises(tmp_path):
         loaded.train(**TRAIN)
 
 
+def test_training_a_loaded_exact_model_on_unlabeled_cells_raises(tmp_path):
+    # load() accepts the unlabeled value (a label of the saved encodings), but exact mode needs a label in every cell,
+    # so train() refuses it before training
+    make_model('SCVI', exact=True).save(str(tmp_path / 'model'))
+    other = make_adata(n_cells=100, seed=1)
+    other.obs['batch'] = pd.Categorical(['Unknown'] * 10 + list(other.obs['batch'][10:].astype(str)))
+
+    loaded = load('SCVI', tmp_path / 'model', adata=other)
+
+    with pytest.raises(ValueError, match="exact=True needs a label for every cell, but obs column 'batch'"):
+        loaded.train(**TRAIN)
+
+
 def test_default_max_epochs_after_load_follows_the_new_cells(tmp_path, monkeypatch):
     # As for a model built on them: train() without max_epochs takes scvi-tools' heuristic for the cells given to load
     # (here replaced by one epoch per 200 cells, so 200 cells train 1 epoch)

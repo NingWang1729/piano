@@ -24,9 +24,8 @@ import os
 import pickle
 import time
 from collections.abc import Iterable
-from contextlib import nullcontext
-from dataclasses import dataclass, fields
-from typing import Callable, Iterable, Literal, NamedTuple, Union, List
+from dataclasses import fields
+from typing import Iterable, Literal, Union, List
 
 import anndata as ad
 import numpy as np
@@ -37,18 +36,15 @@ from torch.utils.data import BatchSampler, DataLoader, RandomSampler, Sequential
 from tqdm import tqdm
 
 from piano._warnings import warn
-from piano.models.base_models import Etude, EtudeMuTheta
-from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
-from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
+from piano.models.base_models import Etude
 from piano.utils.data import SubsetAnnDataset, TensorBatchSampler
 from piano.core.adata_checks import (
-    categorical_argument, check_adata_memory_mode, check_exact_categorical_labels, check_is_anndata, check_one_adata,
-    check_query_adata, check_settings_fit_cells, check_training_adatas, format_unseen_values, query_obs,
+    categorical_argument, check_adata_memory_mode, check_is_anndata, check_query_adata, check_settings_fit_cells,
+    check_training_adatas, format_unseen_values, query_obs,
     unseen_categorical_values, unseen_sparse_categories, warn_unseen_categorical_values, warn_unseen_sparse_categories,
 )
 from piano.core.config import (
-    LOSS_KEYS, Config, build_config, canonical_memory_mode, check_sparse_continuous_covariate_keys, variant_name,
-    warn_creation_notes,
+    LOSS_KEYS, Config, build_config, canonical_memory_mode, check_sparse_continuous_covariate_keys, warn_creation_notes,
 )
 # Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
 from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: F401
@@ -57,19 +53,18 @@ from piano.core.devices import (
     available_memory_mode, canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device,
     has_cpu_fallback, inference_num_workers,
 )
-from piano.core.random_state import loader_generator, seed_everything, seed_worker, seeded_cpu_generator
-from piano.core.torch_settings import matmul_precision, scvi_tools_backend_settings, set_deterministic
-from piano.core.training_data import Encodings, TrainingData, encode_covariates, query_dataset, sampler_device
-from piano.utils.scvi_mode import SCVI_INFERENCE_BATCH_SIZE, ScviEpochMetrics
-from piano.utils.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
+from piano.core.model_factory import build_network, model_implementation
+# Re-exported for users, who import it from here (a public name of piano.utils.composer in piano 0.2)
+from piano.core.model_factory import DEFAULT_INFERENCE_BATCH_SIZE  # noqa: F401
+from piano.core.random_state import loader_generator, seed_everything, seed_worker
+from piano.core.torch_settings import matmul_precision, set_deterministic
+from piano.core.training_data import TrainingData, encode_covariates, query_dataset, sampler_device
+from piano.utils.scvi_mode import ScviEpochMetrics
+from piano.utils.training_plans import PianoTrainingPlan
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
 REMOVED_GENE_ARGUMENTS = ('n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor')
-
-
-# Cells per minibatch of get_latent_representation, unless given (exact scVI mode: scvi_mode.SCVI_INFERENCE_BATCH_SIZE)
-DEFAULT_INFERENCE_BATCH_SIZE = 4096
 
 # Error of Composer.load for pickled tensor bytes that hold more than tensor data
 TENSOR_BYTES_REFUSED_MESSAGE = (
@@ -225,96 +220,6 @@ def _check_no_removed_gene_arguments(arguments):
         "(for a gene set file, genes = piano.read_gene_set_genes(adata.var_names, path); for a backed AnnData, the view "
         f"adata[:, genes]), then create the Composer without {pronoun}"
     )
-
-
-@dataclass(frozen=True)
-class ModelSpec:
-    """
-    What a model factory needs to build a Composer's model: the encodings, whose sizes are known only from the data, and
-    the model settings. A mode gives a factory rather than a model instance, as the genes, batches and covariates are
-    known only from the data, and exact scVI mode draws the initial weights at a fixed point after seeding. The Composer
-    fills the spec in prepare_model, after initialize_features, without drawing random numbers, so the factory draws the
-    initial weights at the same point of the seeded generator as before.
-    """
-    # The encodings of the training data (initialize_features): the genes and the sizes of the covariate columns, with
-    # the categorical covariates in categorical_covariate_keys order (in scVI mode the batch first)
-    encodings: Encodings
-    # The Composer's model kwargs, updated by prepare_model's keyword arguments
-    model_kwargs: dict
-    # PIANO mode's NB parameterization ('ksi-psi' or 'mu-theta'), used only by build_etude
-    parameterization: str
-    # scVI mode's inverse dispersion: per gene and batch ('gene-batch') or per gene ('gene'), used only by
-    # build_etude_scvi
-    dispersion: str
-    # scVI mode: whether the first categorical covariate is the batch (False with batch_key=None: one batch for all
-    # cells), used only by build_etude_scvi
-    has_batch_column: bool
-    # Exact scVI mode: build the model as scvi-tools does, used only by build_etude_scvi
-    exact: bool
-
-
-def build_etude(spec):
-    """PIANO's model for the spec: Etude, or EtudeMuTheta for the mu-theta parameterization."""
-    model_kwargs = {
-        **spec.model_kwargs,
-        'n_categorical_covariate_dims': spec.encodings.n_categorical_dims,
-        'n_total_covariate_dims': spec.encodings.n_total_dims,
-        'input_size': len(spec.encodings.var_names),
-    }
-    # The parameterization is checked at Composer creation, so the lookup finds its model
-    models = {'ksi-psi': Etude, 'mu-theta': EtudeMuTheta}
-    return models[spec.parameterization](**model_kwargs)
-
-
-def build_etude_scvi(spec):
-    """
-    EtudeSCVI (ExactEtudeSCVI in exact scVI mode) for the encoded categorical covariates (the batch first, then the
-    others; without a batch column one batch for all cells and the others alone), the continuous covariates (raw values,
-    as scvi-tools), the distribution and the dispersion.
-    """
-    model_kwargs = spec.model_kwargs
-    n_categories = spec.encodings.n_categories
-    if spec.has_batch_column:
-        n_batch, n_cats_per_cov = n_categories[0], n_categories[1:]
-    else:
-        n_batch, n_cats_per_cov = 1, n_categories
-    # Exact scVI mode's module keeps scvi-tools' random draws and order of operations
-    model_class = ExactEtudeSCVI if spec.exact else EtudeSCVI
-    return model_class(
-        len(spec.encodings.var_names), n_batch, n_cats_per_cov, n_hidden=model_kwargs['n_hidden'],
-        latent_size=model_kwargs['latent_size'], n_layers=model_kwargs['n_layers'], dropout_rate=model_kwargs['dropout_rate'],
-        distribution=model_kwargs['distribution'], n_continuous_cov=spec.encodings.n_continuous_dims,
-        dispersion=spec.dispersion, has_batch_column=spec.has_batch_column,
-    )
-
-
-class ModePreset(NamedTuple):
-    """What a mode builds: build_model(spec) returns a new model, its initial weights drawn from torch's current RNG."""
-    build_model: Callable[[ModelSpec], torch.nn.Module]
-
-
-# Each mode's preset, by the canonical mode name. A Composer stores only that name (Composer.mode) and looks its preset up
-# when it builds the model, so a Composer pickle holds no factory (see _COMPOSER_PICKLE_GLOBALS)
-MODE_PRESETS = {
-    'piano': ModePreset(build_model=build_etude),
-    'scvi': ModePreset(build_model=build_etude_scvi),
-}
-
-# Each variant's training plan (a class of piano.utils.training_plans, which holds no state), by variant name
-# (piano.core.config.variant_name). A Composer looks its plan up from its settings when it trains, so a Composer pickle
-# holds no plan
-TRAINING_PLANS = {
-    'piano-ksi-psi': PianoTrainingPlan,
-    'piano-mu-theta': PianoTrainingPlan,
-    'scvi': ScviTrainingPlan,
-    'scvi-exact': ExactScviTrainingPlan,
-}
-
-# Each variant's extra AnnData checks (piano.core.adata_checks), by variant name; a variant not listed has none. Exact
-# scVI mode needs one training AnnData and a label in every cell at creation (ADATA_CHECKS), and a label in every cell
-# of the training AnnDatas before each training of the model classes (TRAINING_LABEL_CHECKS)
-ADATA_CHECKS = {'scvi-exact': (check_one_adata, check_exact_categorical_labels)}
-TRAINING_LABEL_CHECKS = {'scvi-exact': (check_exact_categorical_labels,)}
 
 
 class Composer():
@@ -517,16 +422,12 @@ class Composer():
         if self.compile_model and self._requested_device.type == 'cpu':
             check_cpp_compiler()
         self._init_pipeline_flags()
-        check_training_adatas(adatas, self._config, ADATA_CHECKS.get(variant_name(self._config.model), ()))
+        check_training_adatas(adatas, self._config, model_implementation(self._config.model).adata_checks)
         self._init_data_config(adatas)
         self._init_results()
         warn_creation_notes(notes)
         self._check_settings_fit_cells(self._config)
         self.set_determinism()
-
-    def _get_training_plan(self):
-        """The training plan of the Composer's variant (TRAINING_PLANS), looked up rather than stored."""
-        return TRAINING_PLANS[variant_name(self._config.model)]
 
     @staticmethod
     def _get_adata_list(adata):
@@ -554,6 +455,8 @@ class Composer():
     def _init_results(self):
         """Set what building and training the model fill in: none yet."""
         self.model = None
+        # Set by prepare_model: torch's CPU generator state right after building the model (exact_training_rng_state)
+        self._build_rng_state = None
         self.checkpoint_path = None
         self.best_epoch = None  # Set by training: the best epoch, as a number of epochs trained (1-based)
         # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
@@ -585,6 +488,15 @@ class Composer():
         if not self._has_training_dataset():
             return None
         return self._data.kept_dataset()
+
+    @property
+    def exact_training_rng_state(self):
+        """
+        The random state exact scVI training starts from: torch's CPU generator state right after prepare_model built
+        the model, as a numpy uint8 array. Only exact scVI mode uses it. It is kept in every mode, so building the model
+        needs no exact-mode branch. A copy (changing it changes nothing); None before a model is built.
+        """
+        return None if self._build_rng_state is None else self._build_rng_state.copy()
 
     def _state_without_data(self):
         """
@@ -801,7 +713,7 @@ class Composer():
         """
         self._check_model_is_ready()  # First: nothing below can succeed without a model
         if batch_size is None:
-            batch_size = SCVI_INFERENCE_BATCH_SIZE if self.exact else DEFAULT_INFERENCE_BATCH_SIZE
+            batch_size = model_implementation(self._config.model).inference_batch_size
         self._warn_untrained_model()
         self._check_mc_samples(mc_samples)
         memory_mode = self._get_inference_memory_mode(memory_mode)
@@ -826,10 +738,9 @@ class Composer():
             adataset, batch_size=None, num_workers=inference_num_workers(self.num_workers, memory_mode),
             sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
         )
-        # Only the model's passes run matmuls
-        # Exact scVI mode also with scvi-tools' cuDNN settings, as its inference runs after training
-        backend_settings = scvi_tools_backend_settings() if self.exact else nullcontext()
-        with matmul_precision(self.matmul_precision), backend_settings:
+        # Only the model's passes run matmuls, inside the implementation's context (exact scVI mode: scvi-tools' cuDNN
+        # settings, as its inference runs after training)
+        with matmul_precision(self.matmul_precision), model_implementation(self._config.model).inference_context():
             latent_space = self.model.get_latent_representation(
                 adata_loader, mc_samples=mc_samples,
             )
@@ -1302,9 +1213,9 @@ class Composer():
         print(f'Preparing data with all {self.adata[0].n_vars} genes of the training data')
         self._prepare_training_adatas()
 
-        # exact scVI mode numbers the categories as scvi-tools does (pandas' category order), on its single AnnData
-        encode = encode_categorical_covariates_as_pandas if self.exact else encode_categorical_covariates
-        self._encodings = encode_covariates(self.adata, self._config, encode)
+        # Numbered as the implementation numbers them (exact scVI mode: as scvi-tools does, in pandas' category order)
+        encode_categorical = model_implementation(self._config.model).encode_categorical
+        self._encodings = encode_covariates(self.adata, self._config, encode_categorical)
         self.initialized_features = True
         print(f"Encoding covariates with: {self.obs_encoding_dict, self.sparse_continuous_covariates_dict}")
 
@@ -1333,8 +1244,9 @@ class Composer():
 
         With a random_seed, the initial weights come from torch's CPU generator seeded with random_seed in a forked RNG,
         so they do not depend on earlier random draws and the caller's torch RNG state is left unchanged. With
-        random_seed=None, the model is built from the caller's torch RNG. In exact scVI mode, the generator's state after
-        building the model is kept: training goes on from it, as scvi-tools' training goes on from its seeded generator.
+        random_seed=None, the model is built from the caller's torch RNG. In every mode, the generator's state after
+        building the model is kept (exact_training_rng_state): exact scVI mode's training goes on from it, as
+        scvi-tools' training goes on from its seeded generator.
         """
         if not self.initialized_features:
             print("Warning: Features not initialized. Calling self.initialize_features()")
@@ -1345,17 +1257,10 @@ class Composer():
 
         # The device to build on: the current model's, when rebuilding, else the requested one
         device = self._target_device()
-        # The mode's model factory draws the initial weights from torch's current RNG; its spec draws nothing
-        spec = self._get_model_spec(model_kwargs)
-        build_model = MODE_PRESETS[self.mode].build_model
-        # Parameters are created on the CPU and moved to the device below, so only the CPU generator is seeded (a fork
-        # with a random_seed; the caller's generator with random_seed=None)
-        with seeded_cpu_generator(self.random_seed) as cpu_generator_state:
-            self.model = build_model(spec)
-            if self.exact:
-                # A numpy copy, which a Composer pickle may hold (see _COMPOSER_PICKLE_GLOBALS); exact mode needs a
-                # random_seed, so this is the seeded fork's state
-                self.exact_training_rng_state = cpu_generator_state()
+        # Built on the CPU from the CPU generator (a fork seeded with random_seed, or the caller's generator with
+        # random_seed=None). The state after building is kept in every mode as a numpy copy, which a Composer pickle
+        # may hold (see _COMPOSER_PICKLE_GLOBALS): exact scVI mode's training starts from it (exact_training_rng_state)
+        self.model, self._build_rng_state = build_network(self._config, self._encodings, self.random_seed, model_kwargs)
         # The weights are built on the CPU above and moved afterwards, so they do not depend on the device
         self._move_model_to_device(device)
         # From here on the model's weights hold the device (the device property), so no separate copy is kept
@@ -1369,17 +1274,6 @@ class Composer():
         self.trained_model = False  # The new model has random weights until train() or load_model()
 
         return self.model
-
-    def _get_model_spec(self, model_kwargs):
-        """The ModelSpec of the encoded training data (initialize_features) and the given model kwargs."""
-        return ModelSpec(
-            encodings=self._encodings,
-            model_kwargs=model_kwargs,
-            parameterization=self.parameterization,
-            dispersion=self.dispersion,
-            has_batch_column=self.mode == 'scvi' and self.batch_key is not None,  # PIANO mode has no batch block
-            exact=self.exact,
-        )
 
     def configure_training(
         self, *, max_epochs=_NOT_GIVEN, batch_size=_NOT_GIVEN, lr=_NOT_GIVEN, weight_decay=_NOT_GIVEN,
@@ -1536,7 +1430,7 @@ class Composer():
         if self._data is not None:
             self._check_settings_fit_cells(self._config)
         with matmul_precision(self.matmul_precision):
-            return self._get_training_plan().train(self, early_stopping_metric)
+            return model_implementation(self._config.model).plan.train(self, early_stopping_metric)
 
     def _prepare_for_training(self):
         """
@@ -1585,7 +1479,7 @@ class Composer():
     # ======================
     def _train_scvi(self):
         """Train in scVI mode (the plan's _train_epochs): called by the plan's train, inside its training_context."""
-        return self._get_training_plan()._train_epochs(self)
+        return model_implementation(self._config.model).plan._train_epochs(self)
 
     def _record_history(self, metrics):
         """Append an epoch's metrics (name: value) to self.history, which holds a list of per-epoch values per name."""
@@ -1622,7 +1516,7 @@ class Composer():
 
     def _scvi_optimizer(self):
         """scVI's optimizer for the model (the plan's _build_optimizer)."""
-        return self._get_training_plan()._build_optimizer(self)
+        return model_implementation(self._config.model).plan._build_optimizer(self)
 
     def _train_scvi_epoch(self, train_step, optimizer, train_loader, kld_weight, epoch_idx):
         """

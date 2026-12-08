@@ -168,6 +168,9 @@ leads with the model classes. In short (the detailed entries follow):
   it would have no effect): set them before it, or create a new Composer. A Composer from `Composer.load` holds none,
   so its `layer`, used for queries, can still change. A saved Composer holds its encodings as one object and no longer
   holds a dataset builder.
+- The Composer's `exact_training_rng_state`, torch's CPU generator state right after `prepare_model()` built the model,
+  is kept in every mode, not only in exact scVI mode (so a saved Composer holds it in every mode). It is read-only and
+  returns a copy, so changing the array changes nothing; before a model is built it is None.
 - Models saved by earlier versions of piano (piano 0.2 and development versions of 0.3.0) may no longer load. To keep
   a trained model, load it with the version that saved it and save its weights with
   `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then create a

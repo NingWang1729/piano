@@ -38,12 +38,13 @@ from piano._settings import settings
 from piano._warnings import warn
 from piano.model import _files
 from piano.core.adata_checks import check_adatas_for_trained_model, check_same_genes_as_model, check_training_labels
-from piano.core.config import canonical_memory_mode, variant_name
+from piano.core.config import canonical_memory_mode
 from piano.core.devices import (
     LOAD_MEMORY_MODE_FALLBACK_WARNING, default_device, load_device, train_device, training_memory_mode,
 )
+from piano.core.model_factory import model_implementation
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
-from piano.utils.composer import TRAINING_LABEL_CHECKS, Composer
+from piano.utils.composer import Composer
 
 # scvi-tools' training plan keywords (train(plan_kwargs=...)) that the model classes take, and the Composer setting
 # each sets
@@ -304,10 +305,12 @@ class _ComposerModel:
         device = train_device(accelerator, devices)
         memory_mode = training_memory_mode(self._memory_mode, accelerator, device)
         self._check_training_memory_mode_unchanged(memory_mode)
-        # Cheap, and needed after load(), whose AnnData may hold labels the model was not trained on
+        # Cheap, and needed after load(), whose AnnData may hold labels the model was not trained on. The
+        # implementation's extra checks run on one AnnData at a time (exact scVI mode: a label in every cell; its
+        # one-AnnData check passes trivially here)
         composer = self._composer
         check_training_labels(composer.adata, composer._config, composer._encodings,
-                              TRAINING_LABEL_CHECKS.get(variant_name(composer._config.model), ()))
+                              model_implementation(composer._config.model).adata_checks)
 
         # The Composer re-runs its creation checks on these settings and raises before changing anything
         self._composer.configure_training(

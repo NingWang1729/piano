@@ -135,12 +135,12 @@ def test_layer_composer_retries_initialize_features_after_a_failure(tmp_path, mo
     counts = make_counts()
     from_x = train_composer(make_x_adata(counts), tmp_path / 'x')
     from_layer = make_composer(make_layer_adata(counts), tmp_path / 'layer', layer='counts')
-    encode = piano.utils.composer.encode_categorical_covariates
+    encode = piano.utils.composer.encode_covariates
     with monkeypatch.context() as patch:
-        patch.setattr(piano.utils.composer, 'encode_categorical_covariates', lambda *args: 1 / 0)
+        patch.setattr(piano.utils.composer, 'encode_covariates', lambda *args: 1 / 0)
         with pytest.raises(ZeroDivisionError):
             from_layer.initialize_features()
-    assert piano.utils.composer.encode_categorical_covariates is encode
+    assert piano.utils.composer.encode_covariates is encode
     from_layer.run_pipeline()
 
     assert np.array_equal(from_layer.get_latent_representation(), from_x.get_latent_representation())
