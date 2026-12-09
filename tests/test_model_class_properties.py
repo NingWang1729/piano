@@ -16,12 +16,14 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of the model classes' read-only properties for inspecting a model: its genes (var_names).
+# Tests of the model classes' read-only properties for inspecting a model: its genes (var_names) and its network
+# (module).
 
 import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
@@ -105,3 +107,31 @@ def test_var_names_subset_a_query_for_the_model(model_class):
 
     latent = model.get_latent_representation(query[:, model.var_names].copy())
     assert latent.shape == (N_CELLS, 4) and np.isfinite(latent).all()
+
+
+# ---------------------------------------------------------------------------
+# module: the live torch network
+# ---------------------------------------------------------------------------
+def test_module_is_the_torch_network_on_the_models_device(model_class):
+    model = make_model(model_class)
+
+    assert isinstance(model.module, torch.nn.Module)
+    # The model stays on the CPU until train()
+    assert next(model.module.parameters()).device == torch.device('cpu')
+    assert model.module is model.module
+
+
+def test_module_is_the_network_that_trains(model_class):
+    model = make_model(model_class)
+    module = model.module
+    before = {key: value.clone() for key, value in module.state_dict().items()}
+    model.train(**TRAINING)
+
+    assert model.module is module
+    assert any(not torch.equal(before[key], value) for key, value in module.state_dict().items())
+
+
+def test_module_cannot_be_set(model_class):
+    model = make_model(model_class)
+    with pytest.raises(AttributeError):
+        model.module = torch.nn.Linear(1, 1)

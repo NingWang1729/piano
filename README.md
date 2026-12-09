@@ -176,6 +176,7 @@ What the classes take, by scvi-tools argument or method ("raises" means a `NotIm
 | `get_latent_representation(adata, indices, give_mean, batch_size)` | yes; `return_dist` only False, `dataloader` only None | the same |
 | `history`, `is_trained`, `adata`, `device`, `train_indices`, `validation_indices` | yes | yes; `history`, `train_indices` and `validation_indices` are None |
 | `var_names` (the model's genes, in order) | yes | yes |
+| `module` (the torch network, live) | yes | yes |
 | `save`, `load` | yes (see below); folders saved by scvi-tools raise | the same |
 | `get_normalized_expression` | not yet | raises, pointing to `get_counterfactual` |
 | `get_counterfactual` (PIANO's own) | no | batch-corrected or counterfactual expected counts |

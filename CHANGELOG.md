@@ -19,6 +19,7 @@ leads with the model classes. In short (the detailed entries follow):
   - PIANO's `decoder_dropout_rate`, the dropout of the decoder's hidden layers
   - `PIANO.train(early_stopping_monitor=...)`, which picks one of five of PIANO's training losses
   - `var_names`, the model's genes in order
+  - `module`, the model's torch network, as in scvi-tools
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
   200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
@@ -32,6 +33,8 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Added
 
+- `module` of `piano.model.SCVI` and `PIANO`, as in scvi-tools: the model's torch network itself (not a copy), on the
+  model's device, e.g. for `torch.save(model.module.state_dict(), path)`.
 - `var_names` of `piano.model.SCVI` and `PIANO`: the model's genes (those it was built with), in order, as a pandas
   Index (a new one at each read), also after `load()` without an AnnData, so a query can be subset with
   `adata[:, model.var_names]`.

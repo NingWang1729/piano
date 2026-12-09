@@ -934,6 +934,15 @@ class _VAEModel:
         return pd.Index(self._model_state.encodings.var_names)
 
     @property
+    def module(self):
+        """
+        The model's torch network (a torch.nn.Module, scvi-tools' name), on the model's device: the live network that
+        train() trains and inference uses, not a copy. Its state_dict() can be saved with torch.save. It may be left in
+        training mode: call its eval() before using it directly for inference.
+        """
+        return self._model_state.network
+
+    @property
     def is_trained(self):
         """Whether train() has run."""
         return self._model_state.is_trained
