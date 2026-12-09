@@ -31,7 +31,7 @@ from scipy.sparse import csr_matrix
 import piano
 import piano.model
 from piano.core.config import MEMORY_MODES
-from piano.model._base import SCVI_TOOLS_TO_SETTING_NAMES, TRAINER_KWARGS_SETTINGS
+from piano.model._base import TRAINER_KWARGS_ALIASES
 
 N_CELLS = 64
 N_GENES = 12
@@ -226,15 +226,12 @@ SCVI_ONLY = ('exact', 'dispersion', 'train_size')
 SCVI_TOOLS_NAMES = ('n_latent', 'gene_likelihood', 'max_kl_weight', 'min_kl_weight', 'n_epochs_kl_warmup',
                     'early_stopping_patience', 'early_stopping_min_delta')
 NOT_TAKEN = ('mode', 'unlabeled', 'run_name', 'outdir')
-# The constructor argument of each field name that scvi-tools names otherwise
-CONSTRUCTOR_NAMES = {setting: argument for argument, setting in SCVI_TOOLS_TO_SETTING_NAMES.items()}
 
 
 def constructor_part(model_class, settings):
-    """The settings the class's constructor takes, by its argument names."""
+    """The settings the class's constructor takes, by name."""
     parameters = inspect.signature(model_class.__init__).parameters
-    arguments = {CONSTRUCTOR_NAMES.get(name, name): value for name, value in settings.items()}
-    return {name: value for name, value in arguments.items() if name in parameters}
+    return {name: value for name, value in settings.items() if name in parameters}
 
 
 def test_settings_show_the_given_values_by_field_names(model_class):
@@ -311,8 +308,8 @@ def test_settings_cannot_be_changed(model_class):
 
 
 def test_settings_constructor_part_builds_the_same_model(model_class):
-    # Passing the view's constructor part back (by the constructor's names) builds a model with the same settings and
-    # the same initial weights
+    # The view's names are the constructor's: passing its constructor part back builds a model with the same settings
+    # and the same initial weights
     adata = make_adata()
     model = make_model(model_class, adata, n_latent=3)
     again = model_class(adata, **constructor_part(model_class, model.settings))
@@ -326,9 +323,8 @@ def test_settings_show_only_what_the_class_takes(model_class):
     # a new settings field cannot leak into the view
     model = make_model(model_class)
     taken = {
-        *constructor_part(model_class, model.settings), *inspect.signature(model_class.train).parameters,
-        *model_class._plan_kwargs_settings.values(), *TRAINER_KWARGS_SETTINGS.values(), 'early_stopping_monitor',
+        *inspect.signature(model_class.__init__).parameters, *inspect.signature(model_class.train).parameters,
+        *model_class._plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'early_stopping_monitor',
     }
-    shown = {CONSTRUCTOR_NAMES.get(name, name) for name in model.settings}
 
-    assert shown <= taken, shown - taken
+    assert set(model.settings) <= taken, set(model.settings) - taken

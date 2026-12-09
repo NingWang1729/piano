@@ -17,17 +17,20 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 # Tests of both command-line scripts (python -m piano and run_piano_integration.py) training through the model classes,
-# piano.model.PIANO for --mode piano and piano.model.SCVI for --mode scvi. Only the route
-# changes: a script run trains the same model as the class built from the documented flag mapping, and writes the same
-# outputs as before, plus the model folder {outdir}/model (model.save), next to pianist.pkl (the Composer pickle).
+# piano.model.PIANO for --mode piano and piano.model.SCVI for --mode scvi. Only the route changes: a script run trains
+# the same model as the class built with the same settings (each flag goes to the class's keyword of the same name),
+# and writes the same outputs as before, plus the model folder {outdir}/model (model.save), next to pianist.pkl (the
+# Composer pickle).
 #
 # API assumed, as in the model classes' own tests: constructor keywords layer, batch_key, categorical_covariate_keys,
-# continuous_covariate_keys, n_hidden, n_layers, n_latent, gene_likelihood, memory_mode, num_workers, compile_model,
+# continuous_covariate_keys, n_hidden, n_layers, latent_size, distribution, memory_mode, num_workers, compile_model,
 # matmul_precision, deterministic, random_seed; SCVI also exact and dispersion; PIANO also adversarial,
 # parameterization, stratify_column and samples_per_class. adata may be a list of AnnDatas. train(max_epochs,
-# batch_size, accelerator, early_stopping, early_stopping_patience, early_stopping_min_delta, plan_kwargs={lr,
-# weight_decay, max_kl_weight, n_epochs_kl_warmup}, and for PIANO min_adv_weight, max_adv_weight and
-# n_epochs_adv_warmup (see adversary_warmup)}).
+# batch_size, accelerator, early_stopping, patience, min_delta, plan_kwargs={lr, weight_decay, max_kld_weight,
+# n_annealing_epochs}, and for PIANO min_adv_weight, max_adv_weight and n_adv_annealing_epochs (see
+# adversary_warmup)}). The class runs here mostly pass scvi-tools' names, which the classes take as aliases with the
+# same inputs: n_latent, gene_likelihood, early_stopping_patience, early_stopping_min_delta, and plan_kwargs'
+# max_kl_weight and n_epochs_kl_warmup.
 # get_latent_representation(adata=None), PIANO's get_counterfactual(adata=None, covariates='marginal') as the
 # Composer's, and Class.load(dir_path, adata=None, accelerator='auto') (a ValueError naming the class for the other
 # class's folder).
@@ -59,7 +62,9 @@ from piano import Composer
 from piano.utils.composer import PIANO_DEFAULTS
 # scVI mode's defaults as piano.core.config holds them (it does before and after scvi_mode moved into piano.core)
 from piano.core.config import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
-from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS, without_rapids_env
+from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, training_settings
+from test_cli_scvi_mode import write_adata as write_small_adata
+from test_cli_scvi_mode import without_rapids_env
 
 # Above 512, PIANO's default batch size, which the PIANO class may check at construction (with drop_last, fewer cells
 # than one batch raise)
@@ -97,9 +102,9 @@ def cli_num_workers(memory_mode):
 def adversary_warmup(n_epochs):
     """
     The PIANO class keywords for --n_adv_annealing_epochs, as (constructor keywords, plan_kwargs entries): the
-    plan_kwargs key n_epochs_adv_warmup, named like scvi-tools' n_epochs_kl_warmup.
+    plan_kwargs key n_adv_annealing_epochs.
     """
-    return {}, {'n_epochs_adv_warmup': n_epochs}
+    return {}, {'n_adv_annealing_epochs': n_epochs}
 
 
 # ---------------------------------------------------------------------------
@@ -166,21 +171,22 @@ PIANO_DEFAULTS_RUN = Configuration(
     outputs=['figures/X__Original__PIANO__UMAP__batch.png'],
 )
 
-# scVI mode, settings left to the script: the Composer's scVI-mode defaults (NB, one dispersion per gene and batch,
-# its batch size and TF32 matmuls), which differ from piano.model.SCVI's, so the script passes them
+# scVI mode, settings left to the script: ZINB, as piano.model.SCVI, and the Composer's scVI-mode defaults (one
+# dispersion per gene and batch, its batch size and TF32 matmuls), which differ from piano.model.SCVI's, so the script
+# passes them
 SCVI_DEFAULTS_RUN = Configuration(
     mode='scvi', exact=False,
     flags=['--mode', 'scvi', '--batch_key', 'batch', '--umap_labels', 'batch', '--max_epochs', '2'],
     model_class='SCVI',
     model_kwargs={'batch_key': 'batch', 'memory_mode': 'CPU', 'num_workers': cli_num_workers('GPU'),
-                  **network_of(SCVI_DEFAULTS), 'gene_likelihood': 'nb',
+                  **network_of(SCVI_DEFAULTS), 'gene_likelihood': 'zinb',
                   'dispersion': 'gene-batch', 'exact': False, 'matmul_precision': SCVI_DEFAULTS['matmul_precision'],
                   'random_seed': 0, **COMMON_MODEL},
     train_kwargs={'max_epochs': 2, 'batch_size': SCVI_DEFAULTS['batch_size'], 'early_stopping': False,
                   'plan_kwargs': plan_kwargs(SCVI_DEFAULTS)},
     composer_settings={'mode': 'scvi', 'exact': False, 'batch_key': 'batch', 'memory_mode': 'CPU',
                        'categorical_covariate_keys': ['batch'], 'max_epochs': 2, 'random_seed': 0, 'compile_model': False,
-                       'deterministic': False, 'distribution': 'nb', **default_composer_settings(SCVI_DEFAULTS)},
+                       'deterministic': False, 'distribution': 'zinb', **default_composer_settings(SCVI_DEFAULTS)},
     composer_model_kwargs={key: SCVI_DEFAULTS[key] for key in ['n_hidden', 'n_layers', 'latent_size', 'adversarial']},
     outputs=['figures/X__Original__PIANO__UMAP__batch.png'],
 )
@@ -356,7 +362,7 @@ CHANGES = {
     },
     'scvi_defaults': {
         'max_epochs': change(train={'max_epochs': 1}),
-        'gene_likelihood': change(model={'gene_likelihood': 'zinb'}),
+        'gene_likelihood': change(model={'gene_likelihood': 'nb'}),
     },
     'piano_flags': {
         **SHARED_CHANGES,
@@ -935,4 +941,70 @@ def test_bad_early_stopping_monitor_is_a_usage_error(tmp_path, data_paths, scrip
     assert 'usage:' in result.stderr
     assert '--early_stopping_monitor' in result.stderr
     assert 'invalid choice' in result.stderr
+    assert not (tmp_path / 'outdir').exists()
+
+
+# ---------------------------------------------------------------------------
+# scvi-tools' names as alias flags: each setting's flag and its alias reach the model class as given, and giving both is
+# argparse's usage error
+# ---------------------------------------------------------------------------
+# Each setting's flag and alias flag, with a value other than PIANO mode's default (as passed, and as the setting)
+ALIAS_FLAGS = {
+    'latent_size': ('--latent_size', '--n_latent', '5', 5),
+    'distribution': ('--distribution', '--gene_likelihood', 'zinb', 'zinb'),
+    'max_kld_weight': ('--max_kld_weight', '--max_kl_weight', '2.0', 2.0),
+    'min_kld_weight': ('--min_kld_weight', '--min_kl_weight', '0.25', 0.25),
+    'n_annealing_epochs': ('--n_annealing_epochs', '--n_epochs_kl_warmup', '3', 3),
+    'patience': ('--patience', '--early_stopping_patience', '7', 7),
+    'min_delta': ('--min_delta', '--early_stopping_min_delta', '0.5', 0.5),
+}
+
+
+def small_piano_args(tmp_path, *extra):
+    """A PIANO-mode run on 200 small cells: all genes, the CPU, and a batch size under the number of cells."""
+    return cli_args(tmp_path, write_small_adata(tmp_path), '--memory_mode', 'CPU', '--n_top_genes', '-1',
+                    '--batch_size', '64', *extra)
+
+
+@pytest.mark.parametrize('names', ['piano', 'scvi-tools'])
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+def test_each_flag_and_its_alias_reach_the_class(tmp_path, entry_point, names):
+    # Every setting by piano's flags, or every one by scvi-tools' alias flags: the class trains with the given values
+    flag_index = 0 if names == 'piano' else 1
+    flags = [arg for flag, alias, value, _ in ALIAS_FLAGS.values() for arg in ((flag, alias)[flag_index], value)]
+    settings = training_settings(entry_point, small_piano_args(tmp_path, *flags))
+
+    assert {name: settings[name] for name in ALIAS_FLAGS} == {name: given for name, (*_, given) in ALIAS_FLAGS.items()}
+
+
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+def test_without_either_flag_the_modes_defaults_apply(tmp_path, entry_point):
+    # Neither name given: the class's defaults, which are the mode's (min_kld_weight 0, PIANO's 'nb')
+    settings = training_settings(entry_point, small_piano_args(tmp_path))
+    expected = {**{name: PIANO_DEFAULTS[name] for name in ALIAS_FLAGS if name in PIANO_DEFAULTS}, 'min_kld_weight': 0.0,
+                'distribution': 'nb'}
+
+    assert {name: settings[name] for name in ALIAS_FLAGS} == expected
+
+
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+def test_scvi_mode_defaults_to_zinb(tmp_path, entry_point):
+    # As piano.model.SCVI and scvi-tools; --distribution nb or --gene_likelihood nb gives NB
+    args = cli_args(tmp_path, write_small_adata(tmp_path), '--mode', 'scvi', '--memory_mode', 'CPU', '--n_top_genes',
+                    '-1')
+    assert training_settings(entry_point, args)['distribution'] == 'zinb'
+    assert training_settings(entry_point, [*args, '--gene_likelihood', 'nb'])['distribution'] == 'nb'
+
+
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+@pytest.mark.parametrize('setting', list(ALIAS_FLAGS))
+def test_a_flag_and_its_alias_are_a_usage_error_before_any_file_is_read(tmp_path, entry_point, setting):
+    # argparse refuses the pair (exit code 2, naming both flags) while it parses the arguments: the training file does
+    # not exist, which any later error would report instead, and no output folder is made
+    flag, alias, value, _ = ALIAS_FLAGS[setting]
+    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), flag, value, alias, value))
+
+    assert result.returncode == 2, result.stderr[-2000:]
+    assert 'usage:' in result.stderr
+    assert f"argument {alias}: not allowed with argument {flag}" in result.stderr
     assert not (tmp_path / 'outdir').exists()

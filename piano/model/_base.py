@@ -60,13 +60,15 @@ from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_
 from piano.core.training_data import TrainingData, encode_covariates
 from piano.utils.composer import Composer
 
-# scvi-tools' training plan keywords (train(plan_kwargs=...)) that the model classes take, and the setting each sets
-PLAN_KWARGS_SETTINGS = {
-    'lr': 'lr', 'weight_decay': 'weight_decay', 'n_epochs_kl_warmup': 'n_annealing_epochs',
-    'max_kl_weight': 'max_kld_weight', 'min_kl_weight': 'min_kld_weight',
+# The model classes take each setting by its field name; scvi-tools' names stay accepted as aliases, {alias: field
+# name}, in the constructors, in train()'s plan_kwargs and as train()'s trainer keywords
+CONSTRUCTOR_ALIASES = {'n_latent': 'latent_size', 'gene_likelihood': 'distribution'}
+PLAN_KWARGS_ALIASES = {
+    'max_kl_weight': 'max_kld_weight', 'min_kl_weight': 'min_kld_weight', 'n_epochs_kl_warmup': 'n_annealing_epochs',
 }
-# scvi-tools' trainer keywords (train(**trainer_kwargs)) that set a setting
-TRAINER_KWARGS_SETTINGS = {'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta'}
+TRAINER_KWARGS_ALIASES = {'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta'}
+# The settings train()'s plan_kwargs take, by field name (PIANO adds its adversary's)
+PLAN_KWARGS_SETTINGS = ('lr', 'weight_decay', 'max_kld_weight', 'min_kld_weight', 'n_annealing_epochs')
 # The fixed output settings of every model-class call (train() adds print_epoch_lines and show_minibatch_progress from
 # its arguments): epoch lines in the model classes' form, numbered from 1, and training files in checkpoint_dir itself.
 # Whether piano's notes print is not fixed: _model_class_output reads it from the notes switch at each call
@@ -82,8 +84,6 @@ UNEXPOSED_SETTING_DEFAULTS = {
 # The settings that no model class takes an argument for, which the settings views leave out: the mode is the class,
 # and cells without a label are always 'Unknown'
 SETTINGS_NO_CLASS_TAKES = ('mode', 'unlabeled')
-# scvi-tools' names of the model classes' constructor arguments whose setting is named otherwise
-SCVI_TOOLS_TO_SETTING_NAMES = {'n_latent': 'latent_size', 'gene_likelihood': 'distribution'}
 # Warning of load() on the CPU for a model built with a GPU memory mode, filled in with that memory mode and its CPU
 # fallback
 LOAD_ON_CPU_MEMORY_MODE_WARNING = (
@@ -99,13 +99,32 @@ RETRAIN_FIX = "Train the model again with this version and save it"
 SAVED_STATE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError)
 
 
-def _settings_from_constructor_arguments(arguments):
+def _by_field_name(given, aliases):
     """
-    Return the constructor arguments {name: value} under the names of their settings.
+    Return the given settings {name: value} by field name, each alias in aliases ({alias: field name}) renamed.
 
-    n_latent becomes latent_size and gene_likelihood becomes distribution. The other names are kept.
+    :raises TypeError: for a setting given by both its field name and its alias, naming the fix.
     """
-    return {SCVI_TOOLS_TO_SETTING_NAMES.get(name, name): value for name, value in arguments.items()}
+    for alias, name in aliases.items():
+        if alias in given and name in given:
+            raise TypeError(f"pass {name} or its alias {alias}, not both")
+    return {aliases.get(name, name): value for name, value in given.items()}
+
+
+def _settings_from_constructor_arguments(arguments, defaults):
+    """
+    Return the constructor arguments {name: value} as settings, by field name.
+
+    latent_size, distribution and their aliases n_latent and gene_likelihood are None when not given, so None is not a
+    name given. A setting given by neither name takes its default from defaults.
+
+    :raises TypeError: for a setting given by both names.
+    """
+    # Only the network settings with an alias default to None, the mark of an argument not given
+    names_with_aliases = (*CONSTRUCTOR_ALIASES, *CONSTRUCTOR_ALIASES.values())
+    given = {name: value for name, value in arguments.items()
+             if not (name in names_with_aliases and value is None)}
+    return {**defaults, **_by_field_name(given, CONSTRUCTOR_ALIASES)}
 
 
 def _settings_for_build_config(model_settings):
@@ -131,14 +150,14 @@ def _optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
     the model's mode, as a model built with model_config gets them. A setting without a mode default takes the default
     of its field.
 
-    :param plan_kwargs_settings: The class's plan_kwargs keys, mapped to the settings they set.
+    :param plan_kwargs_settings: The settings the class's plan_kwargs take, by field name.
     """
     # Merged by name over the groups; no two groups share a field name, so no group's default overrides another's
     field_defaults = {field.name: field.default for group in GROUPS.values() for field in dataclasses.fields(group)
                       if field.default is not dataclasses.MISSING}
     mode_defaults = {**field_defaults, **UNEXPOSED_SETTING_DEFAULTS,
                      **DEFAULTS_BY_IMPLEMENTATION[implementation_name(model_config)]}
-    names = (*plan_kwargs_settings.values(), *TRAINER_KWARGS_SETTINGS.values(), 'shuffle', 'drop_last')
+    names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'shuffle', 'drop_last')
     return {'max_epochs': max_epochs, **{name: mode_defaults[name] for name in names}}
 
 
@@ -343,8 +362,9 @@ class _VAEModel:
     # Whether the mode splits the cells into training and validation cells, so that train() takes a train_size other
     # than None (checked with the settings)
     _has_validation_split = False
-    # The keys train()'s plan_kwargs takes, mapped to the settings they set
+    # The settings train()'s plan_kwargs takes, by field name, and their aliases, {alias: field name}
     _plan_kwargs_settings = PLAN_KWARGS_SETTINGS
+    _plan_kwargs_aliases = PLAN_KWARGS_ALIASES
     # The settings the class takes no argument for, by field name, which its settings view leaves out. A setting that
     # becomes an argument must leave this list (and SETTINGS_NO_CLASS_TAKES)
     _settings_not_taken = ()
@@ -463,7 +483,7 @@ class _VAEModel:
               shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE, early_stopping=False,
               datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
               checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=True, drop_last=None,
-              **trainer_kwargs):
+              patience=None, min_delta=None, **trainer_kwargs):
         """
         Train the model, as scvi-tools' train(). Every argument is checked before training starts.
 
@@ -479,8 +499,8 @@ class _VAEModel:
             (an integer above 1, -1, a longer list) raise NotImplementedError; 0 and other values a ValueError.
         :param batch_size: Cells per training minibatch; one that leaves an epoch without minibatches raises a
             ValueError.
-        :param early_stopping: Stop early, with early_stopping_patience and early_stopping_min_delta as trainer keywords
-            (SCVI: on the validation ELBO, patience 45 and min_delta 0.0 by default; early_stopping_monitor may only be
+        :param early_stopping: Stop early, after patience epochs without an improvement of at least min_delta (SCVI: of
+            the validation ELBO, patience 45 and min_delta 0.0 by default; early_stopping_monitor may only be
             'elbo_validation').
         :param train_size: SCVI: None (default: scvi-tools' default split, 90% of the cells for training, with a last
             training minibatch of 1 or 2 cells moved to the validation cells) or a number in (0, 1]: ceil(train_size *
@@ -488,8 +508,10 @@ class _VAEModel:
             train_size. Booleans and other values raise a ValueError, as do a last training minibatch of 1 cell and,
             with early_stopping or checkpoint_epochs, a split without validation cells. Each call splits by its own
             argument, so a loaded model's train() splits by this call's train_size, not the saved one. PIANO: only None.
-        :param plan_kwargs: lr, weight_decay, n_epochs_kl_warmup, max_kl_weight and min_kl_weight; other keys raise
-            NotImplementedError.
+        :param plan_kwargs: lr, weight_decay, max_kld_weight, min_kld_weight and n_annealing_epochs (the KL weight
+            warmed up from min_kld_weight to max_kld_weight over n_annealing_epochs epochs), or scvi-tools' aliases
+            max_kl_weight, min_kl_weight and n_epochs_kl_warmup; both names of one setting raise a TypeError, other
+            keys NotImplementedError.
         :param checkpoint_dir: PIANO extension: a folder for the weights of the last epoch (model_last.pt), the final
             model (model_checkpoint.pt), the genes (var_names.csv) and those of checkpoint_epochs (model_epochs=N.pt and
             model_best.pt). None (default): no files at all. load_weights() reads each of these weights files back into
@@ -507,12 +529,16 @@ class _VAEModel:
             the class's default (SCVI: False, as scvi-tools). With True, the default split moves no minibatch to the
             validation cells. exact=True matches scvi-tools' defaults only with drop_last at None (False). A last
             minibatch of 1 cell, which batch normalization cannot train on, raises a ValueError before training.
+        :param patience: Epochs without improvement before early stopping stops (also scvi-tools' trainer keyword
+            early_stopping_patience, its alias); None (default) by either name: the class's default.
+        :param min_delta: The smallest change that counts as an improvement for early stopping (also scvi-tools'
+            trainer keyword early_stopping_min_delta, its alias); None (default) by either name: the class's default.
         :param trainer_kwargs: enable_progress_bar (default True: training output, one line per epoch on stdout, e.g.
             "Epoch 3/400: Loss: ..., Reconstruction: ..., KL: ..., KLD weight: ..., Time: 0.4 s"; False: no training
-            output at all) and the early stopping keywords above; others raise NotImplementedError. scvi-tools'
-            train_size, validation_size, shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config,
-            datamodule and trainer_config raise NotImplementedError unless left at their defaults (train_size: see
-            above).
+            output at all), early_stopping_monitor, and the aliases early_stopping_patience and early_stopping_min_delta
+            (with patience or min_delta as well, a TypeError); others raise NotImplementedError. scvi-tools' train_size,
+            validation_size, shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config, datamodule and
+            trainer_config raise NotImplementedError unless left at their defaults (train_size: see above).
 
         Each call trains the model for more epochs, starting from the current weights (also those load_weights() gave
         it), which carry over, but with a fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted
@@ -550,13 +576,16 @@ class _VAEModel:
         self._check_loader_arguments(shuffle, drop_last)
         self._check_shuffle_fits_sampling(shuffle)
         self._check_progress_settings_agree(show_minibatch_progress, show_training_output)
+        # None is the class's default by either name (patience or early_stopping_patience, min_delta or
+        # early_stopping_min_delta), so it is not a setting given, nor a second name for the both-names check
+        early_stopping_settings = {name: value for name, value in (('patience', patience), ('min_delta', min_delta))
+                                   if value is not None}
+        trainer_kwargs = {key: value for key, value in trainer_kwargs.items()
+                          if not (key in TRAINER_KWARGS_ALIASES and value is None)}
         changes = self._settings_from_train_arguments(max_epochs, batch_size, early_stopping, train_size, shuffle,
-                                                      drop_last, plan_kwargs, trainer_kwargs)
-        # None is no value for these (plan_kwargs' None raised above); named as train() takes them
-        _check_arguments_not_none({
-            'batch_size': batch_size, 'early_stopping': early_stopping,
-            **{key: trainer_kwargs[key] for key in TRAINER_KWARGS_SETTINGS if key in trainer_kwargs},
-        })
+                                                      drop_last, plan_kwargs, early_stopping_settings, trainer_kwargs)
+        # None is no value for these (plan_kwargs' None raised above)
+        _check_arguments_not_none({'batch_size': batch_size, 'early_stopping': early_stopping})
         self._check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
         # A call that chooses no device trains on the last one chosen, if any
         chooses_device = _chooses_device(accelerator, devices)
@@ -626,7 +655,7 @@ class _VAEModel:
         )
 
     def _settings_from_train_arguments(self, max_epochs, batch_size, early_stopping, train_size, shuffle, drop_last,
-                                       plan_kwargs, trainer_kwargs):
+                                       plan_kwargs, early_stopping_settings, trainer_kwargs):
         """
         Return the training settings of a train() call, by name.
 
@@ -636,7 +665,9 @@ class _VAEModel:
         changes = {
             **self._training_defaults, 'early_stopping_monitor': self._early_stopping_monitor,
             'batch_size': batch_size, 'early_stopping': early_stopping, 'shuffle': shuffle,
-            **self._get_plan_settings(plan_kwargs), **self._get_trainer_settings(trainer_kwargs),
+            **self._get_plan_settings(plan_kwargs),
+            **_by_field_name({**early_stopping_settings, **self._get_trainer_settings(trainer_kwargs)},
+                             TRAINER_KWARGS_ALIASES),
         }
         # None: the mode's default, from the optional training defaults
         if max_epochs is not None:
@@ -728,36 +759,37 @@ class _VAEModel:
 
     def _get_plan_settings(self, plan_kwargs):
         """
-        Return the settings that plan_kwargs set.
+        Return the settings that plan_kwargs set, by field name.
 
-        :raises NotImplementedError: for keys the class's plan_kwargs does not take.
+        :raises NotImplementedError: for keys the class's plan_kwargs does not take, and for None.
+        :raises TypeError: for a setting given by both its field name and its alias.
         """
         plan_kwargs = plan_kwargs or {}
         for key, value in plan_kwargs.items():
-            if key not in self._plan_kwargs_settings:
+            if key not in self._plan_kwargs_settings and key not in self._plan_kwargs_aliases:
                 raise NotImplementedError(f"plan_kwargs {key!r} is not supported yet: the supported keys are "
-                                          f"{', '.join(self._plan_kwargs_settings)}")
+                                          f"{', '.join(self._plan_kwargs_settings)} (or the aliases "
+                                          f"{', '.join(self._plan_kwargs_aliases)})")
             # scvi-tools takes None for some keys (e.g. n_epochs_kl_warmup), which have no setting here
             if value is None:
                 raise NotImplementedError(f"plan_kwargs {key!r}=None is not supported yet: give a number")
-        return {self._plan_kwargs_settings[key]: value for key, value in plan_kwargs.items()}
+        return _by_field_name(plan_kwargs, self._plan_kwargs_aliases)
 
     def _get_trainer_settings(self, trainer_kwargs):
         """
-        Return the settings that trainer_kwargs set.
+        Return trainer_kwargs' settings, aliases not yet renamed (the caller renames them with _by_field_name).
 
-        :raises NotImplementedError: for keys other than early_stopping_monitor and TRAINER_KWARGS_SETTINGS.
+        :raises NotImplementedError: for keys other than early_stopping_monitor and TRAINER_KWARGS_ALIASES.
         :raises ValueError or NotImplementedError: for an early_stopping_monitor the class cannot monitor.
         """
         for key, value in trainer_kwargs.items():
             if key == 'early_stopping_monitor':
                 self._check_early_stopping_monitor(value)
-            elif key not in TRAINER_KWARGS_SETTINGS:
+            elif key not in TRAINER_KWARGS_ALIASES:
                 raise NotImplementedError(f"The trainer keyword {key!r} is not supported yet: the supported ones are "
                                           "enable_progress_bar, early_stopping_monitor, "
-                                          f"{', '.join(TRAINER_KWARGS_SETTINGS)}")
-        settings_by_key = {**TRAINER_KWARGS_SETTINGS, 'early_stopping_monitor': 'early_stopping_monitor'}
-        return {settings_by_key[key]: value for key, value in trainer_kwargs.items()}
+                                          f"{', '.join(TRAINER_KWARGS_ALIASES)}")
+        return dict(trainer_kwargs)
 
     def _check_early_stopping_monitor(self, early_stopping_monitor):
         """

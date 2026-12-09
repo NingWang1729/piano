@@ -44,6 +44,10 @@ class SCVI(_VAEModel):
     n_layers=4, n_hidden=512 is recommended. scvi-tools' own model is n_layers=1, n_hidden=128, n_latent=10; with
     exact=True as well, training is bit-identical to scvi-tools'.
 
+    Settings take piano's names, as the settings view and saves show them; scvi-tools' names n_latent and
+    gene_likelihood (and train()'s max_kl_weight, min_kl_weight, n_epochs_kl_warmup, early_stopping_patience and
+    early_stopping_min_delta) are accepted as aliases. Both names of one setting raise a TypeError.
+
     The model is built at construction, its initial weights drawn from random_seed, or piano.settings.seed when
     random_seed is None (an explicit random_seed wins); the seed is read at each construction, and training randomness
     is fixed then too. Python's, numpy's and torch's CPU random generators, and the CUDA ones once CUDA is in use, are
@@ -65,7 +69,7 @@ class SCVI(_VAEModel):
         label, see above.
     :param continuous_covariate_keys: Continuous covariates (obs columns, raw values).
     :param n_hidden: Units per hidden layer.
-    :param n_latent: Latent dimensions.
+    :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.
     :param dropout_rate: Dropout of the encoder layers.
     :param batchnorm_eps: PIANO extension: the batch normalization layers' eps, added to the variance, a number above 0;
@@ -79,7 +83,8 @@ class SCVI(_VAEModel):
         but no longer match scvi-tools.
     :param dispersion: 'gene' (one inverse dispersion per gene) or 'gene-batch' (per gene and batch); scvi-tools'
         'gene-label' and 'gene-cell' raise NotImplementedError.
-    :param gene_likelihood: 'zinb' or 'nb'; 'poisson' and 'normal' raise NotImplementedError.
+    :param distribution: The count distribution, 'zinb' or 'nb' (alias gene_likelihood); None: 'zinb'. 'poisson' and
+        'normal' raise NotImplementedError.
     :param use_observed_lib_size: Only True. latent_distribution: only 'normal'.
     :param exact: Train bit-identically to scvi-tools 1.4.2 (slower: uncompiled, FP32); see README, "Exact scVI mode".
     :param copy_adata: False (default): training shares the counts of adata in memory, so they must not change while
@@ -95,12 +100,16 @@ class SCVI(_VAEModel):
         mode. It has no effect on exact training, which always uses scvi-tools' own settings. Off by default:
         deterministic algorithms can make training slightly slower, mostly on a GPU without compiling.
     :param random_seed: The seed of this model; None: piano.settings.seed.
+    :param n_latent: scvi-tools' name of latent_size.
+    :param gene_likelihood: scvi-tools' name of distribution.
     """
     _mode = 'scvi'
     _early_stopping_monitor = 'elbo_validation'
     # scVI's split of the cells into training and validation cells, by train()'s train_size
     _has_validation_split = True
     _saved_attributes = {**_VAEModel._saved_attributes, 'kl_weight_history_rows': '_kl_weight_history_rows'}
+    # The class's defaults of the constructor settings that have an alias (their arguments default to None)
+    _setting_defaults = {'latent_size': 32, 'distribution': 'zinb'}
     # PIANO's settings, which SCVI takes no argument for
     _settings_not_taken = (
         'adversarial', 'parameterization', 'decoder_dropout_rate', 'sparse_continuous_covariate_keys',
@@ -109,20 +118,22 @@ class SCVI(_VAEModel):
 
     def __init__(self, adata, *, layer=None, batch_key=None, labels_key=None, size_factor_key=None,
                  categorical_covariate_keys=None, continuous_covariate_keys=None,
-                 n_hidden=256, n_latent=32, n_layers=3, dropout_rate=0.1, batchnorm_eps=None, batchnorm_momentum=None,
-                 epsilon=None, dispersion='gene', gene_likelihood='zinb',
+                 n_hidden=256, latent_size=None, n_layers=3, dropout_rate=0.1, batchnorm_eps=None,
+                 batchnorm_momentum=None, epsilon=None, dispersion='gene', distribution=None,
                  use_observed_lib_size=True, latent_distribution='normal',
                  exact=False, copy_adata=False, memory_mode=None, num_workers=0, compile_model=None,
-                 matmul_precision='highest', deterministic=False, random_seed=None):
+                 matmul_precision='highest', deterministic=False, random_seed=None,
+                 n_latent=None, gene_likelihood=None):
         # First, so that locals() holds only the arguments
         init_args = self._get_init_args(locals())
+        # Every argument but scvi-tools' options checked below, which have no setting
+        model_settings = _settings_from_constructor_arguments(
+            {name: value for name, value in init_args.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS},
+            self._setting_defaults)
         self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution,
-                                              gene_likelihood)
+                                              model_settings['distribution'])
         if labels_key is not None:
             warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion")
-        # Every argument but scvi-tools' options checked above, which have no setting
-        model_settings = _settings_from_constructor_arguments(
-            {name: value for name, value in init_args.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS})
         super().__init__(adata, init_args, model_settings)
         # The KL weights that scvi-tools logs into history's kl_weight entry, over all train() calls: (epoch, weight)
         # pairs, one for each epoch that holds a logged training step (scvi-tools logs the weight once every 10 steps,
@@ -131,7 +142,7 @@ class SCVI(_VAEModel):
         self._kl_weight_history_rows = []
 
     @staticmethod
-    def _check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution, gene_likelihood):
+    def _check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution, distribution):
         """
         Raise NotImplementedError for scvi-tools' model options that piano does not have, ValueError for unknown ones.
         """
@@ -144,10 +155,11 @@ class SCVI(_VAEModel):
             raise NotImplementedError("latent_distribution='ln' is not supported yet: use 'normal'")
         if latent_distribution != 'normal':
             raise ValueError(f"latent_distribution must be 'normal', not {latent_distribution!r}")
-        if gene_likelihood in ('poisson', 'normal'):
-            raise NotImplementedError(f"gene_likelihood={gene_likelihood!r} is not supported yet: use 'zinb' or 'nb'")
-        if gene_likelihood not in ('zinb', 'nb'):
-            raise ValueError(f"gene_likelihood must be 'zinb' or 'nb', not {gene_likelihood!r}")
+        if distribution in ('poisson', 'normal'):
+            raise NotImplementedError(f"distribution (or gene_likelihood)={distribution!r} is not supported yet: use "
+                                      "'zinb' or 'nb'")
+        if distribution not in ('zinb', 'nb'):
+            raise ValueError(f"distribution (or gene_likelihood) must be 'zinb' or 'nb', not {distribution!r}")
 
     @staticmethod
     def _default_max_epochs(n_cells):

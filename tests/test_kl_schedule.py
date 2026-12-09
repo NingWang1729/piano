@@ -247,8 +247,9 @@ def help_default(entry_point, option):
     result = subprocess.run(CLI_ENTRY_POINTS[entry_point] + ['--help'], cwd=REPO_ROOT, capture_output=True, text=True,
                             timeout=600, env=CPU_ENV)
     assert result.returncode == 0, result.stderr[-2000:]
-    # Argparse wraps the help over several lines; join them, then take the text from the option to the next option
-    text = ' '.join(result.stdout.split())
+    # Argparse wraps the help over several lines; join them, then take the text from the option to the next option.
+    # The usage paragraph is skipped: there a flag and its alias flag read '[--flag FLAG | --alias ALIAS]'
+    text = ' '.join(result.stdout.split('usage:', 1)[1].split('\n\n', 1)[1].split())
     match = re.search(rf'--{option} {option.upper()} (.*?)(?= --|$)', text)
     assert match, f'--{option} is not in the help'
     return re.search(r'Default = ([^\s.]+(?:\.\d+)?)', match.group(1)).group(1)

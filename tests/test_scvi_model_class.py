@@ -943,11 +943,9 @@ def test_invalid_train_size_raises_before_training(train_size):
     assert not model.is_trained
 
 
-@pytest.mark.parametrize('argument', ['batch_size', 'early_stopping', 'early_stopping_patience',
-                                      'early_stopping_min_delta'])
+@pytest.mark.parametrize('argument', ['batch_size', 'early_stopping'])
 def test_none_for_a_train_argument_raises_naming_it(argument):
-    # None is no value for these (they have defaults): the error names the argument as train() takes it, not the
-    # setting it sets (early_stopping_patience, not patience)
+    # None is no value for these (they have defaults): the error names the argument
     model = make_model()
     with pytest.raises(ValueError, match=f'{argument}=None is not a value'):
         model.train(**{**TRAIN, argument: None})

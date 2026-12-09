@@ -93,7 +93,8 @@ def check_benchmarking_arguments(parser, args):
 def get_mode_defaults(args):
     """
     The CLI's defaults for settings not given: its mode's Composer defaults (PIANO_DEFAULTS, SCVI_DEFAULTS, or
-    EXACT_SCVI_DEFAULTS with --exact True), which it passes to the model class explicitly for every such setting.
+    EXACT_SCVI_DEFAULTS with --exact True), which it passes to the model class explicitly for every such setting
+    without an alias flag (the others, see given_keywords, take the class's defaults, which equal these).
     """
     if args.mode == 'piano':
         return PIANO_DEFAULTS
@@ -103,6 +104,17 @@ def get_mode_defaults(args):
 def given_or_default(value, key, defaults):
     """value if given on the command line (not None), else defaults[key]."""
     return defaults[key] if value is None else value
+
+
+def given_keywords(**keywords):
+    """
+    Return the keywords given on the command line (not None), unchanged.
+
+    A setting left out takes the model class's default, which equals the mode's. scvi-tools' alias flag (e.g.
+    --n_latent) can be given instead of piano's (--latent_size) and is passed on as the class's alias; argparse refuses
+    both flags of one setting.
+    """
+    return {name: value for name, value in keywords.items() if value is not None}
 
 
 def get_categorical_covariate_keys(args):
@@ -125,8 +137,8 @@ def get_model_kwargs(args, memory_mode, num_workers):
         continuous_covariate_keys=args.continuous_covariate_keys,
         n_hidden=given_or_default(args.n_hidden, 'n_hidden', defaults),
         n_layers=given_or_default(args.n_layers, 'n_layers', defaults),
-        n_latent=given_or_default(args.latent_size, 'latent_size', defaults),
-        gene_likelihood=args.distribution,
+        **given_keywords(latent_size=args.latent_size, n_latent=args.n_latent, distribution=args.distribution,
+                         gene_likelihood=args.gene_likelihood),
         memory_mode=memory_mode,  # Can select from ['GPU', 'SparseGPU', 'CPU', 'SparseCPU'], trading off speed for memory utilization
         num_workers=num_workers,
         compile_model=optional_bool(args.compile_model),  # On a GPU or the CPU; the CPU needs a C++ compiler (e.g. g++)
@@ -154,16 +166,17 @@ def get_train_kwargs(args):
         max_epochs=args.max_epochs,  # None: the class's default, PIANO's 50 or scVI's for the number of cells
         batch_size=given_or_default(args.batch_size, 'batch_size', defaults),
         early_stopping=given_or_default(optional_bool(args.early_stopping), 'early_stopping', defaults),
-        early_stopping_patience=given_or_default(args.patience, 'patience', defaults),
-        early_stopping_min_delta=given_or_default(args.min_delta, 'min_delta', defaults),
+        **given_keywords(patience=args.patience, early_stopping_patience=args.early_stopping_patience,
+                         min_delta=args.min_delta, early_stopping_min_delta=args.early_stopping_min_delta),
         **early_stopping_monitor_keyword(args),
         checkpoint_epochs=args.checkpoint_epochs,
         show_minibatch_progress=args.show_minibatch_progress == 'True',
         plan_kwargs={
             'lr': given_or_default(args.lr, 'lr', defaults),
             'weight_decay': given_or_default(args.weight_decay, 'weight_decay', defaults),
-            'max_kl_weight': given_or_default(args.max_kld_weight, 'max_kld_weight', defaults),
-            'n_epochs_kl_warmup': given_or_default(args.n_annealing_epochs, 'n_annealing_epochs', defaults),
+            **given_keywords(max_kld_weight=args.max_kld_weight, max_kl_weight=args.max_kl_weight,
+                             min_kld_weight=args.min_kld_weight, min_kl_weight=args.min_kl_weight,
+                             n_annealing_epochs=args.n_annealing_epochs, n_epochs_kl_warmup=args.n_epochs_kl_warmup),
         },
     )
     if args.mode == 'piano':
@@ -172,12 +185,10 @@ def get_train_kwargs(args):
 
 
 def adversary_plan_kwargs(args):
-    """Return PIANO's plan_kwargs keys for the command line's adversary weights and warm-up."""
+    """Return PIANO's plan_kwargs keys for the command line's adversary weights and warm-up, by piano's names."""
     plan_kwargs = {'min_adv_weight': args.min_adv_weight, 'max_adv_weight': args.max_adv_weight}
-    # None leaves PIANO's default warm-up
-    if args.n_adv_annealing_epochs is not None:
-        plan_kwargs['n_epochs_adv_warmup'] = args.n_adv_annealing_epochs
-    return plan_kwargs
+    # No warm-up flag leaves PIANO's default warm-up
+    return {**plan_kwargs, **given_keywords(n_adv_annealing_epochs=args.n_adv_annealing_epochs)}
 
 
 def early_stopping_monitor_keyword(args):
@@ -384,10 +395,16 @@ if __name__ == '__main__':
     parser.add_argument("--n_top_genes", type=int, default=None, help="Number of highly variable genes (Seurat v3). Default = None: 4096 HVGs without --geneset_path, and the whole gene set with it. With --geneset_path, a smaller number selects that many HVGs ranked within the gene set (the mean-variance trend is fitted on the gene-set genes only, with --batch_key as batches), which can differ from ranking the whole transcriptome first; a larger number uses the whole set with a warning, and a very small set may have too few variable genes to fit the trend (ValueError). <= 0 uses all genes (or the whole gene set)")
     parser.add_argument("--n_hidden", type=int, default=None, help=f"Number of nodes per hidden layer. Default = {PIANO_DEFAULTS['n_hidden']} (scVI mode: {SCVI_DEFAULTS['n_hidden']})")
     parser.add_argument("--n_layers", type=int, default=None, help=f"Number of hidden layers. Default = {PIANO_DEFAULTS['n_layers']} (scVI mode: {SCVI_DEFAULTS['n_layers']})")
-    parser.add_argument("--latent_size", type=int, default=None, help=f"Number of latent dimensions. Default = {PIANO_DEFAULTS['latent_size']} (scVI mode: {SCVI_DEFAULTS['latent_size']})")
+    # A flag and its scvi-tools alias flag set one setting, so each pair is a mutually exclusive group: giving both is
+    # argparse's usage error, before any data are read (the flags are passed on unchanged; see given_keywords)
+    flag_or_alias = parser.add_mutually_exclusive_group()
+    flag_or_alias.add_argument("--latent_size", type=int, default=None, help=f"Number of latent dimensions. Default = {PIANO_DEFAULTS['latent_size']} (scVI mode: {SCVI_DEFAULTS['latent_size']})")
+    flag_or_alias.add_argument("--n_latent", type=int, default=None, help="scvi-tools' name of --latent_size, an alias (not with --latent_size)")
     parser.add_argument("--categorical_covariate_keys", type=str, nargs='*', default=[], help="Categorical covariates to regress out")
     parser.add_argument("--continuous_covariate_keys", type=str, nargs='*', default=[], help="Continuous covariates to regress out")
-    parser.add_argument("--distribution", type=str, default='nb', help="Distribution for log-likelihood. Default = 'nb'")
+    flag_or_alias = parser.add_mutually_exclusive_group()
+    flag_or_alias.add_argument("--distribution", type=str, default=None, help="Distribution for log-likelihood, 'nb' or 'zinb'. Default = 'nb' (scVI mode: 'zinb')")
+    flag_or_alias.add_argument("--gene_likelihood", type=str, default=None, help="scvi-tools' name of --distribution, an alias (not with --distribution)")
     parser.add_argument("--parameterization", type=str, default='ksi-psi', help="Parameterization for negative binomial. Default = 'ksi-psi'")
 
     # Training parameters
@@ -396,17 +413,28 @@ if __name__ == '__main__':
     # scVI mode's default is scvi_mode.scvi_max_epochs of the number of training cells, described here in words
     parser.add_argument("--max_epochs", type=int, default=None, help=f"Max number of training epochs. Default = {PIANO_DEFAULTS['max_epochs']} (scVI mode: 400 up to 20,000 cells, then fewer in proportion)")
     parser.add_argument("--batch_size", type=int, default=None, help=f"Number of cells per mini-batch update. Default = {PIANO_DEFAULTS['batch_size']} (scVI mode: {SCVI_DEFAULTS['batch_size']})")
-    parser.add_argument("--max_kld_weight", type=float, default=None, help=f"Max KLD beta-annealing weight. Default = {PIANO_DEFAULTS['max_kld_weight']} (scVI mode: {SCVI_DEFAULTS['max_kld_weight']})")
+    flag_or_alias = parser.add_mutually_exclusive_group()
+    flag_or_alias.add_argument("--max_kld_weight", type=float, default=None, help=f"Max KLD beta-annealing weight. Default = {PIANO_DEFAULTS['max_kld_weight']} (scVI mode: {SCVI_DEFAULTS['max_kld_weight']})")
+    flag_or_alias.add_argument("--max_kl_weight", type=float, default=None, help="scvi-tools' name of --max_kld_weight, an alias (not with --max_kld_weight)")
+    flag_or_alias = parser.add_mutually_exclusive_group()
+    flag_or_alias.add_argument("--min_kld_weight", type=float, default=None, help="Min KLD beta-annealing weight, the KL weight at the first epoch. Default = 0")
+    flag_or_alias.add_argument("--min_kl_weight", type=float, default=None, help="scvi-tools' name of --min_kld_weight, an alias (not with --min_kld_weight)")
     parser.add_argument("--decoder_dropout_rate", type=float, default=0.0, help="Dropout of the decoder's hidden layers, a number in [0, 1) (PIANO mode only). Default = 0.0")
     parser.add_argument("--min_adv_weight", type=float, default=0.50, help="Min ADV beta-annealing weight. Default = 0.50")
     parser.add_argument("--max_adv_weight", type=float, default=0.50, help="Max ADV beta-annealing weight. Default = 0.50")
-    parser.add_argument("--n_annealing_epochs", type=int, default=None, help=f"Number of epochs for KL (beta) annealing. Default = {PIANO_DEFAULTS['n_annealing_epochs']} (scVI mode: {SCVI_DEFAULTS['n_annealing_epochs']})")
+    flag_or_alias = parser.add_mutually_exclusive_group()
+    flag_or_alias.add_argument("--n_annealing_epochs", type=int, default=None, help=f"Number of epochs for KL (beta) annealing. Default = {PIANO_DEFAULTS['n_annealing_epochs']} (scVI mode: {SCVI_DEFAULTS['n_annealing_epochs']})")
+    flag_or_alias.add_argument("--n_epochs_kl_warmup", type=int, default=None, help="scvi-tools' name of --n_annealing_epochs, an alias (not with --n_annealing_epochs)")
     parser.add_argument("--n_adv_annealing_epochs", type=int, default=None, help=f"Number of epochs over which the ADV weight warms up from its min to its max. Default = {PIANO_DEFAULTS['n_adv_annealing_epochs']} (scVI mode has no adversary: an error if given)")
     parser.add_argument("--lr", type=float, default=None, help=f"Learning rate. Default = {PIANO_DEFAULTS['lr']} (scVI mode: {SCVI_DEFAULTS['lr']})")
     parser.add_argument("--weight_decay", type=float, default=None, help=f"Weight decay. Default = {PIANO_DEFAULTS['weight_decay']} (scVI mode: {SCVI_DEFAULTS['weight_decay']})")
     parser.add_argument("--early_stopping", type=str, default=None, help=f"Use early stopping (True/False). Default = {PIANO_DEFAULTS['early_stopping']} (scVI mode: {SCVI_DEFAULTS['early_stopping']})")
-    parser.add_argument("--min_delta", type=float, default=None, help=f"Minimum improvement over previous early stopping improvement. Default = {PIANO_DEFAULTS['min_delta']} (scVI mode: {SCVI_DEFAULTS['min_delta']})")
-    parser.add_argument("--patience", type=int, default=None, help=f"Max number of epochs before improvement over min_delta. Default = {PIANO_DEFAULTS['patience']} (scVI mode: {SCVI_DEFAULTS['patience']})")
+    flag_or_alias = parser.add_mutually_exclusive_group()
+    flag_or_alias.add_argument("--min_delta", type=float, default=None, help=f"Minimum improvement over previous early stopping improvement. Default = {PIANO_DEFAULTS['min_delta']} (scVI mode: {SCVI_DEFAULTS['min_delta']})")
+    flag_or_alias.add_argument("--early_stopping_min_delta", type=float, default=None, help="scvi-tools' name of --min_delta, an alias (not with --min_delta)")
+    flag_or_alias = parser.add_mutually_exclusive_group()
+    flag_or_alias.add_argument("--patience", type=int, default=None, help=f"Max number of epochs before improvement over min_delta. Default = {PIANO_DEFAULTS['patience']} (scVI mode: {SCVI_DEFAULTS['patience']})")
+    flag_or_alias.add_argument("--early_stopping_patience", type=int, default=None, help="scvi-tools' name of --patience, an alias (not with --patience)")
     parser.add_argument("--early_stopping_monitor", type=str, choices=list(EARLY_STOPPING_MONITORS), default=None, help="The training loss early stopping monitors, which also picks the final weights (PIANO mode only); --min_delta is in its units. Default = unweighted_loss_train")
     parser.add_argument("--checkpoint_epochs", type=int, nargs='+', default=None, help="Save the weights after exactly these numbers of trained epochs (e.g. 50 100) to checkpoints/model_epochs=<N>.pt, and the best epoch's to checkpoints/model_best.pt. The last epoch's weights are always saved to checkpoints/model_last.pt. Default = None")
     parser.add_argument("--show_minibatch_progress", type=str, choices=['True', 'False'], default='False', help="Show a progress bar over each epoch's minibatches, on stderr (True/False); each epoch's losses are printed on one line either way. Default = False")
