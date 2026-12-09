@@ -26,14 +26,16 @@ import pytest
 import torch
 from scipy.sparse import csc_matrix, csr_matrix
 
-from piano import Composer, highly_variable_genes
+import piano.model
+from piano import highly_variable_genes
 from piano.utils.data import AnnDataset, BackedAnnDataset
 
 N_CELLS = 300
 N_GENES = 80
 N_TOP_GENES = 30
 COVARIATES = ['species', 'donor']
-SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'latent_size': 8}  # Fast to train; the data path is what is tested
+SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 8}  # Fast to train; the data path is what is tested
+CLASS_NAMES = ['PIANO', 'SCVI']
 LARGE_COUNTS = [65535, 65536, 70000, 1_000_000]  # The largest uint16, then counts above it (as in test_count_storage)
 
 
@@ -188,75 +190,75 @@ def test_backed_hvgs_match_in_memory(files, source, batch_key, chunk_size):
                                expected['highly_variable_rank'].to_numpy(dtype=np.float64), atol=1, equal_nan=True)
 
 
-def test_backed_composer_trains_on_genes_selected_first_like_in_memory(files):
+def test_backed_model_trains_on_genes_selected_first_like_in_memory(files):
     # Coverage: genes selected first with highly_variable_genes, subset in memory and as a gene-subset view of the backed
-    # AnnData (which cannot be subset in place); the Composer trains on the same genes in both
+    # AnnData (which cannot be subset in place); the model trains on the same genes in both
     adata, paths = files
     in_memory = adata.copy()
     highly_variable_genes(in_memory, n_top_genes=N_TOP_GENES, batch_key='species', subset=True)
     backed = ad.read_h5ad(paths['csr'], backed='r')
     hvg = highly_variable_genes(backed, n_top_genes=N_TOP_GENES, batch_key='species', inplace=False)
     backed_view = backed[:, hvg.index[hvg['highly_variable'].to_numpy()]]
-    composers = [Composer(in_memory, memory_mode='CPU', compile_model=False, batch_size=64, deterministic=False),
-                 Composer(backed_view, memory_mode='backed', compile_model=False, batch_size=64, deterministic=False)]
-    for pianist in composers:
-        pianist.initialize_features()
-    assert len(composers[0].var_names) == N_TOP_GENES
-    np.testing.assert_array_equal(np.asarray(composers[1].var_names), np.asarray(composers[0].var_names))
+    models = [piano.model.PIANO(in_memory, memory_mode='CPU', compile_model=False, **SMALL_MODEL),
+              piano.model.PIANO(backed_view, memory_mode='backed', compile_model=False, **SMALL_MODEL)]
+    assert len(models[0].var_names) == N_TOP_GENES
+    np.testing.assert_array_equal(np.asarray(models[1].var_names), np.asarray(models[0].var_names))
 
 
 # ---------------------------------------------------------------------------
 # End-to-end: one CPU training epoch in backed mode
 # ---------------------------------------------------------------------------
-def train_one_epoch(adata, outdir, **kwargs):
-    pianist = Composer(
-        adata, memory_mode='backed', compile_model=False, categorical_covariate_keys=COVARIATES,
-        max_epochs=1, batch_size=64, deterministic=False, outdir=str(outdir), **SMALL_MODEL, **kwargs,
-    )
-    pianist.run_pipeline()
-    return pianist.get_latent_representation()
+def train_one_epoch(adata, **kwargs):
+    """The latents of a small PIANO model on adata in backed mode, trained for one epoch on the CPU."""
+    model = piano.model.PIANO(adata, memory_mode='backed', compile_model=False, categorical_covariate_keys=COVARIATES,
+                              **SMALL_MODEL, **kwargs)
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
+    return model.get_latent_representation()
 
 
-def test_backed_composer_trains_one_epoch(files, tmp_path):
+def test_backed_model_trains_one_epoch(files):
     _, paths = files
-    latent = train_one_epoch(ad.read_h5ad(paths['csr'], backed='r'), tmp_path)
-    assert latent.shape == (N_CELLS, SMALL_MODEL['latent_size']) and np.isfinite(latent).all()
+    latent = train_one_epoch(ad.read_h5ad(paths['csr'], backed='r'))
+    assert latent.shape == (N_CELLS, SMALL_MODEL['n_latent']) and np.isfinite(latent).all()
 
 
-def test_backed_composer_trains_on_several_datasets(files, tmp_path):
+def test_backed_model_trains_on_several_datasets(files):
     # Several backed datasets train together through ConcatAnnDataset
     _, paths = files
-    latent = train_one_epoch([ad.read_h5ad(paths['csr'], backed='r'), ad.read_h5ad(paths['dense'], backed='r')], tmp_path)
-    assert latent.shape == (2 * N_CELLS, SMALL_MODEL['latent_size']) and np.isfinite(latent).all()
+    latent = train_one_epoch([ad.read_h5ad(paths['csr'], backed='r'), ad.read_h5ad(paths['dense'], backed='r')])
+    assert latent.shape == (2 * N_CELLS, SMALL_MODEL['n_latent']) and np.isfinite(latent).all()
 
 
 # ---------------------------------------------------------------------------
-# Unsupported inputs fail when the Composer is created
+# Unsupported inputs fail when the model is created
 # ---------------------------------------------------------------------------
-def test_backed_composer_refuses_in_memory_anndata(files):
+@pytest.mark.parametrize('class_name', CLASS_NAMES)
+def test_backed_model_refuses_in_memory_anndata(files, class_name):
     adata, _ = files
     with pytest.raises(ValueError, match='keeps counts on disk'):
-        Composer(adata, memory_mode='backed', compile_model=False, deterministic=False)
+        getattr(piano.model, class_name)(adata, memory_mode='backed', compile_model=False)
 
 
-def test_in_memory_modes_refuse_backed_anndata(files):
+@pytest.mark.parametrize('class_name', CLASS_NAMES)
+def test_in_memory_modes_refuse_backed_anndata(files, class_name):
     _, paths = files
     with pytest.raises(ValueError, match="memory_mode='backed'"):
-        Composer(ad.read_h5ad(paths['csr'], backed='r'), memory_mode='CPU', compile_model=False, deterministic=False)
+        getattr(piano.model, class_name)(ad.read_h5ad(paths['csr'], backed='r'), memory_mode='CPU',
+                                         compile_model=False)
 
 
-def test_backed_composer_refuses_sparse_continuous_covariates(files):
+def test_backed_model_refuses_sparse_continuous_covariates(files):
     _, paths = files
     with pytest.raises(ValueError, match='sparse_continuous_covariate_keys'):
-        Composer(ad.read_h5ad(paths['csr'], backed='r'), memory_mode='backed', compile_model=False, deterministic=False,
-                 sparse_continuous_covariate_keys=[('species', 'donor')])
+        piano.model.PIANO(ad.read_h5ad(paths['csr'], backed='r'), memory_mode='backed', compile_model=False,
+                          sparse_continuous_covariate_keys=[('species', 'donor')])
 
 
 def test_backed_datasets_must_share_genes(files, tmp_path):
     adata, paths = files
     adata[:, :N_GENES // 2].copy().write_h5ad(tmp_path / 'half_genes.h5ad')
-    # The Composer trains on all genes, so the AnnDatas must have the same genes: raised at creation (previously, when the
-    # genes were selected, that adata 1 is missing some of the first AnnData's genes)
+    # The model trains on all genes, so the AnnDatas must have the same genes: raised at creation
     with pytest.raises(ValueError, match='adata 1 has other genes than adata 0'):
-        Composer([ad.read_h5ad(paths['csr'], backed='r'), ad.read_h5ad(tmp_path / 'half_genes.h5ad', backed='r')], memory_mode='backed', compile_model=False,
-                 deterministic=False)
+        piano.model.PIANO([ad.read_h5ad(paths['csr'], backed='r'),
+                           ad.read_h5ad(tmp_path / 'half_genes.h5ad', backed='r')], memory_mode='backed',
+                          compile_model=False)

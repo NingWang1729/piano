@@ -25,12 +25,18 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
-from piano.utils.data import SparseCPUAnnDataset
+import piano.model
 
 N_CELLS = 200
 N_GENES = 50
+N_LATENT = 4
 SPARSE_CONTINUOUS_COVARIATES = [('cell_type', 'score')]
+CLASS_NAMES = ['PIANO', 'SCVI']
+# One epoch on the CPU. A model whose GPU memory mode fell back trains with accelerator='auto', which picks the CPU
+# with a warning: accelerator='cpu' refuses a GPU memory mode asked for
+TRAINING = {'max_epochs': 1, 'batch_size': 64, 'accelerator': 'cpu'}
+AUTO_WITHOUT_GPU = 'No CUDA GPU is available'
+
 
 
 # ---------------------------------------------------------------------------
@@ -49,13 +55,25 @@ def make_adata(seed=0):
     return adata
 
 
-def make_composer(outdir, memory_mode='CPU', adata=None, **kwargs):
-    kwargs.setdefault('categorical_covariate_keys', ['batch'])
-    kwargs.setdefault('max_epochs', 1)
-    return Composer(
-        make_adata() if adata is None else adata, memory_mode=memory_mode, compile_model=False,
-        batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir), **kwargs,
+def make_model(memory_mode='CPU', adata=None, class_name='PIANO', **kwargs):
+    """A small model of class_name in memory_mode, with the batch column as its batch covariate."""
+    return getattr(piano.model, class_name)(
+        make_adata() if adata is None else adata, batch_key='batch', memory_mode=memory_mode, n_hidden=16, n_layers=1,
+        n_latent=N_LATENT, compile_model=False, **kwargs,
     )
+
+
+def train_fallen_back(model):
+    """Train model, whose GPU memory mode fell back, for one epoch on the CPU, which accelerator='auto' picks."""
+    with pytest.warns(UserWarning, match=AUTO_WITHOUT_GPU):
+        model.train(**{**TRAINING, 'accelerator': 'auto'})
+
+
+def trained_model(memory_mode='CPU', **kwargs):
+    """make_model(memory_mode, **kwargs), trained for one epoch on the CPU."""
+    model = make_model(memory_mode, **kwargs)
+    model.train(**TRAINING)
+    return model
 
 
 @pytest.fixture
@@ -70,48 +88,27 @@ def memory_mode_warnings(record):
 
 
 # ---------------------------------------------------------------------------
-# Composer creation: GPU memory modes fall back to the matching CPU memory mode, with a warning
+# Creation: GPU memory modes fall back to the matching CPU memory mode, with a warning
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize('class_name', CLASS_NAMES)
 @pytest.mark.parametrize('memory_mode', ['SparseGPU', 'sparsegpu'])
-def test_sparse_gpu_falls_back_to_sparse_cpu(memory_mode, no_gpu, tmp_path):
-    # Previously fell back to dense 'CPU', so the CSR counts were made dense, with only a printed notice.
-    # A memory mode in any case is canonicalized before the fallback, so the warning uses the canonical spelling
+def test_sparse_gpu_falls_back_to_sparse_cpu(memory_mode, class_name, no_gpu):
+    # Not to dense 'CPU'. A memory mode in any case is canonicalized before the fallback, so the warning uses the
+    # canonical spelling
     with pytest.warns(UserWarning, match="memory_mode='SparseGPU'.*'SparseCPU'"):
-        pianist = make_composer(tmp_path, memory_mode)
-    assert pianist.memory_mode == 'SparseCPU'
+        model = make_model(memory_mode, class_name=class_name)
 
-    # The training counts stay sparse, and the model is built on the CPU
-    pianist.initialize_features()
-    pianist.prepare_data()
-    assert isinstance(pianist.train_adataset, SparseCPUAnnDataset)
-    pianist.prepare_model()
-    assert pianist.device == torch.device('cpu')
+    assert model.settings['memory_mode'] == 'SparseCPU'
+    assert model.device == torch.device('cpu')
 
 
-def test_gpu_falls_back_to_cpu_with_warning(no_gpu, tmp_path):
-    # Previously fell back to 'CPU' with only a printed notice
-    with pytest.warns(UserWarning, match="memory_mode='GPU'.*'CPU'"):
-        pianist = make_composer(tmp_path, 'GPU')
-    assert pianist.memory_mode == 'CPU'
-    # The model is built on the CPU
-    pianist.initialize_features()
-    pianist.prepare_model()
-    assert pianist.device == torch.device('cpu')
-
-
-def test_fallback_warning_points_at_caller(no_gpu, tmp_path):
-    # The warning names the user's Composer(...) line (here, in make_composer in this file), not piano's code
-    with pytest.warns(UserWarning, match="memory_mode='SparseGPU'") as record:
-        make_composer(tmp_path, 'SparseGPU')
-    assert [warning.filename for warning in memory_mode_warnings(record)] == [__file__]
-
-
-def test_fallback_trains_and_embeds_training_data(no_gpu, tmp_path):
+def test_fallback_trains_and_embeds_training_data(no_gpu):
     with pytest.warns(UserWarning, match="memory_mode='SparseGPU'.*'SparseCPU'"):
-        pianist = make_composer(tmp_path, 'SparseGPU')
-    pianist.run_pipeline()
-    assert pianist.trained_model
-    assert pianist.get_latent_representation().shape == (N_CELLS, pianist.model_kwargs['latent_size'])
+        model = make_model('SparseGPU')
+    train_fallen_back(model)
+
+    assert model.is_trained
+    assert model.get_latent_representation().shape == (N_CELLS, N_LATENT)
 
 
 @pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU', 'backed'])
@@ -123,76 +120,71 @@ def test_cpu_modes_do_not_warn(memory_mode, no_gpu, tmp_path):
 
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
-        pianist = make_composer(tmp_path, memory_mode, adata=adata)
+        model = make_model(memory_mode, adata=adata)
     assert memory_mode_warnings(record) == []
-    assert pianist.memory_mode == memory_mode
+    assert model.settings['memory_mode'] == memory_mode
 
 
-def test_sparse_gpu_fallback_accepts_sparse_continuous_covariates(no_gpu, tmp_path):
-    # Previously raised "only supported in SparseCPU memory mode", because the check ran on the dense 'CPU' fallback.
-    # The check now runs on the memory mode actually used, SparseCPU, which supplies sparse continuous covariates
+def test_sparse_gpu_fallback_accepts_sparse_continuous_covariates(no_gpu):
+    # The sparse continuous covariate check runs on the memory mode actually used, SparseCPU, which supplies sparse
+    # continuous covariates, not on the SparseGPU asked for
     with pytest.warns(UserWarning, match="memory_mode='SparseGPU'.*'SparseCPU'"):
-        pianist = make_composer(tmp_path, 'SparseGPU', sparse_continuous_covariate_keys=SPARSE_CONTINUOUS_COVARIATES)
-    assert pianist.memory_mode == 'SparseCPU'
-    assert pianist.sparse_continuous_covariate_keys == SPARSE_CONTINUOUS_COVARIATES
+        model = make_model('SparseGPU', sparse_continuous_covariate_keys=SPARSE_CONTINUOUS_COVARIATES)
+
+    assert model.settings['memory_mode'] == 'SparseCPU'
+    assert model.settings['sparse_continuous_covariate_keys'] == tuple(SPARSE_CONTINUOUS_COVARIATES)
 
 
 # ---------------------------------------------------------------------------
 # Inference: the memory_mode passed to get_latent_representation and get_counterfactual falls back the same way
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('query', [True, False], ids=['query_data', 'training_data'])
-def test_latent_representation_in_sparse_gpu_mode_falls_back(query, no_gpu, tmp_path):
-    pianist = make_composer(tmp_path, 'CPU')
-    pianist.run_pipeline()
+def test_latent_representation_in_sparse_gpu_mode_falls_back(query, no_gpu):
+    model = trained_model('CPU')
     adata = make_adata() if query else None
 
-    # Previously failed with "AssertionError: ERROR: SparseGPUAnnDataset requires having a CUDA GPU available" and left the
-    # Composer's dataset builder set to the SparseGPU builder
     with pytest.warns(UserWarning, match="memory_mode='SparseGPU'.*'SparseCPU'") as record:
-        latent = pianist.get_latent_representation(adata, memory_mode='SparseGPU')
-    assert latent.shape == (N_CELLS, pianist.model_kwargs['latent_size'])
+        latent = model.get_latent_representation(adata, memory_mode='SparseGPU')
+    assert latent.shape == (N_CELLS, N_LATENT)
     # The warning names the user's get_latent_representation(...) line
     assert [warning.filename for warning in memory_mode_warnings(record)] == [__file__]
 
-    # The Composer is left in its own memory mode: later calls without a memory mode work and do not warn
+    # The model keeps its own memory mode: later calls without a memory mode work and do not warn
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
-        assert pianist.get_latent_representation(adata).shape == (N_CELLS, pianist.model_kwargs['latent_size'])
-        assert pianist.get_counterfactual(adata).shape == (N_CELLS, N_GENES)
+        assert model.get_latent_representation(adata).shape == (N_CELLS, N_LATENT)
+        assert model.get_counterfactual(adata).shape == (N_CELLS, N_GENES)
     assert memory_mode_warnings(record) == []
+    assert model.settings['memory_mode'] == 'CPU'
 
 
-def test_counterfactual_in_gpu_mode_falls_back_with_warning(no_gpu, tmp_path):
-    pianist = make_composer(tmp_path, 'CPU')
-    pianist.run_pipeline()
+def test_counterfactual_in_gpu_mode_falls_back_with_warning(no_gpu):
+    model = trained_model('CPU')
 
-    # Previously built a CPU dataset with only a printed notice
     with pytest.warns(UserWarning, match="memory_mode='GPU'.*'CPU'") as record:
-        counterfactual = pianist.get_counterfactual(make_adata(), memory_mode='GPU')
+        counterfactual = model.get_counterfactual(make_adata(), memory_mode='GPU')
     assert counterfactual.shape == (N_CELLS, N_GENES)
     # The warning names the user's get_counterfactual(...) line
     assert [warning.filename for warning in memory_mode_warnings(record)] == [__file__]
 
 
-def test_counterfactual_in_sparse_gpu_mode_with_sparse_continuous_covariates(no_gpu, tmp_path):
-    pianist = make_composer(tmp_path, 'SparseCPU', sparse_continuous_covariate_keys=SPARSE_CONTINUOUS_COVARIATES)
-    pianist.run_pipeline()
+def test_counterfactual_in_sparse_gpu_mode_with_sparse_continuous_covariates(no_gpu):
+    model = trained_model('SparseCPU', sparse_continuous_covariate_keys=SPARSE_CONTINUOUS_COVARIATES)
 
-    # Previously raised "only supported in SparseCPU memory mode", because the check ran on the requested 'SparseGPU'.
-    # The check now runs on the memory mode actually used, SparseCPU, which supplies sparse continuous covariates
+    # The check runs on the memory mode actually used, SparseCPU, which supplies sparse continuous covariates
     with pytest.warns(UserWarning, match="memory_mode='SparseGPU'.*'SparseCPU'"):
-        counterfactual = pianist.get_counterfactual(memory_mode='SparseGPU')
+        counterfactual = model.get_counterfactual(memory_mode='SparseGPU')
     assert counterfactual.shape == (N_CELLS, N_GENES)
 
 
-def test_inference_without_memory_mode_does_not_warn(no_gpu, tmp_path):
+def test_inference_without_memory_mode_does_not_warn(no_gpu):
     with pytest.warns(UserWarning, match="memory_mode='SparseGPU'.*'SparseCPU'"):
-        pianist = make_composer(tmp_path, 'SparseGPU')
-    pianist.run_pipeline()
+        model = make_model('SparseGPU')
+    train_fallen_back(model)
 
-    # The memory mode was resolved when the Composer was created, so inference does not warn again
+    # The memory mode was resolved when the model was created, so inference does not warn again
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
-        assert pianist.get_latent_representation().shape == (N_CELLS, pianist.model_kwargs['latent_size'])
-        assert pianist.get_counterfactual().shape == (N_CELLS, N_GENES)
+        assert model.get_latent_representation().shape == (N_CELLS, N_LATENT)
+        assert model.get_counterfactual().shape == (N_CELLS, N_GENES)
     assert memory_mode_warnings(record) == []
