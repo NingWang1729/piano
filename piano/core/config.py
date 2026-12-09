@@ -95,12 +95,15 @@ PIANO_DEFAULTS = {
     'min_delta': 1.0,
     'patience': 5,
     'matmul_precision': 'high',
+    # The network's numerical constants: torch's batch normalization defaults, and the floor of the posterior's standard
+    # deviation
+    'batchnorm_eps': 1e-5,
+    'batchnorm_momentum': 0.1,
+    'epsilon': 1e-5,
 }
-# Settings that have no meaning in scVI mode, which uses scVI's own values: they must keep their default, which is the
-# default of their field below (the same as the Composer's signature default)
-SCVI_MODE_FIXED_SETTINGS = (
-    'batchnorm_eps', 'batchnorm_momentum', 'epsilon', 'min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate',
-)
+# Settings that have no meaning in scVI mode, which has no adversary and no decoder dropout: they must keep their
+# default, which is the default of their field below (the same as the Composer's signature default)
+SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate')
 
 # The settings left as None that each implementation fills in, by implementation name (implementation_name): the mode's
 # defaults, and whether to compile the training step (exact scVI mode's training is bit-identical to scvi-tools' only
@@ -431,11 +434,14 @@ class ModelConfig:
     distribution: str
     parameterization: str
     dispersion: str
-    # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): their defaults are the Composer's, which scVI mode requires
+    # The network's numerical constants, each mode's own by default (PIANO_DEFAULTS, SCVI_DEFAULTS): the batch
+    # normalization's eps and momentum, and epsilon, which PIANO's network uses as the floor of the posterior's standard
+    # deviation and scVI's adds to the posterior variance
+    batchnorm_eps: float
+    batchnorm_momentum: float
+    epsilon: float
+    # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): its default is the Composer's, which scVI mode requires
     decoder_dropout_rate: float | None = 0.0
-    batchnorm_eps: float = 1e-5
-    batchnorm_momentum: float = 1e-1
-    epsilon: float = 1e-5
 
     def __post_init__(self):
         object.__setattr__(self, 'mode', canonical_mode(self.mode))

@@ -68,11 +68,23 @@ class SCVI(_VAEModel):
     :param n_latent: Latent dimensions.
     :param n_layers: Hidden layers of the encoder and decoder.
     :param dropout_rate: Dropout of the encoder layers.
+    :param batchnorm_eps: PIANO extension: the batch normalization layers' eps, added to the variance, a number above 0;
+        None (default): scvi-tools' 1e-3.
+    :param batchnorm_momentum: PIANO extension: the weight of each new minibatch in the batch normalization layers'
+        running statistics, a number in [0, 1]; None (default): scvi-tools' 0.01. 0 freezes the running statistics.
+        torch's cumulative average (torch's momentum=None) is not available.
+    :param epsilon: PIANO extension: added to the latent posterior's variance for numerical stability, a number above 0;
+        None (default): scvi-tools' var_eps, 1e-4. piano.model.PIANO instead uses its epsilon as the floor of the
+        posterior's standard deviation (default 1e-5). With exact=True, values other than these three defaults train,
+        but no longer match scvi-tools.
     :param dispersion: 'gene' (one inverse dispersion per gene) or 'gene-batch' (per gene and batch); scvi-tools'
         'gene-label' and 'gene-cell' raise NotImplementedError.
     :param gene_likelihood: 'zinb' or 'nb'; 'poisson' and 'normal' raise NotImplementedError.
     :param use_observed_lib_size: Only True. latent_distribution: only 'normal'.
     :param exact: Train bit-identically to scvi-tools 1.4.2 (slower: uncompiled, FP32); see README, "Exact scVI mode".
+    :param copy_adata: False (default): training shares the counts of adata in memory, so they must not change while
+        the model trains; True: the model copies them (more memory). With memory_mode='backed' it has no effect, with a
+        warning.
     :param memory_mode: Where the training data are held ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'); None picks
         'GPU' when training on a GPU and 'CPU' on the CPU.
     :param num_workers: DataLoader workers (CPU memory modes only: with memory_mode=None on a machine with a CUDA GPU,
@@ -97,10 +109,11 @@ class SCVI(_VAEModel):
 
     def __init__(self, adata, *, layer=None, batch_key=None, labels_key=None, size_factor_key=None,
                  categorical_covariate_keys=None, continuous_covariate_keys=None,
-                 n_hidden=256, n_latent=32, n_layers=3, dropout_rate=0.1, dispersion='gene', gene_likelihood='zinb',
+                 n_hidden=256, n_latent=32, n_layers=3, dropout_rate=0.1, batchnorm_eps=None, batchnorm_momentum=None,
+                 epsilon=None, dispersion='gene', gene_likelihood='zinb',
                  use_observed_lib_size=True, latent_distribution='normal',
-                 exact=False, memory_mode=None, num_workers=0, compile_model=None, matmul_precision='highest',
-                 deterministic=False, random_seed=None):
+                 exact=False, copy_adata=False, memory_mode=None, num_workers=0, compile_model=None,
+                 matmul_precision='highest', deterministic=False, random_seed=None):
         # First, so that locals() holds only the arguments
         init_args = self._get_init_args(locals())
         self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution,

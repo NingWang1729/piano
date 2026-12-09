@@ -211,9 +211,12 @@ class Composer():
         ## Hyperparameters
         dropout_rate: float = 0.1,         # Encoder layers only (the adversary has no dropout), as scvi-tools' dropout_rate
         decoder_dropout_rate: float | None = 0.0,  # Decoder layers; None: same as dropout_rate
-        batchnorm_eps: float = 1e-5,       # Torch default is 1e-5
-        batchnorm_momentum: float = 1e-1,  # Torch default is 1e-1
-        epsilon: float = 1e-5,             # Torch default is 1e-5
+        # The network's numerical constants; None: the mode's (PIANO: 1e-5, 0.1, 1e-5, torch's batch normalization
+        # defaults; scVI: 1e-3, 0.01, 1e-4, scvi-tools'). epsilon floors PIANO's posterior standard deviation and is
+        # added to scVI's posterior variance
+        batchnorm_eps: float | None = None,
+        batchnorm_momentum: float | None = None,
+        epsilon: float | None = None,
         ## Distribution
         distribution: Literal['nb', 'zinb'] = 'nb',
         parameterization: Literal['ksi-psi', 'mu-theta'] = 'ksi-psi',

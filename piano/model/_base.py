@@ -22,6 +22,7 @@ scvi-tools' train(), get_latent_representation(), save() and load() onto the uni
 """
 
 import dataclasses
+import math
 import numbers
 import os
 import sys
@@ -72,17 +73,15 @@ TRAINER_KWARGS_SETTINGS = {'early_stopping_patience': 'patience', 'early_stoppin
 MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None}
 # The settings with a value (not None) that a model class's constructor does not take, at the Composer's defaults:
 # the model classes build with these unless a subclass gives its own (e.g. PIANO's parameterization). Settings left
-# out are None (the mode's default, or none) or keep their field's default (e.g. batchnorm_eps)
+# out are None (the mode's default, or none) or keep their field's default (e.g. decoder_dropout_rate)
 UNEXPOSED_SETTING_DEFAULTS = {
-    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch', 'copy_adata': False,
+    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch',
     'unlabeled': 'Unknown', 'shuffle': True, 'min_kld_weight': 0.0, 'run_name': 'piano_integration',
     'save_initial_weights': False,
 }
 # The settings that no model class takes an argument for, which the settings views leave out: the mode is the class,
-# cells without a label are always 'Unknown', and the data, network and loader settings keep their defaults
-SETTINGS_NO_CLASS_TAKES = (
-    'mode', 'unlabeled', 'copy_adata', 'shuffle', 'drop_last', 'batchnorm_eps', 'batchnorm_momentum', 'epsilon',
-)
+# and cells without a label are always 'Unknown'
+SETTINGS_NO_CLASS_TAKES = ('mode', 'unlabeled')
 # scvi-tools' names of the model classes' constructor arguments whose setting is named otherwise
 SCVI_TOOLS_TO_SETTING_NAMES = {'n_latent': 'latent_size', 'gene_likelihood': 'distribution'}
 # Warning of load() on the CPU for a model built with a GPU memory mode, filled in with that memory mode and its CPU
@@ -126,10 +125,11 @@ def _optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
     """
     Return train()'s defaults for the settings it takes only optionally.
 
-    These are max_epochs, the settings of plan_kwargs and those of the trainer keywords. Each call starts from these
-    defaults, so settings given to one call never carry into the next. max_epochs is the value given, the class's
-    default for the training cells. The other settings take the defaults of the model's mode, as a model built with
-    model_config gets them. A setting without a mode default takes the default of its field.
+    These are max_epochs, the settings of plan_kwargs and those of the trainer keywords, and the loader's shuffle and
+    drop_last. Each call starts from these defaults, so settings given to one call never carry into the next.
+    max_epochs is the value given, the class's default for the training cells. The other settings take the defaults of
+    the model's mode, as a model built with model_config gets them. A setting without a mode default takes the default
+    of its field.
 
     :param plan_kwargs_settings: The class's plan_kwargs keys, mapped to the settings they set.
     """
@@ -138,7 +138,7 @@ def _optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
                       if field.default is not dataclasses.MISSING}
     mode_defaults = {**field_defaults, **UNEXPOSED_SETTING_DEFAULTS,
                      **DEFAULTS_BY_IMPLEMENTATION[implementation_name(model_config)]}
-    names = (*plan_kwargs_settings.values(), *TRAINER_KWARGS_SETTINGS.values())
+    names = (*plan_kwargs_settings.values(), *TRAINER_KWARGS_SETTINGS.values(), 'shuffle', 'drop_last')
     return {'max_epochs': max_epochs, **{name: mode_defaults[name] for name in names}}
 
 
@@ -162,6 +162,33 @@ def _check_unsupported_arguments_at_default(arguments):
     for name, (value, default) in arguments.items():
         if not _is_default(value, default):
             raise NotImplementedError(f"{name} is not supported by piano's model classes yet: leave it at {default!r}")
+
+
+def _is_real_number(value):
+    """Return True if value is a real number, numpy's included, and not a bool."""
+    # bool is a subclass of int, but True is no number of a setting
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+
+def _check_positive_number_or_none(name, value):
+    """Raise a ValueError unless value, the value of setting name, is None or a finite number above 0."""
+    # NaN fails the comparisons
+    if value is not None and not (_is_real_number(value) and 0 < value < math.inf):
+        raise ValueError(f"{name} must be None (the mode's default) or a finite number above 0, not {value!r}")
+
+
+def _check_batchnorm_momentum(batchnorm_momentum):
+    """Raise a ValueError unless batchnorm_momentum is None or a number in [0, 1], the weight of each new minibatch."""
+    if batchnorm_momentum is not None and not (_is_real_number(batchnorm_momentum) and 0 <= batchnorm_momentum <= 1):
+        raise ValueError(f"batchnorm_momentum must be None (the mode's default) or a number in [0, 1], not "
+                         f"{batchnorm_momentum!r}")
+
+
+def _check_network_constants(model_settings):
+    """Raise a ValueError unless the network's constants in model_settings are None or in their ranges."""
+    _check_positive_number_or_none('batchnorm_eps', model_settings['batchnorm_eps'])
+    _check_batchnorm_momentum(model_settings['batchnorm_momentum'])
+    _check_positive_number_or_none('epsilon', model_settings['epsilon'])
 
 
 def _check_arguments_not_none(arguments):
@@ -337,6 +364,9 @@ class _VAEModel:
         :param model_settings: The settings these arguments give, under the settings' names, memory_mode and random_seed
             included.
         """
+        # The settings both classes take that no core check covers, before any data are read
+        _check_network_constants(model_settings)
+        check_is_bool('copy_adata', model_settings['copy_adata'])
         adatas = checked_adata_list(adata)
         self._adata = adata
         self._init_args = init_args
@@ -359,6 +389,7 @@ class _VAEModel:
         row = model_implementation(config.model)
         check_training_adatas(adatas, config, row.adata_checks)
         warn_creation_notes(notes)
+        self._warn_copy_adata_without_effect(config)
 
         # The AnnDatas training reads, then the covariate encodings of their categories, numbered as the implementation
         # numbers them (exact scVI mode: as scvi-tools does, in pandas' category order)
@@ -371,6 +402,13 @@ class _VAEModel:
         self._model_state = ModelState(config, encodings, network, build_rng_state)
         self._training_defaults = _optional_training_defaults(config.model, config.training.max_epochs,
                                                               self._plan_kwargs_settings)
+
+    @staticmethod
+    def _warn_copy_adata_without_effect(config):
+        """Warn if copy_adata=True has no effect: backed mode reads the counts from the file and copies none."""
+        if config.data.copy_adata and config.data.memory_mode == 'backed':
+            warn("copy_adata=True has no effect with memory_mode='backed', which reads the counts from the file: leave "
+                 "copy_adata=False, or use an in-memory memory mode")
 
     def _creation_config(self, adatas, model_settings):
         """
@@ -424,7 +462,8 @@ class _VAEModel:
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
               shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE, early_stopping=False,
               datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
-              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, **trainer_kwargs):
+              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=True, drop_last=None,
+              **trainer_kwargs):
         """
         Train the model, as scvi-tools' train(). Every argument is checked before training starts.
 
@@ -460,6 +499,14 @@ class _VAEModel:
         :param show_minibatch_progress: PIANO extension: True shows a progress bar over each epoch's minibatches, on
             stderr, labeled "Epoch n/N" as the epoch lines; False (default) shows none. True with
             enable_progress_bar=False raises a ValueError, as does a value that is not a bool.
+        :param shuffle: PIANO extension: True (default) draws each epoch's training cells in a new random order; False
+            keeps their order. exact=True needs True, as scvi-tools shuffles. shuffle=False and PIANO's stratified
+            sampling (samples_per_class) are mutually exclusive: together they raise a ValueError, since every epoch
+            would draw the same first cells of each class.
+        :param drop_last: PIANO extension: True drops an epoch's last incomplete training minibatch; None (default) is
+            the class's default (SCVI: False, as scvi-tools). With True, the default split moves no minibatch to the
+            validation cells. exact=True matches scvi-tools' defaults only with drop_last at None (False). A last
+            minibatch of 1 cell, which batch normalization cannot train on, raises a ValueError before training.
         :param trainer_kwargs: enable_progress_bar (default True: training output, one line per epoch on stdout, e.g.
             "Epoch 3/400: Loss: ..., Reconstruction: ..., KL: ..., KLD weight: ..., Time: 0.4 s"; False: no training
             output at all) and the early stopping keywords above; others raise NotImplementedError. scvi-tools'
@@ -500,9 +547,11 @@ class _VAEModel:
         })
         show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
         check_is_bool('show_minibatch_progress', show_minibatch_progress)
+        self._check_loader_arguments(shuffle, drop_last)
+        self._check_shuffle_fits_sampling(shuffle)
         self._check_progress_settings_agree(show_minibatch_progress, show_training_output)
-        changes = self._settings_from_train_arguments(max_epochs, batch_size, early_stopping, train_size,
-                                                      plan_kwargs, trainer_kwargs)
+        changes = self._settings_from_train_arguments(max_epochs, batch_size, early_stopping, train_size, shuffle,
+                                                      drop_last, plan_kwargs, trainer_kwargs)
         # None is no value for these (plan_kwargs' None raised above); named as train() takes them
         _check_arguments_not_none({
             'batch_size': batch_size, 'early_stopping': early_stopping,
@@ -545,6 +594,21 @@ class _VAEModel:
         if chooses_device:
             self._chosen_accelerator_devices = (accelerator, tuple(devices) if isinstance(devices, list) else devices)
 
+    @staticmethod
+    def _check_loader_arguments(shuffle, drop_last):
+        """Raise a ValueError unless shuffle is a bool and drop_last is a bool or None."""
+        check_is_bool('shuffle', shuffle)
+        if drop_last is not None:
+            check_is_bool('drop_last', drop_last)
+
+    def _check_shuffle_fits_sampling(self, shuffle):
+        """Raise a ValueError if shuffle=False comes with stratified sampling, which then repeats the same cells."""
+        samples_per_class = self._model_state.config.data.samples_per_class
+        if not shuffle and samples_per_class is not None:
+            raise ValueError(f"shuffle=False with samples_per_class={samples_per_class} would train every epoch on the "
+                             "same first cells of each class: leave shuffle=True, or build the model without "
+                             "samples_per_class")
+
     def _train_call_config(self, changes, memory_mode, checkpoint_dir, checkpoint_epochs, show_training_output,
                            show_minibatch_progress):
         """
@@ -561,8 +625,8 @@ class _VAEModel:
             show_minibatch_progress=show_minibatch_progress,
         )
 
-    def _settings_from_train_arguments(self, max_epochs, batch_size, early_stopping, train_size, plan_kwargs,
-                                       trainer_kwargs):
+    def _settings_from_train_arguments(self, max_epochs, batch_size, early_stopping, train_size, shuffle, drop_last,
+                                       plan_kwargs, trainer_kwargs):
         """
         Return the training settings of a train() call, by name.
 
@@ -571,11 +635,14 @@ class _VAEModel:
         """
         changes = {
             **self._training_defaults, 'early_stopping_monitor': self._early_stopping_monitor,
-            'batch_size': batch_size, 'early_stopping': early_stopping,
+            'batch_size': batch_size, 'early_stopping': early_stopping, 'shuffle': shuffle,
             **self._get_plan_settings(plan_kwargs), **self._get_trainer_settings(trainer_kwargs),
         }
+        # None: the mode's default, from the optional training defaults
         if max_epochs is not None:
             changes['max_epochs'] = max_epochs
+        if drop_last is not None:
+            changes['drop_last'] = drop_last
         # Every call, None included, so each call splits by its own train_size
         if self._has_validation_split:
             changes['train_size'] = train_size

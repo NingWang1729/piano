@@ -742,6 +742,25 @@ def test_model_folder_loads_with_the_modes_class(name, script_run, data_paths):
                                       accelerator='cpu')
 
 
+# Each mode's network constants (batchnorm_eps, batchnorm_momentum, epsilon): scVI mode's are scvi-tools'
+MODE_NETWORK_CONSTANTS = {
+    'piano': {'batchnorm_eps': 1e-5, 'batchnorm_momentum': 0.1, 'epsilon': 1e-5},
+    'scvi': {'batchnorm_eps': 1e-3, 'batchnorm_momentum': 0.01, 'epsilon': 1e-4},
+}
+
+
+@pytest.mark.parametrize('name', DEFAULTS_RUNS + ['run_piano_integration-exact_scvi_flags'])
+def test_model_folder_holds_the_modes_network_constants(name, script_run):
+    # The scripts leave the network's constants to the class, so each mode keeps its own
+    configuration = CONFIGURATIONS[RUNS[name][1]]
+    model = model_class(configuration.model_class).load(str(run_folder(script_run, name) / 'model'), accelerator='cpu')
+    expected = MODE_NETWORK_CONSTANTS[configuration.mode]
+
+    assert {key: model.settings[key] for key in expected} == expected
+    batch_norm = next(module for module in model.module.modules() if isinstance(module, torch.nn.BatchNorm1d))
+    assert (batch_norm.eps, batch_norm.momentum) == (expected['batchnorm_eps'], expected['batchnorm_momentum'])
+
+
 @pytest.mark.parametrize('name', COUNTERFACTUAL_RUNS)
 def test_plot_counterfactual_is_the_class_counterfactual(name, script_run, class_run, data_paths):
     # --plot_counterfactual in PIANO mode: the latent representation of the counterfactual counts is that of the class's

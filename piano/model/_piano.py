@@ -16,15 +16,13 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import numbers
-
 from piano._warnings import warn
 from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
     counterfactual_mask_and_values, inference_memory_mode, validate_counterfactual_query,
 )
-from piano.model._base import PLAN_KWARGS_SETTINGS, _VAEModel, _settings_from_constructor_arguments
+from piano.model._base import PLAN_KWARGS_SETTINGS, _VAEModel, _is_real_number, _settings_from_constructor_arguments
 
 # The adversary's schedule in train()'s plan_kwargs, named like scvi-tools' KL schedule keys, mapped to its settings
 ADVERSARY_PLAN_KWARGS_SETTINGS = {
@@ -56,9 +54,8 @@ def _check_constructor_keywords(keywords):
 
 def _check_decoder_dropout_probability(decoder_dropout_rate):
     """Raise a ValueError unless decoder_dropout_rate is a dropout probability, a number in [0, 1)."""
-    # bool is a subclass of int, but True is not a probability; NaN fails the comparisons
-    is_number = isinstance(decoder_dropout_rate, numbers.Real) and not isinstance(decoder_dropout_rate, bool)
-    if not is_number or not 0 <= decoder_dropout_rate < 1:
+    # NaN fails the comparisons
+    if not _is_real_number(decoder_dropout_rate) or not 0 <= decoder_dropout_rate < 1:
         raise ValueError(f"decoder_dropout_rate must be a number in [0, 1), not {decoder_dropout_rate!r}: give the "
                          "dropout probability of the decoder's hidden layers (0.0 for none)")
 
@@ -106,6 +103,13 @@ class PIANO(_VAEModel):
     :param n_layers: Hidden layers of the encoder and decoder.
     :param dropout_rate: Dropout of the encoder layers.
     :param decoder_dropout_rate: Dropout of the decoder's hidden layers, a number in [0, 1); 0.0 (default) has none.
+    :param batchnorm_eps: The batch normalization layers' eps, added to the variance, a number above 0; None (default):
+        1e-5, torch's default.
+    :param batchnorm_momentum: The weight of each new minibatch in the batch normalization layers' running statistics,
+        a number in [0, 1]; None (default): 0.1, torch's default. 0 freezes the running statistics. torch's cumulative
+        average (torch's momentum=None) is not available.
+    :param epsilon: The floor of the latent posterior's standard deviation, a number above 0; None (default): 1e-5.
+        piano.model.SCVI instead adds its epsilon to the posterior variance (default 1e-4, scvi-tools' var_eps).
     :param gene_likelihood: 'nb' or 'zinb'.
     :param parameterization: 'ksi-psi' or 'mu-theta', the parameterization of the likelihood.
     :param adversarial: Train the adversary on the categorical covariates (without batch_key or
@@ -113,8 +117,11 @@ class PIANO(_VAEModel):
         weight and warm-up are training settings, given in train(plan_kwargs=...).
     :param stratify_column: The obs column of the classes for stratified sampling; needs samples_per_class.
     :param samples_per_class: Cells drawn per class of stratify_column in each epoch; None: no stratified sampling.
+        It needs train(shuffle=True): with shuffle=False train() raises a ValueError.
     :param dispersion: scVI's inverse dispersion setting, which PIANO's model does not have: any value but None raises a
         ValueError (use piano.model.SCVI).
+    :param copy_adata: As in piano.model.SCVI: False (default) shares the counts of adata, True copies them; with
+        memory_mode='backed' it has no effect, with a warning.
     :param memory_mode: Where the training data are held ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'); None picks
         'GPU' when training on a GPU and 'CPU' on the CPU.
     :param num_workers: DataLoader workers (CPU memory modes only, as in piano.model.SCVI).
@@ -139,9 +146,10 @@ class PIANO(_VAEModel):
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
                  n_hidden=256, n_latent=32, n_layers=3, dropout_rate=0.1, decoder_dropout_rate=0.0,
+                 batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
                  gene_likelihood='nb', parameterization='ksi-psi', adversarial=True, stratify_column=None,
-                 samples_per_class=None, dispersion=None, memory_mode=None, num_workers=0, compile_model=None,
-                 matmul_precision='high', deterministic=False, random_seed=None, **other_keywords):
+                 samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None, num_workers=0,
+                 compile_model=None, matmul_precision='high', deterministic=False, random_seed=None, **other_keywords):
         # First, so that locals() holds only the arguments; other_keywords are only refused, never recorded
         init_args = self._get_init_args(locals())
         del init_args['other_keywords']
@@ -187,7 +195,8 @@ class PIANO(_VAEModel):
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
               shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE, early_stopping=False,
               datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
-              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, **trainer_kwargs):
+              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=True, drop_last=None,
+              **trainer_kwargs):
         """
         Train the model, as piano.model.SCVI.train, which documents the arguments: accelerator and devices (and the
         rule that accelerator='cpu' never uses a GPU memory mode), checkpoint_dir and checkpoint_epochs, the training
@@ -197,7 +206,9 @@ class PIANO(_VAEModel):
 
         :param max_epochs: None: PIANO's 50 epochs.
         :param batch_size: Cells per training minibatch (PIANO's 512); PIANO drops the last incomplete minibatch of an
-            epoch, so an epoch with fewer cells than batch_size raises a ValueError: lower batch_size.
+            epoch, so an epoch with fewer cells than batch_size raises a ValueError: lower batch_size, or pass
+            drop_last=False.
+        :param drop_last: None (default) and True drop an epoch's last incomplete minibatch; False keeps it.
         :param early_stopping: Stop early when the training loss that early_stopping_monitor names has not improved by
             early_stopping_min_delta for early_stopping_patience epochs (PIANO's 1.0 and 5 by default).
             early_stopping_min_delta is in the monitored loss's units, so set it for the loss chosen.

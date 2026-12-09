@@ -580,8 +580,8 @@ def class_sizes(adatas, stratify_column):
 # ---------------------------------------------------------------------------
 def check_settings_fit_cells(config, n_cells, sizes):
     """
-    Raise if the training settings of config do not fit n_cells training cells: an epoch without minibatches, or, in
-    scVI mode, a last training minibatch of 1 cell or no validation cells for early_stopping and checkpoint_epochs to
+    Raise if the training settings of config do not fit n_cells training cells: an epoch without minibatches, a last
+    training minibatch of 1 cell, or, in scVI mode, no validation cells for early_stopping and checkpoint_epochs to
     score. sizes, the class sizes ({label: number of cells}, from class_sizes), is read only with stratified sampling
     (samples_per_class), so it may be None otherwise.
     """
@@ -589,6 +589,8 @@ def check_settings_fit_cells(config, n_cells, sizes):
     if config.model.mode == 'scvi':
         _check_last_training_batch(config, n_cells)
         _check_validation_cells(config, n_cells)
+    else:
+        _check_last_piano_batch(config, n_cells, sizes)
 
 
 def _scvi_split_sizes(config, n_cells):
@@ -624,6 +626,23 @@ def _check_epoch_has_batches(config, n_cells, sizes):
         raise ValueError(
             f"Training would have no batches: an epoch draws {n_cells_per_epoch} cells, fewer than batch_size={batch_size} "
             f"with drop_last={data.drop_last}: {fixes} (or raise samples_per_class with stratified sampling)"
+        )
+
+
+def _check_last_piano_batch(config, n_cells, sizes):
+    """
+    Raise if, without drop_last, PIANO mode's epoch ends on a minibatch of 1 cell.
+
+    Batch normalization cannot train on 1 cell, and torch would fail partway through the first epoch. sizes, the class
+    sizes, is read only with stratified sampling.
+    """
+    data, batch_size = config.data, config.training.batch_size
+    class_counts = None if sizes is None else list(sizes.values())
+    n_cells_per_epoch = count_cells_per_epoch(n_cells, class_counts, data.samples_per_class)
+    if not data.drop_last and n_cells_per_epoch % batch_size == 1:
+        raise ValueError(
+            f"An epoch draws {n_cells_per_epoch} cells, whose last minibatch of batch_size={batch_size} holds 1 cell, "
+            "which batch normalization cannot train on: change batch_size, or leave drop_last at None or True"
         )
 
 
