@@ -16,6 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import importlib
 import re
 
 import anndata as ad
@@ -64,9 +65,16 @@ def pianist(tmp_path_factory):
     return pianist
 
 
+def encode(pianist, covariates):
+    """The (mask, values) get_counterfactual uses in place of the cells' covariates (piano.core.inference)."""
+    # Imported here, so that before piano.core.inference only the tests that use it fail
+    inference = importlib.import_module('piano.core.inference')
+    return inference.counterfactual_mask_and_values(covariates, pianist._encodings)
+
+
 def batch_block(pianist, covariates):
     # Mask and counterfactual values of the batch covariate, which comes first in the covariates
-    mask, counterfactuals = pianist._encode_counterfactual_covariates(covariates)
+    mask, counterfactuals = encode(pianist, covariates)
     return mask[:len(BATCHES)], counterfactuals[:len(BATCHES)]
 
 
@@ -84,7 +92,7 @@ def test_categorical_counterfactual_encoding(pianist):
     np.testing.assert_array_equal(counterfactuals, [0, 0, 0])
 
     with pytest.raises(ValueError, match="Invalid value 'd' for covariate 'batch'"):
-        pianist._encode_counterfactual_covariates({'batch': 'd'})
+        encode(pianist, {'batch': 'd'})
 
 
 def test_unlabeled_counterfactual_is_all_zeros(pianist):

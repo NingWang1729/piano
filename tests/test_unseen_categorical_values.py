@@ -32,7 +32,7 @@ import torch
 import piano.utils.composer
 from piano import Composer
 from piano.core.adata_checks import unseen_categorical_values
-from piano.core.training_data import query_dataset
+from piano.core.inference import query_dataset
 
 N_CELLS = 200
 N_GENES = 30

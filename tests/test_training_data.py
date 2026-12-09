@@ -32,7 +32,7 @@ from scipy.sparse import csr_matrix
 from piano import Composer
 from piano.core.adata_checks import unseen_categorical_values, unseen_sparse_categories
 from piano.core.config import build_config
-from piano.core.training_data import Encodings, TrainingData, encode_covariates, query_dataset, sampler_device
+from piano.core.training_data import Encodings, TrainingData, encode_covariates, make_dataset, sampler_device
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 from piano.utils.data import AnnDataset, BackedAnnDataset, SparseCPUAnnDataset
 
@@ -94,10 +94,6 @@ EXACT_CATEGORICAL = {
 NO_TRAINING_ADATA_MESSAGE = (
     "This Composer holds no training AnnData: Composer.save/load and copies of a Composer do not keep it; pass adata "
     "to get_latent_representation / get_counterfactual"
-)
-GENE_SUBSET_WARNING = (
-    "adata has other genes than the model's, or another order: only the model's genes (var_names), in its order, are "
-    "used"
 )
 
 # Skips a case without a CUDA GPU
@@ -176,7 +172,7 @@ def prepared_training_data(adatas, **changes):
     config = make_config(n_cells=sum(adata.n_obs for adata in adatas), **changes)
     data = TrainingData(adatas)
     data.prepare_adatas(config.data.layer, config.data.copy_adata, config.data.memory_mode)
-    data.set_memory_mode(config.data.memory_mode)
+    data.set_training_memory_mode(config.data.memory_mode)
     return data, config
 
 
@@ -243,7 +239,9 @@ def test_encodings_hold_sparse_covariate_categories():
     encodings = encode([make_adata()], **SPARSE)
     assert encodings.sparse == {'drug': (3, {1: 0, 2: 1, 3: 2})}
     assert encodings.n_sparse_dims == 3
-    np.testing.assert_array_equal(encodings.categorical_mask, np.array([0, 0, 0, 1, 1, 1], dtype=np.float32))
+    np.testing.assert_array_equal(
+        encodings.marginal_counterfactual_mask, np.array([0, 0, 0, 1, 1, 1], dtype=np.float32),
+    )
 
 
 def test_encodings_compute_the_covariate_sizes():
@@ -257,11 +255,12 @@ def test_encodings_compute_the_covariate_sizes():
     assert all(type(size) is int for size in sizes[1:])
 
 
-def test_encodings_give_the_counterfactual_covariates_and_mask():
+def test_encodings_give_the_marginal_counterfactual_values_and_mask():
     encodings = encode([make_adata()], **PIANO)
-    assert encodings.counterfactual_covariates.dtype == np.float32 and encodings.categorical_mask.dtype == np.float32
-    np.testing.assert_array_equal(encodings.counterfactual_covariates, PIANO_COUNTERFACTUAL)
-    np.testing.assert_array_equal(encodings.categorical_mask, PIANO_MASK)
+    assert encodings.marginal_counterfactual_values.dtype == np.float32
+    assert encodings.marginal_counterfactual_mask.dtype == np.float32
+    np.testing.assert_array_equal(encodings.marginal_counterfactual_values, PIANO_COUNTERFACTUAL)
+    np.testing.assert_array_equal(encodings.marginal_counterfactual_mask, PIANO_MASK)
 
 
 def test_encodings_store_builtins():
@@ -354,16 +353,58 @@ def test_dataset_is_built_once_for_the_training_memory_mode():
     assert data.dataset(config, encodings) is dataset
 
 
-def test_dataset_in_another_memory_mode_is_built_fresh():
+def test_inference_dataset_in_the_training_memory_mode_is_the_kept_one():
     data, config = prepared_training_data([make_adata()], **PIANO)
     encodings = encode([make_adata()], **PIANO)
-    sparse_config = config.replace(memory_mode='SparseCPU')
-    other = data.dataset(sparse_config, encodings)
+    kept = data.dataset(config, encodings)
+    assert data.inference_dataset('CPU', config, encodings) is kept
+
+
+def test_inference_dataset_in_another_memory_mode_is_new_and_not_kept():
+    data, config = prepared_training_data([make_adata()], **PIANO)
+    encodings = encode([make_adata()], **PIANO)
+    kept = data.dataset(config, encodings)
+    other = data.inference_dataset('SparseCPU', config, encodings)
     assert type(other) is SparseCPUAnnDataset
     np.testing.assert_array_equal(all_rows(other), PIANO_ROWS)
     # A dataset in a memory mode other than the training one's is never kept: each call builds it again
-    assert data.dataset(sparse_config, encodings) is not other
-    assert not data.has_dataset()
+    assert data.inference_dataset('SparseCPU', config, encodings) is not other
+    assert data.kept_dataset() is kept
+
+
+def test_inference_dataset_before_any_dataset_keeps_none():
+    # E.g. latents before prepare_data(): a dataset for this call only
+    data, config = prepared_training_data([make_adata()], **PIANO)
+    dataset = data.inference_dataset('CPU', config, encode([make_adata()], **PIANO))
+    assert type(dataset) is AnnDataset and not data.has_dataset()
+    np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
+
+
+def test_inference_dataset_in_a_memory_mode_the_adatas_cannot_use_raises():
+    data, config = prepared_training_data([make_adata()], **PIANO)
+    with pytest.raises(ValueError, match="adata 0 is in memory, but backed mode keeps counts on disk"):
+        data.inference_dataset('backed', config, encode([make_adata()], **PIANO))
+
+
+def test_check_memory_mode_names_the_first_adata_it_cannot_read(tmp_path):
+    data = TrainingData([make_adata(), write_backed(make_adata(), tmp_path)])  # The .h5ad file goes to tmp_path
+    with pytest.raises(ValueError, match="adata 0 is in memory, but backed mode keeps counts on disk"):
+        data.check_memory_mode('backed')
+    with pytest.raises(ValueError, match="adata 1 keeps its counts on disk, which memory_mode='CPU' cannot use"):
+        data.check_memory_mode('CPU')
+
+
+def test_check_memory_mode_passes_a_memory_mode_that_reads_every_adata():
+    TrainingData([make_adata(), make_adata()]).check_memory_mode('SparseCPU')
+
+
+@pytest.mark.parametrize('stratify_column', ['cls', None])
+def test_make_dataset_reads_class_labels_of_the_given_stratify_column(stratify_column):
+    # Training datasets pass config's stratify_column, queries None: a query may lack the column, or hold NaN in it
+    config = make_config(**PIANO)
+    dataset = make_dataset(make_adata(), 'CPU', config, encode([make_adata()], **PIANO), stratify_column)
+    assert dataset.stratify_column == stratify_column
+    assert (dataset.labels is None) == (stratify_column is None)
 
 
 def test_backed_dataset_gives_the_training_rows(tmp_path):
@@ -371,18 +412,6 @@ def test_backed_dataset_gives_the_training_rows(tmp_path):
     data, config = prepared_training_data([adata], memory_mode='backed', **PIANO)
     dataset = data.dataset(config, encode([make_adata()], **PIANO))
     assert type(dataset) is BackedAnnDataset
-    np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
-
-
-def test_query_dataset_uses_the_training_genes_in_order():
-    config = make_config(**PIANO)
-    encodings = encode([make_adata()], **PIANO)
-    query = make_adata()
-    query = query[:, query.var_names[::-1]].copy()
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter('always')
-        dataset = query_dataset(query, 'CPU', config, encodings)
-    assert [str(warning.message) for warning in record] == [GENE_SUBSET_WARNING]
     np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
 
 
@@ -496,6 +525,34 @@ def test_composer_latents_in_another_memory_mode_before_prepare_data_keep_no_dat
     # Still allowed: no training dataset was built, so the memory mode can change
     composer.configure_training(memory_mode='SparseCPU')
     assert type(composer.prepare_data()) is SparseCPUAnnDataset
+
+
+def test_composer_refuses_a_memory_mode_its_training_adatas_cannot_use():
+    composer = make_composer(make_adata(), **PIANO)
+    with pytest.raises(ValueError, match="adata 0 is in memory, but backed mode keeps counts on disk"):
+        composer.configure_training(memory_mode='backed')
+    assert composer.memory_mode == 'CPU'
+
+
+def test_composer_latents_reuse_the_kept_training_dataset_with_a_note(capsys):
+    composer = make_composer(make_adata(), **PIANO)
+    composer.prepare_data()
+    composer.prepare_model()
+    capsys.readouterr()
+    latents = composer.get_latent_representation()
+    assert 'Loading train adataset' in capsys.readouterr().out
+    np.testing.assert_array_equal(latents, composer.get_latent_representation(make_adata()))
+
+
+def test_composer_latents_before_prepare_data_build_a_dataset_without_a_note(capsys):
+    composer = make_composer(make_adata(), **PIANO)
+    composer.prepare_model()
+    capsys.readouterr()
+    latents = composer.get_latent_representation()
+    out = capsys.readouterr().out
+    # Neither the kept dataset's note nor a pipeline step: the model's features are initialized already
+    assert 'Loading train adataset' not in out and 'Features not initialized' not in out
+    np.testing.assert_array_equal(latents, composer.get_latent_representation(make_adata()))
 
 
 def test_composer_copy_drops_the_training_data():

@@ -1,0 +1,577 @@
+"""
+PIANO: Probabilistic Inference Autoencoder Networks for multi-Omics
+Copyright (C) 2025 Ning Wang
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+import importlib
+import inspect
+import warnings
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+from scipy.sparse import csr_matrix
+
+from piano import Composer
+from piano.core.config import build_config
+from piano.core.training_data import encode_covariates
+from piano.utils.covariates import encode_categorical_covariates
+
+# Expected values: the counterfactual encodings written out as literals, and latents and counterfactual counts compared
+# bit for bit with the Composer's calls.
+
+GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
+
+# The counts of the 8 cells (rows) and 4 genes of make_adata
+COUNTS = np.array([
+    [1, 0, 0, 3], [3, 1, 1, 2], [1, 0, 2, 3], [2, 0, 2, 3], [1, 1, 1, 0], [1, 2, 1, 0], [0, 1, 0, 0], [1, 0, 1, 1],
+], dtype=np.float32)
+GENES = ['gene_0', 'gene_1', 'gene_2', 'gene_3']
+# The warning of query_dataset for a query whose genes are not the training genes in their order
+GENE_SUBSET_WARNING = (
+    "adata has other genes than the model's, or another order: only the model's genes (var_names), in its order, are "
+    "used"
+)
+
+# Small explicit settings on the CPU, so the cases are cheap and the default network is not built
+SMALL = {
+    'n_hidden': 8, 'n_layers': 1, 'latent_size': 2, 'batch_size': 4, 'max_epochs': 1, 'memory_mode': 'CPU',
+    'compile_model': False, 'deterministic': False, 'early_stopping': False, 'outdir': None, 'random_seed': 3,
+}
+# PIANO mode with every kind of covariate: two categorical (int labels; str labels with the unlabeled value), one
+# continuous and one sparse continuous (int categories), which needs the SparseCPU memory mode
+ALL_COVARIATES = {
+    'categorical_covariate_keys': ['cls', 'tissue'], 'continuous_covariate_keys': ['age'],
+    'sparse_continuous_covariate_keys': [('drug', 'dose')], 'memory_mode': 'SparseCPU',
+}
+# The configurations whose latents are compared with the Composer's: PIANO, fast and exact scVI modes
+LATENT_CONFIGURATIONS = {
+    'piano': {'categorical_covariate_keys': ['cls', 'tissue'], 'continuous_covariate_keys': ['age']},
+    'scvi': {'mode': 'scvi', 'batch_key': 'batch', 'categorical_covariate_keys': ['cls']},
+    'scvi-exact': {'mode': 'scvi', 'exact': True, 'batch_key': 'batch', 'categorical_covariate_keys': ['cls']},
+}
+
+# The covariate columns of ALL_COVARIATES, in the network's order: cls ('1', '10', '2': labels sorted as str), tissue
+# ('x', 'y'; 'Unknown' is the unlabeled value), age, then drug's categories 1, 2, 3
+N_COLUMNS = 9
+
+
+# ---------------------------------------------------------------------------
+# Helpers: the module under test, a small AnnData, its Config and encodings, a Composer
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def inference():
+    """The module under test, imported here so that its absence fails only the tests that use it."""
+    return importlib.import_module('piano.core.inference')
+
+
+@pytest.fixture
+def no_gpu(monkeypatch):
+    """Pretend that no CUDA GPU is available, so the fallbacks are tested on GPU nodes too."""
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+
+
+def make_adata():
+    """COUNTS in X (CSR) with obs columns batch (a/b/c), cls (int), tissue (str with 'Unknown'), age, drug and dose."""
+    obs = pd.DataFrame({
+        'batch': np.array(['b', 'a', 'b', 'a', 'c', 'c', 'a', 'b'], dtype=object),
+        'cls': np.array([2, 10, 2, 10, 1, 1, 2, 10]),
+        'tissue': np.array(['x', 'Unknown', 'y', 'x', 'x', 'y', 'Unknown', 'x'], dtype=object),
+        'age': np.arange(8, dtype=np.float64),
+        'drug': np.array([3, 1, 3, 1, 2, 2, 3, 1]),
+        'dose': np.linspace(0.0, 1.0, 8),
+    }, index=[f'cell_{i}' for i in range(8)])
+    adata = ad.AnnData(X=csr_matrix(COUNTS), obs=obs)
+    adata.var_names = GENES
+    return adata
+
+
+def composer_defaults():
+    """The Composer's settings and their defaults (not adata, nor the removed keyword-only gene arguments)."""
+    parameters = inspect.signature(Composer.__init__).parameters.values()
+    return {
+        p.name: p.default for p in parameters
+        if p.name not in ('self', 'adata') and p.kind is not inspect.Parameter.KEYWORD_ONLY
+    }
+
+
+def make_config(**changes):
+    """The Config of a Composer on make_adata's 8 cells with SMALL settings and changes, from build_config."""
+    return build_config(8, **{**composer_defaults(), **SMALL, **changes})[0]
+
+
+def make_encodings(config):
+    """The encodings of make_adata for config, numbered as PIANO and fast scVI modes number them."""
+    return encode_covariates([make_adata()], config, encode_categorical_covariates)
+
+
+def make_composer(**changes):
+    """A Composer on make_adata with SMALL settings and changes, its model built (not trained)."""
+    composer = Composer(make_adata(), **{**SMALL, **changes})
+    composer.prepare_model()
+    return composer
+
+
+def loader_over(inference, composer, batch_size=3):
+    """An inference loader over make_adata as a query of composer, in its memory mode, without workers."""
+    # The Composer's own Config and Encodings: the comparisons with its outputs need its numbering of the categories
+    # (exact scVI mode numbers them in pandas' order)
+    memory_mode = composer._config.data.memory_mode
+    dataset = inference.query_dataset(make_adata(), memory_mode, composer._config, composer._encodings)
+    return inference.inference_loader(dataset, batch_size, memory_mode, 0)
+
+
+def cpu_query_dataset(inference, memory_mode='CPU'):
+    """make_adata as a query dataset in memory_mode, for a Config with SMALL settings (no covariates)."""
+    config = make_config(memory_mode=memory_mode)
+    return inference.query_dataset(make_adata(), memory_mode, config, make_encodings(config))
+
+
+def encoded(inference, covariates):
+    """The (mask, values) of covariates (a dict) for ALL_COVARIATES' encodings."""
+    return inference.counterfactual_mask_and_values(covariates, make_encodings(make_config(**ALL_COVARIATES)))
+
+
+def raised_message(call):
+    """The message of the ValueError that call() raises."""
+    with pytest.raises(ValueError) as error:
+        call()
+    return str(error.value)
+
+
+class RecordingNetwork:
+    """
+    A stand-in network that records torch's process-wide settings while it runs, and returns a fixed array: the
+    settings an inference function runs the network under are what a test can see of its contract.
+    """
+
+    def __init__(self):
+        self.settings = None
+        self.result = np.zeros((1, 1), dtype=np.float32)
+
+    def _record(self):
+        self.settings = {
+            'matmul_precision': torch.get_float32_matmul_precision(),
+            'cudnn_benchmark': torch.backends.cudnn.benchmark,
+        }
+        return self.result
+
+    def get_latent_representation(self, loader, mc_samples=0):
+        return self._record()
+
+    def get_counterfactuals(self, loader, mask=None, counterfactuals=None, mc_samples=0):
+        return self._record()
+
+
+@pytest.fixture
+def caller_settings():
+    """Set torch's matmul precision and cuDNN benchmark flag to values no Config uses, and restore them afterwards."""
+    precision, benchmark = torch.get_float32_matmul_precision(), torch.backends.cudnn.benchmark
+    torch.set_float32_matmul_precision('medium')
+    torch.backends.cudnn.benchmark = False
+    yield {'matmul_precision': 'medium', 'cudnn_benchmark': False}
+    torch.set_float32_matmul_precision(precision)
+    torch.backends.cudnn.benchmark = benchmark
+
+
+# ---------------------------------------------------------------------------
+# counterfactual_mask_and_values: the mask (0 where covariates replace a column) and the values put there
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('covariates, expected_mask, expected_values', [
+    # Nothing replaced: every column keeps the cells' own values
+    ({}, [1, 1, 1, 1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    # One label is one-hot; the int 10 matches the label '10'; a continuous value replaces its column
+    ({'cls': 10, 'age': 2.5}, [0, 0, 0, 1, 1, 0, 1, 1, 1], [0, 1, 0, 0, 0, 2.5, 0, 0, 0]),
+    # k labels get 1/k each; the unlabeled value is all zeros
+    ({'tissue': ['x', 'y']}, [1, 1, 1, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0.5, 0.5, 0, 0, 0, 0]),
+    ({'tissue': 'Unknown'}, [1, 1, 1, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ({'cls': ['1', 'Unknown']}, [0, 0, 0, 1, 1, 1, 1, 1, 1], [0.5, 0, 0, 0, 0, 0, 0, 0, 0]),
+    # A sparse continuous covariate: the given categories get their values, the others 0; None or {} sets all to 0
+    ({'drug': {3: 0.5, 1: 2}}, [1, 1, 1, 1, 1, 1, 0, 0, 0], [0, 0, 0, 0, 0, 0, 2, 0, 0.5]),
+    ({'drug': None}, [1, 1, 1, 1, 1, 1, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ({'drug': {}}, [1, 1, 1, 1, 1, 1, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0]),
+], ids=['nothing', 'one-label-and-continuous', 'two-labels', 'unlabeled', 'label-and-unlabeled', 'sparse',
+        'sparse-none', 'sparse-empty'])
+def test_counterfactual_mask_and_values_of_a_dict(covariates, expected_mask, expected_values, inference):
+    mask, values = encoded(inference, covariates)
+    assert mask.dtype == np.float32 and values.dtype == np.float32
+    np.testing.assert_array_equal(mask, np.float32(expected_mask))
+    np.testing.assert_array_equal(values, np.float32(expected_values))
+
+
+def test_marginal_categorical_values_equal_the_marginal_covariates(inference):
+    # covariates='marginal' (the encodings' marginal mask and values) is 'marginal' for every categorical key
+    encodings = make_encodings(make_config(**ALL_COVARIATES))
+    mask, values = inference.counterfactual_mask_and_values({'cls': 'marginal', 'tissue': 'marginal'}, encodings)
+    np.testing.assert_array_equal(mask, encodings.marginal_counterfactual_mask)
+    np.testing.assert_array_equal(values, encodings.marginal_counterfactual_values)
+    np.testing.assert_array_equal(values[:3], np.full(3, 1 / 3, dtype=np.float32))
+
+
+def test_counterfactual_mask_and_values_without_covariates(inference):
+    # No covariate columns: an empty mask and values, for a dict as for 'marginal'
+    encodings = make_encodings(make_config())
+    mask, values = inference.counterfactual_mask_and_values({}, encodings)
+    assert mask.shape == values.shape == (0,)
+    assert mask.dtype == values.dtype == np.float32
+    mask, values = inference.counterfactual_mask_and_values('marginal', encodings)
+    assert mask.shape == values.shape == (0,)
+    assert mask.dtype == values.dtype == np.float32
+
+
+def test_marginal_mask_and_values_are_the_encodings(inference):
+    # 'marginal' averages every categorical covariate over its categories and keeps the other covariates
+    encodings = make_encodings(make_config(**ALL_COVARIATES))
+    mask, values = inference.counterfactual_mask_and_values('marginal', encodings)
+    assert mask.dtype == np.float32 and values.dtype == np.float32
+    np.testing.assert_array_equal(mask, encodings.marginal_counterfactual_mask)
+    np.testing.assert_array_equal(values, encodings.marginal_counterfactual_values)
+
+
+@pytest.mark.parametrize('labels', [np.array(['x', 'y']), pd.Series(['x', 'y']), pd.Categorical(['x', 'y'])],
+                         ids=['numpy', 'series', 'categorical'])
+def test_counterfactual_labels_as_an_array_get_1_over_k_each(labels, inference):
+    # Behavior change: an array of several labels used to raise numpy's 'truth value of an array is ambiguous' error
+    mask, values = encoded(inference, {'tissue': labels})
+    np.testing.assert_array_equal(mask, np.float32([1, 1, 1, 0, 0, 1, 1, 1, 1]))
+    np.testing.assert_array_equal(values, np.float32([0, 0, 0, 0.5, 0.5, 0, 0, 0, 0]))
+
+
+def test_one_element_array_holding_marginal_is_the_label_marginal(inference):
+    # Behavior change: np.array(['marginal']) used to be the marginal; now it is the label, as ['marginal'] already was
+    expected = raised_message(lambda: encoded(inference, {'tissue': ['marginal']}))
+    assert expected.startswith("Invalid value 'marginal' for covariate 'tissue'")
+    assert raised_message(lambda: encoded(inference, {'tissue': np.array(['marginal'])})) == expected
+
+
+def test_composer_counterfactual_takes_labels_as_a_numpy_array():
+    # End to end: the same counts as the list of the same labels
+    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
+    np.testing.assert_array_equal(composer.get_counterfactual(covariates={'tissue': np.array(['x', 'y'])}),
+                                  composer.get_counterfactual(covariates={'tissue': ['x', 'y']}))
+
+
+def test_canonical_counterfactual_covariates_list_the_categorical_labels(inference):
+    # Each categorical covariate's labels become a list, read once; 'marginal' and the other covariates stay as given
+    config = make_config(**ALL_COVARIATES)
+    covariates = {'cls': (label for label in ['1', '2']), 'tissue': 'x', 'age': 1.5, 'drug': {3: 0.5}}
+    assert inference.canonical_counterfactual_covariates(covariates, config) == {
+        'cls': ['1', '2'], 'tissue': ['x'], 'age': 1.5, 'drug': {3: 0.5},
+    }
+    assert inference.canonical_counterfactual_covariates({'cls': 'marginal'}, config) == {'cls': 'marginal'}
+    for covariates in ['marginal', None]:
+        assert inference.canonical_counterfactual_covariates(covariates, config) == covariates
+
+
+def test_composer_counterfactual_takes_labels_as_a_generator():
+    # Behavior change: the missing-value check used up a generator, so the encoder's empty-list assert failed
+    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
+    np.testing.assert_array_equal(composer.get_counterfactual(covariates={'tissue': (t for t in ['x', 'y'])}),
+                                  composer.get_counterfactual(covariates={'tissue': ['x', 'y']}))
+
+
+def test_composer_counterfactual_with_a_0d_array_label_raises_a_value_error():
+    # Behavior change: a 0-dimensional array used to raise a bare TypeError ('iteration over a 0-d array')
+    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
+    message = raised_message(lambda: composer.get_counterfactual(covariates={'tissue': np.array('x')}))
+    assert message == (
+        "Categorical covariate 'tissue' got a 0-dimensional array (array('x', dtype='<U1')): pass the label itself, "
+        "e.g. value.item(), or a list of labels"
+    )
+
+
+def test_counterfactual_label_that_is_not_a_training_label_raises(inference):
+    message = raised_message(lambda: encoded(inference, {'cls': [1, 7]}))
+    assert message == (
+        "Invalid value '7' for covariate 'cls': use one of the training labels ['1', '10', '2'], a list of them, or "
+        "'marginal'"
+    )
+
+
+def test_unknown_sparse_category_raises(inference):
+    message = raised_message(lambda: encoded(inference, {'drug': {9: 0.5}}))
+    assert message == "Unknown category '9' for sparse continuous covariate 'drug': use a category seen in training"
+
+
+def test_non_numeric_sparse_value_raises(inference):
+    message = raised_message(lambda: encoded(inference, {'drug': {3: 'high'}}))
+    assert message == "Value for category '3' in 'drug' must be numeric, got high"
+
+
+# ---------------------------------------------------------------------------
+# check_counterfactual_covariates, check_mc_samples, check_unseen_values_not_used: raise before any data is read
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('covariates', ['marginal', None, {}, {'cls': '1', 'age': 0.0, 'drug': {3: 1.0}}])
+def test_check_counterfactual_covariates_passes(covariates, inference):
+    assert inference.check_counterfactual_covariates(covariates, make_config(**ALL_COVARIATES)) is None
+
+
+@pytest.mark.parametrize('covariates, expected', [
+    ('reconstruction', "covariates must be 'marginal', None or a dict mapping covariate keys to values, got "
+                       "'reconstruction'"),
+    (['cls'], "covariates must be 'marginal', None or a dict mapping covariate keys to values, got ['cls']"),
+    ({'nope': 1}, "Unknown covariate keys ['nope'] in covariates; valid keys are ['cls', 'tissue', 'age', 'drug']"),
+    ({'dose': 1.0}, "'dose' is the value column of sparse continuous covariate 'drug'; give counterfactual values as "
+                    "{'drug': {category: value}}"),
+    ({'cls': np.nan}, "Missing value in covariates for categorical covariate 'cls' (got nan): missing values are not "
+                      "labels; pass the unlabeled value 'Unknown' to mean 'no label'"),
+    # Several problems: the keys first, then missing values, then empty value lists
+    ({'nope': 1, 'cls': []}, "Unknown covariate keys ['nope'] in covariates; valid keys are ['cls', 'tissue', 'age', "
+                             "'drug']"),
+    ({'tissue': [], 'cls': [np.nan]}, "Missing value in covariates for categorical covariate 'cls' (got [nan]): "
+                                      "missing values are not labels; pass the unlabeled value 'Unknown' to mean "
+                                      "'no label'"),
+])
+def test_check_counterfactual_covariates_raises(covariates, expected, inference):
+    config = make_config(**ALL_COVARIATES)
+    assert raised_message(lambda: inference.check_counterfactual_covariates(covariates, config)) == expected
+
+
+def empty_values_error(got):
+    """The error for no values (an empty iterable) of categorical covariate cls, given as got (its repr)."""
+    return (
+        f"No values in covariates for categorical covariate 'cls' (got {got}): give a training label, a list of them, "
+        f"or 'marginal'"
+    )
+
+
+@pytest.mark.parametrize('values, got', [
+    ([], '[]'), ((), '()'), (np.array([], dtype=object), 'array([], dtype=object)'),
+], ids=['list', 'tuple', 'array'])
+def test_empty_categorical_values_raise_a_value_error(values, got, inference):
+    # Behavior change: no values (an empty list, tuple or array) used to fail an assert (AssertionError) after the data
+    # were loaded
+    config = make_config(**ALL_COVARIATES)
+    message = raised_message(lambda: inference.check_counterfactual_covariates({'cls': values}, config))
+    assert message == empty_values_error(got)
+
+
+def test_composer_counterfactual_with_empty_values_raises_a_value_error():
+    # The training cells and valid settings, so nothing else raises (the code before this check failed an assert in
+    # the encoder, after the dataset was built)
+    composer = make_composer(categorical_covariate_keys=['cls'])
+    message = raised_message(lambda: composer.get_counterfactual(covariates={'cls': []}))
+    assert message == empty_values_error('[]')
+
+
+def test_composer_counterfactual_with_empty_values_raises_before_reading_data():
+    # The query lacks the continuous covariate column and mc_samples is negative, which later checks refuse: the empty
+    # list is refused first, before the query is read
+    composer = make_composer(categorical_covariate_keys=['cls'], continuous_covariate_keys=['age'])
+    query = make_adata()
+    del query.obs['age']
+    message = raised_message(lambda: composer.get_counterfactual(query, covariates={'cls': []}, mc_samples=-1))
+    assert message == empty_values_error('[]')
+
+
+def test_composer_counterfactual_checks_covariates_before_mc_samples():
+    composer = make_composer(categorical_covariate_keys=['cls'])
+    message = raised_message(lambda: composer.get_counterfactual(covariates='bad', mc_samples=-1))
+    assert message == "covariates must be 'marginal', None or a dict mapping covariate keys to values, got 'bad'"
+
+
+@pytest.mark.parametrize('mc_samples', [0, 1, 5])
+def test_check_mc_samples_passes(mc_samples, inference):
+    assert inference.check_mc_samples(mc_samples) is None
+
+
+def test_check_mc_samples_raises(inference):
+    message = raised_message(lambda: inference.check_mc_samples(-1))
+    assert message == "mc_samples must be 0 (posterior mean) or a positive number of posterior draws, not -1"
+
+
+# The unseen query values of the cases below: categorical cls, sparse continuous drug
+UNSEEN_CLS = {'cls': {'99': 2}}
+UNSEEN_DRUG = {'drug': {7: 3}}
+CLS_UNSEEN_ERROR = (
+    "adata.obs column 'cls' of categorical_covariate_keys has values not seen in training ('99': 2 cells), and "
+    "covariates does not replace this covariate, so those cells would be decoded as unlabeled ('Unknown'), not as "
+    "their own category; pass covariates='marginal' or {'cls': <a training label, or 'marginal'>} to replace it, or "
+    "relabel those cells"
+)
+DRUG_UNSEEN_ERROR = (
+    "adata.obs column 'drug' of sparse_continuous_covariate_keys has values not seen in training (7: 3 cells), and "
+    "covariates does not replace this covariate, so those cells would be encoded as zeros in every column of it, i.e. "
+    "as untreated; pass covariates={'drug': {category: value}} or {'drug': {}} to replace it, or drop or relabel those "
+    "cells"
+)
+
+
+@pytest.mark.parametrize('unseen_categorical, unseen_sparse, covariates', [
+    ({}, {}, None),
+    (UNSEEN_CLS, {}, 'marginal'),  # 'marginal' replaces every categorical covariate
+    (UNSEEN_CLS, {}, {'cls': '1'}),
+    (UNSEEN_CLS, UNSEEN_DRUG, {'cls': 'marginal', 'drug': {}}),
+])
+def test_check_unseen_values_not_used_passes(unseen_categorical, unseen_sparse, covariates, inference):
+    config = make_config(**ALL_COVARIATES)
+    assert inference.check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, config) is None
+
+
+@pytest.mark.parametrize('unseen_categorical, unseen_sparse, covariates, expected', [
+    (UNSEEN_CLS, {}, None, CLS_UNSEEN_ERROR),
+    (UNSEEN_CLS, {}, {'age': 1.0}, CLS_UNSEEN_ERROR),
+    ({}, UNSEEN_DRUG, 'marginal', DRUG_UNSEEN_ERROR),  # 'marginal' keeps every sparse continuous covariate
+    (UNSEEN_CLS, UNSEEN_DRUG, None, DRUG_UNSEEN_ERROR),  # The sparse continuous covariates are checked first
+])
+def test_check_unseen_values_not_used_raises(unseen_categorical, unseen_sparse, covariates, expected, inference):
+    config = make_config(**ALL_COVARIATES)
+    message = raised_message(
+        lambda: inference.check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, config)
+    )
+    assert message == expected
+
+
+# ---------------------------------------------------------------------------
+# query_dataset, inference_memory_mode, inference_loader
+# ---------------------------------------------------------------------------
+def test_query_dataset_uses_the_training_genes_in_order(inference):
+    config = make_config()
+    query = make_adata()
+    query = query[:, query.var_names[::-1]].copy()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        dataset = inference.query_dataset(query, 'CPU', config, make_encodings(config))
+    assert [str(warning.message) for warning in record] == [GENE_SUBSET_WARNING]
+    # Without covariates the rows are the counts, in the training genes' order
+    np.testing.assert_array_equal(np.asarray(dataset[np.arange(8)].cpu()), COUNTS)
+
+
+@pytest.mark.parametrize('memory_mode, expected', [(None, 'SparseCPU'), ('cpu', 'CPU'), ('backed', 'backed')])
+def test_inference_memory_mode(memory_mode, expected, inference):
+    # None is the Config's memory mode; another is taken in any case
+    assert inference.inference_memory_mode(memory_mode, make_config(**ALL_COVARIATES)) == expected
+
+
+@pytest.mark.parametrize('memory_mode, fallback', [('GPU', 'CPU'), ('SparseGPU', 'SparseCPU')])
+def test_inference_memory_mode_falls_back_without_a_gpu(memory_mode, fallback, inference, no_gpu):
+    with pytest.warns(UserWarning, match=f"memory_mode='{memory_mode}' needs a CUDA GPU"):
+        assert inference.inference_memory_mode(memory_mode, make_config()) == fallback
+
+
+@pytest.mark.parametrize('num_workers, memory_mode, expected', [
+    (4, 'GPU', 0), (4, 'SparseGPU', 0), (0, 'GPU', 0), (4, 'CPU', 4), (4, 'SparseCPU', 4), (4, 'backed', 4),
+    (0, 'CPU', 0),
+])
+def test_inference_loader_workers(num_workers, memory_mode, expected, inference):
+    # GPU memory modes hold CUDA tensors, which worker processes cannot use. The loader is only built, not read, so a
+    # CPU dataset serves every memory mode
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        loader = inference.inference_loader(cpu_query_dataset(inference), 3, memory_mode, num_workers)
+    assert loader.num_workers == expected
+
+
+def test_inference_loader_warns_of_workers_in_a_gpu_memory_mode(inference):
+    with pytest.warns(UserWarning, match="using num_workers=0 for this call instead of num_workers=4"):
+        inference.inference_loader(cpu_query_dataset(inference), 3, 'GPU', 4)
+
+
+def test_inference_loader_reads_every_cell_once_in_order(inference):
+    dataset = cpu_query_dataset(inference)
+    loader = inference.inference_loader(dataset, 3, 'CPU', 0)
+    batches = [batch.cpu().numpy() for batch in loader]
+    # Minibatches of batch_size, the last one smaller (not dropped), in the cells' order (not shuffled)
+    assert [len(batch) for batch in batches] == [3, 3, 2]
+    np.testing.assert_array_equal(np.vstack(batches), np.asarray(dataset[np.arange(8)].cpu()))
+
+
+def test_inference_loader_keeps_workers_in_a_cpu_memory_mode(inference):
+    dataset = cpu_query_dataset(inference)
+    assert inference.inference_loader(dataset, 3, 'CPU', 2).num_workers == 2
+
+
+@GPU
+def test_inference_loader_uses_no_workers_in_a_gpu_memory_mode(inference):
+    dataset = cpu_query_dataset(inference, 'GPU')
+    with pytest.warns(UserWarning, match='num_workers=0'):
+        assert inference.inference_loader(dataset, 3, 'GPU', 2).num_workers == 0
+
+
+# ---------------------------------------------------------------------------
+# latent_representation, counterfactual_counts: the network's outputs, under the Config's torch settings
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('mc_samples', [0, 2])
+@pytest.mark.parametrize('name', list(LATENT_CONFIGURATIONS))
+def test_latent_representation_equals_the_composers(name, mc_samples, inference):
+    composer = make_composer(**LATENT_CONFIGURATIONS[name])
+    # The same draws for mc_samples > 0: the global generator is seeded before each call
+    torch.manual_seed(0)
+    expected = composer.get_latent_representation(make_adata(), batch_size=3, mc_samples=mc_samples)
+    torch.manual_seed(0)
+    latents = inference.latent_representation(composer.model, loader_over(inference, composer), composer._config,
+                                              mc_samples)
+    assert latents.dtype == np.float32 and latents.shape == (8, SMALL['latent_size'])
+    np.testing.assert_array_equal(latents, expected)
+
+
+@pytest.mark.parametrize('settings, covariates, mc_samples', [
+    (LATENT_CONFIGURATIONS['piano'], 'marginal', 0),
+    (LATENT_CONFIGURATIONS['piano'], None, 0),
+    (LATENT_CONFIGURATIONS['piano'], {'cls': '10', 'age': 1.5}, 0),
+    (LATENT_CONFIGURATIONS['piano'], {'tissue': ['x', 'Unknown']}, 0),
+    (LATENT_CONFIGURATIONS['piano'], {'cls': '10', 'age': 1.5}, 2),
+    (ALL_COVARIATES, {'drug': {3: 0.5}, 'cls': ['1', '2']}, 0),
+], ids=['marginal', 'reconstruction', 'one-label-and-continuous', 'labels', 'sampled', 'sparse'])
+def test_counterfactual_counts_equal_the_composers(settings, covariates, mc_samples, inference):
+    composer = make_composer(**settings)
+    # The same draws for mc_samples > 0: the global generator is seeded before each call
+    torch.manual_seed(0)
+    expected = composer.get_counterfactual(make_adata(), covariates=covariates, batch_size=3, mc_samples=mc_samples)
+    mask, values = None, None  # A reconstruction decodes the cells' own covariates
+    if covariates is not None:
+        mask, values = inference.counterfactual_mask_and_values(covariates, composer._encodings)
+    torch.manual_seed(0)
+    counts = inference.counterfactual_counts(composer.model, loader_over(inference, composer), composer._config, mask,
+                                             values, mc_samples)
+    assert counts.shape == (8, len(GENES))
+    np.testing.assert_array_equal(counts, expected)
+
+
+# Counterfactuals run inside the implementation's inference context, as latents do; no front end reaches the exact scVI
+# counterfactual case yet (scVI mode has no counterfactuals), so that case pins the function's contract
+@pytest.mark.parametrize('function', ['latents', 'counterfactuals'])
+@pytest.mark.parametrize('name, precision, expected', [
+    # PIANO mode with matmul_precision given (not its default 'high'): config's value is used
+    ('piano', 'highest', {'matmul_precision': 'highest', 'cudnn_benchmark': False}),
+    ('piano', 'high', {'matmul_precision': 'high', 'cudnn_benchmark': False}),
+    # Exact scVI mode infers with scvi-tools' settings: cuDNN benchmark on
+    ('scvi-exact', 'highest', {'matmul_precision': 'highest', 'cudnn_benchmark': True}),
+])
+def test_inference_runs_under_the_config_settings_and_restores_the_callers(function, name, precision, expected,
+                                                                           inference, caller_settings):
+    config = make_config(**LATENT_CONFIGURATIONS[name], matmul_precision=precision)
+    network = RecordingNetwork()
+    if function == 'latents':
+        result = inference.latent_representation(network, [], config, 0)
+    else:
+        result = inference.counterfactual_counts(network, [], config, None, None, 0)
+    assert result is network.result
+    assert network.settings == expected
+    assert torch.get_float32_matmul_precision() == caller_settings['matmul_precision']
+    assert torch.backends.cudnn.benchmark == caller_settings['cudnn_benchmark']
+
+
+# ---------------------------------------------------------------------------
+# The Composer's inference end to end: its note
+# ---------------------------------------------------------------------------
+def test_composer_counterfactual_note(capsys):
+    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
+    capsys.readouterr()
+    composer.get_counterfactual(covariates={'cls': '1'})
+    assert 'Retrieving counterfactual gene counts with shape (8, 4)' in capsys.readouterr().out

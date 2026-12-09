@@ -26,7 +26,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
-from piano.core.training_data import query_dataset
+from piano.core.inference import query_dataset
 from piano.utils.data import AnnDataset, ConcatAnnDataset, TensorBatchSampler
 
 CLASS_SIZES = {'x': 200, 'y': 80, 'z': 20}  # Uneven so a cap of 50 trims x and y but not z

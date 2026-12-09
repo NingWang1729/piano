@@ -16,6 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import importlib
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -62,10 +64,17 @@ def pianist(tmp_path_factory):
     return pianist
 
 
+def encode(pianist, covariates):
+    """The (mask, values) get_counterfactual uses in place of the cells' covariates (piano.core.inference)."""
+    # Imported here, so that before piano.core.inference only the tests that use it fail
+    inference = importlib.import_module('piano.core.inference')
+    return inference.counterfactual_mask_and_values(covariates, pianist._encodings)
+
+
 def assert_same_encoding(pianist, covariates, string_covariates):
     # The counterfactual covariates given as numbers or bools are encoded exactly as their string labels
-    mask, counterfactuals = pianist._encode_counterfactual_covariates(covariates)
-    string_mask, string_counterfactuals = pianist._encode_counterfactual_covariates(string_covariates)
+    mask, counterfactuals = encode(pianist, covariates)
+    string_mask, string_counterfactuals = encode(pianist, string_covariates)
     np.testing.assert_array_equal(mask, string_mask)
     np.testing.assert_array_equal(counterfactuals, string_counterfactuals)
 
@@ -96,7 +105,7 @@ def test_non_string_values_in_get_counterfactual(pianist):
 
 def test_one_hot_encoding_of_integer_value(pianist):
     # The donor block comes first; donor 20 is the second of the sorted labels '10', '20', '30'
-    mask, counterfactuals = pianist._encode_counterfactual_covariates({'donor': 20})
+    mask, counterfactuals = encode(pianist, {'donor': 20})
     np.testing.assert_array_equal(mask[:len(DONORS)], [0, 0, 0])
     np.testing.assert_array_equal(counterfactuals[:len(DONORS)], [0, 1, 0])
 
@@ -105,21 +114,21 @@ def test_one_hot_encoding_of_integer_value(pianist):
 def test_value_that_is_not_a_label_raises_with_valid_labels(pianist, value, printed):
     # Values that really are not labels still raise, showing the value as matched, and the message lists the valid labels
     with pytest.raises(ValueError, match=f"Invalid value '{printed}' for covariate 'donor'") as error:
-        pianist._encode_counterfactual_covariates({'donor': value})
+        encode(pianist, {'donor': value})
     for label in DONORS:
         assert f"'{label}'" in str(error.value), f"label {label} missing from: {error.value}"
 
 
 def test_string_values_marginal_and_unlabeled_unchanged(pianist):
     # String labels, 'marginal' and the unlabeled value keep working on columns built from non-strings
-    mask, counterfactuals = pianist._encode_counterfactual_covariates({'donor': '30'})
+    mask, counterfactuals = encode(pianist, {'donor': '30'})
     np.testing.assert_array_equal(mask[:len(DONORS)], [0, 0, 0])
     np.testing.assert_array_equal(counterfactuals[:len(DONORS)], [0, 0, 1])
 
-    counterfactuals = pianist._encode_counterfactual_covariates({'donor': 'marginal'})[1]
+    counterfactuals = encode(pianist, {'donor': 'marginal'})[1]
     np.testing.assert_array_equal(counterfactuals[:len(DONORS)], np.full(len(DONORS), 1 / len(DONORS), dtype=np.float32))
 
-    counterfactuals = pianist._encode_counterfactual_covariates({'donor': 'Unknown'})[1]
+    counterfactuals = encode(pianist, {'donor': 'Unknown'})[1]
     np.testing.assert_array_equal(counterfactuals[:len(DONORS)], [0, 0, 0])
 
     assert pianist.get_counterfactual(covariates='marginal').shape == (N_CELLS, N_GENES)

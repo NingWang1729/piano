@@ -21,22 +21,17 @@ import inspect
 import io
 import pickle
 import sys
-from collections.abc import Iterable
 from dataclasses import fields, replace
-from typing import Iterable, Literal, Union, List
+from typing import Literal, Union, List
 
 import anndata as ad
-import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import DataLoader
 
 from piano._warnings import warn
 from piano.models.base_models import Etude
-from piano.utils.data import TensorBatchSampler
 from piano.core.adata_checks import (
-    categorical_argument, check_adata_memory_mode, check_is_anndata, check_query_adata, check_settings_fit_cells,
-    check_training_adatas, format_unseen_values, query_obs,
+    check_is_anndata, check_query_adata, check_settings_fit_cells, check_training_adatas, query_obs,
     unseen_categorical_values, unseen_sparse_categories, warn_unseen_categorical_values, warn_unseen_sparse_categories,
 )
 from piano.core.config import (
@@ -48,7 +43,11 @@ from piano.core.config import MATMUL_PRECISIONS, MODES, PIANO_DEFAULTS  # noqa: 
 from piano.core.devices import (
     LOAD_MEMORY_MODE_FALLBACK_WARNING, MEMORY_MODE_FALLBACK_WARNING, available_device, available_memory_mode,
     canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device, has_cpu_fallback,
-    inference_num_workers,
+)
+from piano.core.inference import (
+    check_counterfactual_covariates, check_mc_samples, check_unseen_values_not_used, counterfactual_counts,
+    counterfactual_mask_and_values, inference_loader, inference_memory_mode, latent_representation,
+    canonical_counterfactual_covariates, query_dataset,
 )
 from piano.core.model_factory import build_network, model_implementation
 # Re-exported for users, who import it from here (a public name of piano.utils.composer in piano 0.2)
@@ -56,9 +55,9 @@ from piano.core.model_factory import DEFAULT_INFERENCE_BATCH_SIZE  # noqa: F401
 from piano.core.random_state import loader_generator, seed_everything, seed_worker
 # Re-exported for users, as the signature comment below cites it here (its own module is package-private)
 from piano.core.scvi_mode import SCVI_DEFAULTS  # noqa: F401
-from piano.core.torch_settings import matmul_precision, set_deterministic
+from piano.core.torch_settings import set_deterministic
 from piano.core.trainer import Trainer, TrainingRun
-from piano.core.training_data import TrainingData, encode_covariates, query_dataset, sampler_device
+from piano.core.training_data import TrainingData, encode_covariates
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
@@ -398,8 +397,9 @@ class Composer():
         settings = {name: value for name, value in locals().items() if name not in ('self', 'adata')}
         _check_no_removed_gene_arguments({name: settings.pop(name) for name in REMOVED_GENE_ARGUMENTS})
         adatas = self._get_adata_list(adata)
-        # The memory mode this machine can use: without a CUDA GPU, a GPU memory mode falls back with a warning, before
-        # the settings are checked (num_workers is checked against the memory mode used)
+        # The training memory mode (piano.core.devices), one this machine can use: without a CUDA GPU, a GPU memory mode
+        # falls back with a warning, before the settings are checked (num_workers is checked against the memory mode
+        # used)
         memory_mode = available_memory_mode(canonical_memory_mode(memory_mode), MEMORY_MODE_FALLBACK_WARNING)
         # Every setting, checked by value alone, with the mode's defaults for those left as None. The creation notes
         # are warned after the AnnData checks below, so a creation that fails a data check does not warn first
@@ -675,8 +675,9 @@ class Composer():
         :param adata: AnnData whose cells to embed, which gives exactly its own cells. None (default) gives the cells of
             all training AnnDatas, concatenated in the order they were passed to the Composer, in any memory_mode. None is
             not available after Composer.save/load or on a copy of a Composer, which do not keep the training AnnDatas.
-        :param memory_mode: Memory mode for the data. Default (None) uses the Composer's memory mode. Without a CUDA GPU,
-            'GPU' and 'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning. 'GPU' and 'SparseGPU' use 0 DataLoader
+        :param memory_mode: The inference memory mode, where this call's cells are read from (see piano.core.devices).
+            Default (None) uses the Composer's memory mode, the training memory mode. Without a CUDA GPU, 'GPU' and
+            'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning. 'GPU' and 'SparseGPU' use 0 DataLoader
             workers for this call, with a warning if the Composer has num_workers > 0.
         :param batch_size: Cells per minibatch. None (default): 4096, or in exact scVI mode 128, scvi-tools' own, as the
             minibatch size can change the float bits of the results (another size may not be bit-identical).
@@ -710,8 +711,8 @@ class Composer():
         if batch_size is None:
             batch_size = model_implementation(self._config.model).inference_batch_size
         self._warn_untrained_model()
-        self._check_mc_samples(mc_samples)
-        memory_mode = self._get_inference_memory_mode(memory_mode)
+        check_mc_samples(mc_samples)
+        memory_mode = inference_memory_mode(memory_mode, self._config)
         if adata is not None:
             # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
             check_query_adata(adata, self._config, self.var_names, memory_mode)
@@ -728,37 +729,18 @@ class Composer():
                 "latent representation does not use covariates, so it is not affected",
             )
 
-        adataset = self._inference_dataset(adata, memory_mode)
-        adata_loader = DataLoader(
-            adataset, batch_size=None, num_workers=inference_num_workers(self.num_workers, memory_mode),
-            sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
-        )
-        # Only the model's passes run matmuls, inside the implementation's context (exact scVI mode: scvi-tools' cuDNN
-        # settings, as its inference runs after training)
-        with matmul_precision(self.matmul_precision), model_implementation(self._config.model).inference_context():
-            latent_space = self.model.get_latent_representation(
-                adata_loader, mc_samples=mc_samples,
-            )
+        dataset = self._inference_dataset(adata, memory_mode)
+        loader = inference_loader(dataset, batch_size, memory_mode, self.num_workers)
+        latent_space = latent_representation(self.model, loader, self._config, mc_samples)
         print(f'Retrieving latent space with shape {latent_space.shape}', flush=True)
 
         return latent_space
 
-    def _get_inference_memory_mode(self, memory_mode):
-        """
-        Return the memory mode to use for the memory_mode passed to get_latent_representation or get_counterfactual:
-        None gives the Composer's memory mode, which was already resolved for this machine when the Composer was created or
-        loaded; any other value is canonicalized and, without a CUDA GPU, falls back as at Composer creation (see
-        devices.available_memory_mode).
-        """
-        if memory_mode is None:
-            return self.memory_mode
-        return available_memory_mode(canonical_memory_mode(memory_mode), MEMORY_MODE_FALLBACK_WARNING)
-
     def _check_model_is_ready(self):
         """
-        Raise if this Composer has no model, so get_latent_representation and get_counterfactual fail before any feature
-        initialization or dataset building. The model is None until prepare_model(), and Composer.load keeps it None for
-        a Composer that was saved before training.
+        Raise if this Composer has no model, so get_latent_representation and get_counterfactual fail before any dataset
+        is built. The model is None until prepare_model(), and Composer.load keeps it None for a Composer that was saved
+        before training.
         """
         if self.model is None:
             raise ValueError(
@@ -780,38 +762,6 @@ class Composer():
                 "with train() (or run_pipeline()), or load trained weights with load_model(model_checkpoint_path) or "
                 "Composer.load(path, model_checkpoint_path=...)"
             )
-
-    @staticmethod
-    def _check_mc_samples(mc_samples):
-        """Raise unless mc_samples is 0 (use each cell's posterior mean) or a positive number of posterior draws."""
-        if mc_samples < 0:
-            raise ValueError(f"mc_samples must be 0 (posterior mean) or a positive number of posterior draws, not {mc_samples}")
-
-    def _check_unseen_categorical_values_not_used(self, unseen, covariates):
-        """
-        Raise if the counterfactual would decode cells with a categorical value not seen in training (unseen, from
-        unseen_categorical_values). The decoder would see those cells as unlabeled, not as their own category.
-
-        This happens for each column that covariates leaves as it is: covariates=None, or a dict without that column.
-        It does not happen with covariates='marginal' (which replaces every categorical covariate) or a dict that sets
-        the column, since the cells' own values are then not used.
-        """
-        if covariates == 'marginal':
-            replaced_columns = set(self.categorical_covariate_keys)
-        else:
-            replaced_columns = set(covariates) if isinstance(covariates, dict) else set()
-        problems = []
-        for column, unseen_values in unseen.items():
-            if column in replaced_columns:
-                continue
-            problems.append(
-                f"adata.obs {format_unseen_values(column, unseen_values, categorical_argument(self._config, column))}, "
-                f"and covariates does not replace this covariate, so those cells would be decoded as unlabeled "
-                f"('{self.unlabeled}'), not as their own category; pass covariates='marginal' or "
-                f"{{'{column}': <a training label, or 'marginal'>}} to replace it, or relabel those cells"
-            )
-        if problems:
-            raise ValueError('; '.join(problems))
 
     def get_counterfactual(
         self,
@@ -838,7 +788,8 @@ class Composer():
                     - One value can be specified (treated as one-hot encoded where that value is set to 1, and all others set to 0).
                       The unlabeled value (e.g. 'Unknown') sets all values to 0, as for unlabeled cells in training.
                       A missing value (NaN, None, pd.NA) is not a label and raises: pass the unlabeled value instead.
-                    - Multiple can be specified (each value specified set to 1/k, for k total specified, and all others set to 0).
+                    - Multiple can be specified (each value specified set to 1/k, for k total specified, and all others set to 0),
+                      as a list, tuple, numpy array, pandas Series or other iterable (e.g. a generator, read once).
                     - 'marginal', where every possible value is set to 1/n, for all n total possible covariate values for the given covariate.
                     Values are matched to the training labels as strings, so a column of integers, floats or bools can be
                     given 1, 1.0 or True as well as '1', '1.0' or 'True'.
@@ -862,25 +813,27 @@ class Composer():
         :type covariates: Union[Literal['marginal'], dict, None]
         :param batch_size: Number of cells to compute at once
         :type batch_size: int
-        :param memory_mode: Memory mode for sampler. Default (None) uses same memory mode as Composer. Without a CUDA GPU,
-            'GPU' and 'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning. 'GPU' and 'SparseGPU' use 0 DataLoader
+        :param memory_mode: The inference memory mode, where this call's cells are read from (see piano.core.devices).
+            Default (None) uses the Composer's memory mode, the training memory mode. Without a CUDA GPU, 'GPU' and
+            'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a warning. 'GPU' and 'SparseGPU' use 0 DataLoader
             workers for this call, with a warning if the Composer has num_workers > 0.
         :type memory_mode: Union[Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'] | None]
         :param mc_samples: 0 (default) decodes each cell's posterior mean, so counterfactuals are deterministic. A positive
             number averages the expected counts decoded from that many random draws from each cell's posterior (one draw
             for 1).
         :type mc_samples: int
-        :raises ValueError: If covariates is not one of the above, or names a key that is not a covariate of this Composer,
-            or gives a categorical value that is not a training label or is a missing value (NaN, None, pd.NA; pass the
-            unlabeled value instead); if mc_samples is negative; if adata is None on a
-            Composer rebuilt by Composer.load or copied, or has no cells; if a categorical covariate column of adata is
-            missing; if a continuous covariate column is missing, not numeric or not finite; if a sparse continuous
-            covariate column is missing, or its value column is not numeric or not finite; or if a sparse continuous
-            covariate category column has values not seen in training and covariates keeps that covariate (None,
-            'marginal', or a dict without that category column; a dict that replaces it only warns); or if a categorical
-            covariate column has values not seen in training and covariates keeps that covariate (None, or a dict
-            without that column; 'marginal' and a dict that replaces it only warn); or if the Composer has no model
-            (model is None: prepare_model(), train() or Composer.load never built one).
+        :raises ValueError: If covariates is not one of the above, or names a key that is not a covariate of this
+            Composer, or gives a categorical value that is not a training label or is a missing value (NaN, None, pd.NA;
+            pass the unlabeled value instead), or is a 0-dimensional array, or no values (an empty list, tuple or
+            array); if mc_samples is negative; if adata is None on a Composer rebuilt by Composer.load or copied, or has
+            no cells; if a categorical covariate column of adata is missing; if a continuous covariate column is
+            missing, not numeric or not finite; if a sparse continuous covariate column is missing, or its value column
+            is not numeric or not finite; or if a sparse continuous covariate category column has values not seen in
+            training and covariates keeps that covariate (None, 'marginal', or a dict without that category column; a
+            dict that replaces it only warns); or if a categorical covariate column has values not seen in training and
+            covariates keeps that covariate (None, or a dict without that column; 'marginal' and a dict that replaces it
+            only warn); or if the Composer has no model (model is None: prepare_model(), train() or Composer.load never
+            built one).
         :raises NotImplementedError: In scVI mode (mode='scvi'), which has no counterfactuals yet.
 
         Warns (UserWarning) once per categorical covariate column of adata with missing values (NaN, None, pd.NA), which
@@ -899,248 +852,38 @@ class Composer():
             )
         self._check_model_is_ready()  # First: nothing below can succeed without a model
         self._warn_untrained_model()
-        self._check_counterfactual_covariates(covariates)  # Before loading data, so typos fail fast
-        self._check_mc_samples(mc_samples)
-        memory_mode = self._get_inference_memory_mode(memory_mode)
+        # Each categorical covariate's labels as a list, read once: a generator would be used up by the first check
+        covariates = canonical_counterfactual_covariates(covariates, self._config)
+        check_counterfactual_covariates(covariates, self._config)  # Before loading data, so typos fail fast
+        check_mc_samples(mc_samples)
+        memory_mode = inference_memory_mode(memory_mode, self._config)
         check_sparse_continuous_covariate_keys(self.sparse_continuous_covariate_keys, memory_mode)  # The decoder needs the covariates the model was trained with
         if adata is not None:
             # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
             check_query_adata(adata, self._config, self.var_names, memory_mode)
-            unseen = unseen_sparse_categories(adata, self._config, self._encodings)
+            unseen_sparse = unseen_sparse_categories(adata, self._config, self._encodings)
             unseen_categorical = unseen_categorical_values(query_obs(adata, memory_mode), self._config, self._encodings)
-            # Both checks raise before any warning, and before the query dataset is built (e.g. copied to the GPU)
-            self._check_unseen_sparse_categories_not_used(unseen, covariates)
-            self._check_unseen_categorical_values_not_used(unseen_categorical, covariates)
+            # Raise before any warning, and before the query dataset is built (e.g. copied to the GPU)
+            check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, self._config)
             warn_unseen_sparse_categories(
-                unseen, "their original category is replaced by the counterfactual values in covariates, so it is not used",
+                unseen_sparse,
+                "their original category is replaced by the counterfactual values in covariates, so it is not used",
             )
             warn_unseen_categorical_values(
                 unseen_categorical, self._config,
                 "their original value is replaced by the counterfactual values in covariates, so it is not used",
             )
 
-        adataset = self._inference_dataset(adata, memory_mode)
-        adata_loader = DataLoader(
-            adataset, batch_size=None, num_workers=inference_num_workers(self.num_workers, memory_mode),
-            sampler=self._get_sampler(adataset, batch_size=batch_size, samples_per_class=None, shuffle=False, drop_last=False, memory_mode=memory_mode),
-        )
-        mask, counterfactuals = None, None  # Get reconstruction if covariates set to None
-        if covariates == 'marginal':
-            mask, counterfactuals = self.categorical_mask, self.counterfactual_covariates
-        elif isinstance(covariates, dict):
-            mask, counterfactuals = self._encode_counterfactual_covariates(covariates)
-        # Only the model's passes run matmuls
-        with matmul_precision(self.matmul_precision):
-            counterfactual_counts = self.model.get_counterfactuals(
-                adata_loader, mask=mask, counterfactuals=counterfactuals, mc_samples=mc_samples,
-            )
-        print(f'Retrieving counterfactual gene counts with shape {counterfactual_counts.shape}', flush=True)
+        dataset = self._inference_dataset(adata, memory_mode)
+        loader = inference_loader(dataset, batch_size, memory_mode, self.num_workers)
+        # covariates=None decodes the cells' own covariates (a reconstruction): no mask and values
+        mask, values = None, None
+        if covariates is not None:
+            mask, values = counterfactual_mask_and_values(covariates, self._encodings)
+        counts = counterfactual_counts(self.model, loader, self._config, mask, values, mc_samples)
+        print(f'Retrieving counterfactual gene counts with shape {counts.shape}', flush=True)
 
-        return counterfactual_counts
-
-    def _check_unseen_sparse_categories_not_used(self, unseen, covariates):
-        """
-        Raise if a column of unseen (from unseen_sparse_categories) keeps the cells' original covariate: covariates
-        is None, 'marginal' (which averages categorical covariates only) or a dict without that column, as in
-        _encode_counterfactual_covariates. Those cells would be decoded as untreated.
-        """
-        # Only a dict naming the category column replaces it; None and 'marginal' keep every sparse covariate
-        replaced_columns = covariates.keys() if isinstance(covariates, dict) else ()
-        problems = []
-        for column, unseen_values in unseen.items():
-            if column in replaced_columns:
-                continue
-            problems.append(
-                f"adata.obs {format_unseen_values(column, unseen_values)}, and covariates does not replace this "
-                f"covariate, so those cells would be encoded as zeros in every column of it, i.e. as untreated; pass "
-                f"covariates={{'{column}': {{category: value}}}} or {{'{column}': {{}}}} to replace it, or drop or "
-                f"relabel those cells"
-            )
-        if problems:
-            raise ValueError('; '.join(problems))
-
-    def _check_counterfactual_covariates(self, covariates):
-        """
-        Raise if covariates is not 'marginal', None or a dict, since anything else used to return a reconstruction silently.
-        """
-        if isinstance(covariates, dict):
-            self._check_counterfactual_covariate_keys(covariates)
-            self._check_counterfactual_categorical_values_not_missing(covariates)
-        elif not (covariates is None or (isinstance(covariates, str) and covariates == 'marginal')):
-            raise ValueError(
-                f"covariates must be 'marginal', None or a dict mapping covariate keys to values, got {covariates!r}"
-            )
-
-    def _check_counterfactual_covariate_keys(self, covariates_dict):
-        """
-        Raise if a key of covariates_dict is not a covariate of this Composer, since unknown keys used to be ignored silently.
-        Sparse continuous covariates are keyed by their category column; their value column is not a valid key.
-        """
-        category_columns = [category_column for (category_column, _) in self.sparse_continuous_covariate_keys]
-        valid_keys = list(self.categorical_covariate_keys) + list(self.continuous_covariate_keys) + category_columns
-        for (category_column, value_column) in self.sparse_continuous_covariate_keys:
-            if value_column in covariates_dict and value_column not in valid_keys:
-                raise ValueError(
-                    f"'{value_column}' is the value column of sparse continuous covariate '{category_column}'; "
-                    f"give counterfactual values as {{'{category_column}': {{category: value}}}}"
-                )
-        unknown_keys = [key for key in covariates_dict if key not in valid_keys]
-        if unknown_keys:
-            raise ValueError(f"Unknown covariate keys {unknown_keys} in covariates; valid keys are {valid_keys}")
-
-    def _check_counterfactual_categorical_values_not_missing(self, covariates_dict):
-        """
-        Raise if a categorical covariate in covariates_dict is given a missing value (NaN, None, pd.NA), alone or in a
-        list. Missing values are not labels: they used to be matched as the strings 'nan' or 'None' (or fail with a bare
-        TypeError for pd.NA), so the user is told to pass the unlabeled value to mean 'no label'.
-        """
-        for key in self.categorical_covariate_keys:
-            if key not in covariates_dict:
-                continue
-            value = covariates_dict[key]
-            # Treat one value as a list of one, as _encode_counterfactual_categorical does
-            if isinstance(value, Iterable) and not isinstance(value, (str, bytes)):
-                values = list(value)
-            else:
-                values = [value]
-            # pd.isna is only asked about scalars, since it is elementwise for arrays
-            if any(pd.api.types.is_scalar(v) and pd.isna(v) for v in values):
-                raise ValueError(
-                    f"Missing value in covariates for categorical covariate '{key}' (got {value!r}): missing values are "
-                    f"not labels; pass the unlabeled value '{self.unlabeled}' to mean 'no label'"
-                )
-
-    def _encode_counterfactual_covariates(self, covariates_dict):
-        """
-        This function creates a mask, which is multiplied with the original covariates to select which original values to keep.
-        The counterfactual covariates matrix is added to the masked original covariates to produce the final covariates matrix.
-        Covariate keys not specified in the covariates_dict are not updated, in which case the original covariate values are used.
-            I.e., covariates_used = original_covariates * mask + counterfactual_covariates * (1 - mask)
-            Note: the current implementation sets counterfactual_covariates that are NOT changed to 0s, so multiplying by (1 - mask) is a no-op.
-
-        For a given categorical covariate key, there are three options supported:
-            - One value can be specified (treated as one-hot encoded where that value is set to 1, and all others set to 0).
-              The unlabeled value (e.g. 'Unknown') sets all values to 0, as for unlabeled cells in training.
-            - Multiple can be specified (each value specified set to 1/k, for k total specified, and all others set to 0).
-            - 'marginal', where every possible value is set to 1/n, for all n total possible covariate values for the given covariate.
-        For a given continuous covariate key, one value can be specified to replace the original covariate value.
-        For a given sparse continuous covariate key, dictionary of category:value mappings or None can be specified.
-            For each category, the corresponding value will be assigned to that category in the encoding.
-            If an empty dict or None is passed in, all values for the sparse continuous covariate key will be set to 0.
-            Example 1:
-                'drug': {'A': 0.05}, # Assigns value for one drug, other drugs set to 0
-            Example 2:
-                'drug': {'A': 0.05, 'B': 0.5}, # Assigns values for multiple drugs, unassigned are set to 0
-            Example 3:
-                'drug': {}, # Assigns 0.0s for all drugs
-            Example 4:
-                'drug': None, # Assigns 0.0s for all drugs
-            Sparse continuous covariate keys enable large datasets with sparsely encoded continuous covariates to save memory, such as if only one drug at a time is used per sample.
-        """
-        mask_blocks = []
-        counterfactual_blocks = []
-
-        # Create blocks for each categorical key
-        for key in self.categorical_covariate_keys:
-            n_categories = max(self.obs_encoding_dict[key].values()) + 1
-            mask_block = np.ones(n_categories, dtype=np.float32)  # Ones due to default of keeping original value when multiplying by mask
-            replacement_block = np.zeros(n_categories, dtype=np.float32)  # Zeros due to default addition to original after masking
-
-            if key in covariates_dict:  # Update with counterfactual covariate values iff specified in covariates_dict
-                mask_block[:] = 0.0  # Mask out original covariate values if replacing with counterfactuals
-                replacement_block = self._encode_counterfactual_categorical(key, covariates_dict[key])
-
-            mask_blocks.append(mask_block)
-            counterfactual_blocks.append(replacement_block)
-
-        # Create blocks for each continuous key
-        for key in self.continuous_covariate_keys:
-            mask_block = np.ones(1, dtype=np.float32)  # Ones due to default of keeping original value when multiplying by mask
-            replacement_block = np.zeros(1, dtype=np.float32)  # Zeros due to default addition to original after masking
-
-            if key in covariates_dict:  # Update with counterfactual covariate values iff specified in covariates_dict
-                mask_block[0] = 0.0
-                replacement_block[0] = covariates_dict[key]
-
-            mask_blocks.append(mask_block)
-            counterfactual_blocks.append(replacement_block)
-
-        # Create blocks for each sparse continuous key
-        for (category_column, value_column) in self.sparse_continuous_covariate_keys:
-            # Implementation details: self.sparse_continuous_covariate_keys is a list of pairs (category column, value column); the dict maps the category column to (n_categories, encoding_dict)
-            n_categories, encoding_dict = self.sparse_continuous_covariates_dict[category_column]
-            mask_block = np.ones(n_categories, dtype=np.float32)
-            replacement_block = np.zeros(n_categories, dtype=np.float32)
-
-            if category_column in covariates_dict:  # Update with counterfactual covariate values iff specified in covariates_dict
-                values_dict = covariates_dict[category_column]
-                mask_block[:] = 0.0  # Mask out original covariate values if replacing with counterfactuals
-
-                # Update counterfactual covariate block based on input value(s)
-                if values_dict is None:
-                    values_dict = {}
-                for category in values_dict:
-                    if category not in encoding_dict:
-                        raise ValueError(
-                            f"No encoding for sparse continuous covariate '{category}' found! Please ensure this sparse continuous covariate was encoded during training."
-                        )
-                    try:
-                        value = float(values_dict[category])
-                    except (TypeError, ValueError):
-                        raise ValueError(
-                            f"Value for category '{category}' in '{category_column}' must be numeric, got {values_dict[category]}"
-                        )
-                    replacement_block[encoding_dict[category]] = value  # Replace original value with counterfactual
-            mask_blocks.append(mask_block)
-            counterfactual_blocks.append(replacement_block)
-
-        # A model without covariates has no blocks: an empty mask and counterfactuals, as covariates='marginal' gives it
-        # (np.concatenate refuses an empty list)
-        empty = np.zeros(0, dtype=np.float32)
-        mask = np.concatenate([empty, *mask_blocks])
-        counterfactuals = np.concatenate([empty, *counterfactual_blocks])
-        assert mask.shape[0] == self.n_total_covariate_dims
-        assert counterfactuals.shape[0] == self.n_total_covariate_dims
-
-        return mask, counterfactuals
-
-    def _encode_counterfactual_categorical(self, key, value):
-        """
-        Encode the counterfactual value(s) of one categorical covariate as the block of covariate values used in its place.
-        One value is one-hot encoded; k values are each set to 1/k; 'marginal' sets all n values to 1/n.
-        The unlabeled value (e.g. 'Unknown') is encoded as all zeros, as unlabeled cells are in training.
-        Values are matched to the training labels by str(value), as the labels were built, so 1, 1.0 or True match
-        the labels '1', '1.0' or 'True'.
-        """
-        encoding_dict = self.obs_encoding_dict[key]
-        n_categories = max(encoding_dict.values()) + 1
-        if value == 'marginal':
-            return np.full(n_categories, 1.0 / n_categories, dtype=np.float32)  # Marginalize over all n possible values
-
-        # Treat one value as a list of one, so both share the encoding below
-        if isinstance(value, Iterable) and not isinstance(value, (str, bytes)):
-            values = value
-        else:
-            values = [value]
-        # Training labels are stored as str(value) (encode_categorical_covariates), so match values by the same string;
-        # remove duplicates after the conversion (e.g. 1 and '1'), preserving order
-        labels = list(dict.fromkeys(str(v) for v in values))
-        k = len(labels)
-        assert k > 0, f"ERROR: Cannot specify empty list of categorical covariates for covariate: {key}"
-
-        replacement_block = np.zeros(n_categories, dtype=np.float32)
-        for label in labels:
-            if label not in encoding_dict:
-                valid_labels = sorted(name for name, code in encoding_dict.items() if code >= 0)
-                raise ValueError(
-                    f"Invalid value '{label}' for covariate '{key}': use one of the training labels {valid_labels}, "
-                    f"a list of them, or 'marginal'"
-                )
-            if encoding_dict[label] < 0:
-                continue  # The unlabeled value (encoded -1) is all zeros, as for unlabeled cells in training
-            replacement_block[encoding_dict[label]] = 1.0 / k  # Marginalize over k specified values (one-hot if k = 1)
-
-        return replacement_block
+        return counts
 
     def set_determinism(self, deterministic: bool = None, random_seed: int = None):
         """
@@ -1190,7 +933,7 @@ class Composer():
         data_config = self._config.data
         self._data.prepare_adatas(data_config.layer, data_config.copy_adata, data_config.memory_mode)
         self._data.drop_dataset()
-        self._data.set_memory_mode(data_config.memory_mode)
+        self._data.set_training_memory_mode(data_config.memory_mode)
         self.prepared_data = False
 
     def initialize_features(self):
@@ -1216,8 +959,8 @@ class Composer():
 
     def prepare_data(self):
         """
-        Build the training dataset in the Composer's memory mode, once: it is kept, and later calls return it until
-        initialize_features (or new training AnnDatas) makes it stale.
+        Build the training dataset in the training memory mode (the Composer's memory_mode; see piano.core.devices),
+        once: it is kept, and later calls return it until initialize_features (or new training AnnDatas) makes it stale.
         """
         if not self.initialized_features:
             print("Warning: Features not initialized. Calling self.initialize_features()")
@@ -1293,9 +1036,10 @@ class Composer():
           covariates. On a Composer without training AnnDatas (loaded by Composer.load, or a copy) the checks against
           them (cells and memory mode) are not run; the cells are checked again when train() starts.
         - Everything is checked before anything changes, so a call that raises leaves the Composer as it was.
-        - memory_mode is taken in any case and, without a CUDA GPU, a GPU memory mode falls back to the CPU one with a
-          warning, as at creation. It cannot change after prepare_data() (which built the training data in the old memory
-          mode), nor to or from 'backed' after initialize_features() (which kept other AnnDatas for backed mode).
+        - memory_mode, the training memory mode (piano.core.devices), is taken in any case and, without a CUDA GPU, a
+          GPU memory mode falls back to the CPU one with a warning, as at creation. It cannot change after
+          prepare_data() (which built the training data in the old training memory mode), nor to or from 'backed' after
+          initialize_features() (which kept other AnnDatas for backed mode).
         - device: a CUDA device without a GPU falls back to the CPU, with a warning, as in Composer.load; a CUDA index
           this machine does not have raises a ValueError. A built model moves to the new device, also after
           prepare_data() (a GPU memory mode keeps its data on the GPU and moves each batch to the device). With
@@ -1340,16 +1084,15 @@ class Composer():
         config = self._config.replace(**changes)
         if self._data is not None:
             self._check_settings_fit_cells(config)
-            for index, adata in enumerate(self.adata):
-                check_adata_memory_mode(adata, index, config.data.memory_mode)
+            self._data.check_memory_mode(config.data.memory_mode)
         return config
 
     def _set_config(self, config):
-        """Set the Composer's Config, already checked; the training data follow a new memory mode."""
+        """Set the Composer's Config, already checked; the training data follow a new training memory mode."""
         changes_memory_mode = config.data.memory_mode != self.memory_mode
         self._config = config
         if changes_memory_mode and self._data is not None:
-            self._data.set_memory_mode(config.data.memory_mode)
+            self._data.set_training_memory_mode(config.data.memory_mode)
 
     def _check_training_device(self, device):
         """
@@ -1372,9 +1115,10 @@ class Composer():
 
     def _check_training_settings_order(self, new_memory_mode):
         """
-        Raise if new_memory_mode changes the memory mode after a pipeline step that fixed it: the training dataset
-        (prepare_data) is built in one memory mode, and initialize_features keeps other AnnDatas for backed mode than for
-        the in-memory ones. The device may change at any time: training moves each batch to the device.
+        Raise if new_memory_mode changes the training memory mode (piano.core.devices) after a pipeline step that fixed
+        it: the training dataset (prepare_data) is built in one training memory mode, and initialize_features keeps
+        other AnnDatas for backed mode than for the in-memory ones. The device may change at any time: training moves
+        each batch to the device.
         """
         if new_memory_mode != self.memory_mode and self._has_training_dataset():
             raise ValueError(
@@ -1483,32 +1227,19 @@ class Composer():
     # ======================
     def _inference_dataset(self, adata, memory_mode):
         """
-        The dataset get_latent_representation and get_counterfactual run on, in memory_mode: over the training
-        AnnDatas if adata is None (_training_dataset), else over query adata, which the caller has already checked with
-        check_query_adata (query_dataset).
+        The dataset get_latent_representation and get_counterfactual run on, in memory_mode: over query adata, which the
+        caller has already checked with check_query_adata (query_dataset), or over the training AnnDatas if adata is
+        None (TrainingData.inference_dataset: the kept training dataset if it is kept in memory_mode, else a new one);
+        reusing the kept one prints a note.
+        The callers checked that the model exists, so the features it was built for are initialized.
         """
-        if not self.initialized_features:
-            print("Warning: Features not initialized. Calling self.initialize_features()")
-            self.initialize_features()
-        if adata is None:
-            return self._training_dataset(memory_mode)
-        return query_dataset(adata, memory_mode, self._config, self._encodings)
-
-    def _training_dataset(self, memory_mode):
-        """
-        Dataset over all training AnnDatas, in the order passed, for memory_mode. The training dataset is reused in the
-        training memory mode; otherwise a new dataset is built on each call rather than keeping a second copy (or
-        keeping one before prepare_data).
-        """
+        if adata is not None:
+            return query_dataset(adata, memory_mode, self._config, self._encodings)
         self._check_training_adata_kept()
-        if memory_mode == self.memory_mode and self._has_training_dataset():
-            print(f"Loading train adataset")
-            return self.train_adataset
-
-        # Only the memory mode is checked again: the counts were checked when the Composer was created
-        for index, adata in enumerate(self.adata):
-            check_adata_memory_mode(adata, index, memory_mode)
-        return self._data.build_dataset(memory_mode, self._config, self._encodings)
+        dataset = self._data.inference_dataset(memory_mode, self._config, self._encodings)
+        if dataset is self.train_adataset:
+            print("Loading train adataset")
+        return dataset
 
     def _check_training_adata_kept(self):
         """Raise if this Composer has no training AnnDatas, so that adata=None has no cells to use."""
@@ -1519,26 +1250,6 @@ class Composer():
                 "This Composer holds no training AnnData: Composer.save/load and copies of a Composer do not keep it; "
                 "pass adata to get_latent_representation / get_counterfactual"
             )
-
-    def _get_sampler(
-        self,
-        adataset,
-        batch_size: int = 128,
-        samples_per_class = None,
-        shuffle: bool = False,
-        drop_last: bool = False,
-        memory_mode: Literal['GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'] = None,
-    ):
-        if memory_mode is None:
-            memory_mode = self.memory_mode
-        return TensorBatchSampler(
-            adataset,
-            batch_size=batch_size,
-            device=sampler_device(memory_mode),
-            shuffle=shuffle,
-            drop_last=drop_last,
-            samples_per_class=samples_per_class,
-        )
 
 
 # The settings configure_training takes (all its arguments but self)
@@ -1611,10 +1322,10 @@ ENCODING_ATTRIBUTES = {
     'obs_decoding_dict': (lambda encodings: encodings.decoding, dict),
     'sparse_continuous_covariates_dict': (lambda encodings: encodings.sparse, dict),
     'counterfactual_categorical_covariates': (
-        lambda encodings: encodings.counterfactual_covariates[:encodings.n_categorical_dims], lambda: None,
+        lambda encodings: encodings.marginal_counterfactual_values[:encodings.n_categorical_dims], lambda: None,
     ),
-    'counterfactual_covariates': (lambda encodings: encodings.counterfactual_covariates, lambda: None),
-    'categorical_mask': (lambda encodings: encodings.categorical_mask, lambda: None),
+    'counterfactual_covariates': (lambda encodings: encodings.marginal_counterfactual_values, lambda: None),
+    'categorical_mask': (lambda encodings: encodings.marginal_counterfactual_mask, lambda: None),
     'input_size': (lambda encodings: len(encodings.var_names), None),
     'n_categorical_covariate_dims': (lambda encodings: encodings.n_categorical_dims, None),
     'n_continuous_covariate_dims': (lambda encodings: encodings.n_continuous_dims, None),
