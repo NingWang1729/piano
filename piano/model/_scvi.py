@@ -50,13 +50,19 @@ class SCVI(_VAEModel):
     left as they were (before CUDA starts, torch keeps the model's CUDA seed for when it does). Nothing is written into
     the AnnData and no files are written (see train's checkpoint_dir).
 
+    A cell whose value of batch_key or of a categorical covariate is 'Unknown' (this exact string, case-sensitive) has
+    no label for that covariate: the covariate is all zeros for it. A missing value (NaN, None, pd.NA) is encoded the
+    same way, with a warning. At inference, labels not seen in training are encoded as zeros too, with a warning.
+    exact=True refuses both 'Unknown' and missing values: scvi-tools treats them differently.
+
     :param adata: An AnnData with raw counts, or a list of AnnDatas with the same genes (PIANO extension; exact=True
         needs one).
     :param layer: The layer holding the raw counts; None: X.
     :param batch_key: The batch column of obs; None: all cells in one batch.
     :param labels_key: Accepted for scvi-tools scripts; it has no effect here (warns).
     :param size_factor_key: Only None (NotImplementedError otherwise).
-    :param categorical_covariate_keys: Other categorical covariates (obs columns).
+    :param categorical_covariate_keys: Other categorical covariates (obs columns). 'Unknown' and missing values: no
+        label, see above.
     :param continuous_covariate_keys: Continuous covariates (obs columns, raw values).
     :param n_hidden: Units per hidden layer.
     :param n_latent: Latent dimensions.

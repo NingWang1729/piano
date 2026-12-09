@@ -77,11 +77,16 @@ class PIANO(_VAEModel):
     piano.model.SCVI: nothing is written into the AnnData and no files are written. history is None: PIANO's training
     keeps no per-epoch metrics.
 
+    A cell whose value of batch_key or of a categorical covariate is 'Unknown' (this exact string, case-sensitive) has
+    no label for that covariate: the covariate is all zeros for it. A missing value (NaN, None, pd.NA) is encoded the
+    same way, with a warning. At inference, labels not seen in training are encoded as zeros too, with a warning.
+
     :param adata: An AnnData with raw counts, or a list of AnnDatas with the same genes.
     :param layer: The layer holding the raw counts; None: X.
     :param batch_key: The batch column of obs, used as the first categorical covariate; None: none. Also listed in
         categorical_covariate_keys, it is used once, first, with a warning.
-    :param categorical_covariate_keys: Other categorical covariates (obs columns).
+    :param categorical_covariate_keys: Other categorical covariates (obs columns). 'Unknown' and missing values: no
+        label, see above.
     :param continuous_covariate_keys: Continuous covariates (obs columns).
     :param sparse_continuous_covariate_keys: Sparse continuous covariates, (category column, value column) pairs; need
         memory_mode='SparseCPU'.

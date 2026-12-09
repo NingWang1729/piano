@@ -98,8 +98,7 @@ def check_exact_categorical_labels(adatas, config):
                 raise ValueError(
                     f"exact=True needs a label for every cell, but obs column '{column}' has missing values or the "
                     f"unlabeled value '{unlabeled}' (as a value or a category), which scvi-tools treats differently: "
-                    f"fill them with a category of their own (or, if '{unlabeled}' is a real category, pass another "
-                    f"unlabeled)"
+                    f"fill them with a category of their own, or rename a real category named '{unlabeled}'"
                 )
 
 
@@ -280,8 +279,8 @@ def warn_missing_categorical_values(adata, index, config):
         n_missing = int(adata.obs[column].isna().sum())
         if n_missing > 0:
             warn(
-                f"adata {index}.obs['{column}'] has {n_missing} missing values, encoded as unlabeled "
-                f"('{unlabeled}'): fill them with '{unlabeled}' to silence this"
+                f"adata {index}.obs['{column}'] has {n_missing} missing values, encoded as "
+                f"'{unlabeled}' (no label): fill them with '{unlabeled}' to silence this"
             )
 
 

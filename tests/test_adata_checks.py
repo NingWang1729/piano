@@ -199,14 +199,14 @@ TRAINING_ERRORS = [
     ('exact_missing_label', lambda: [make_adata(batch=[None] + ['a', 'b'] * 5 + ['a'])], EXACT, ValueError,
      "exact=True needs a label for every cell, but obs column 'batch' has missing values or the unlabeled value "
      "'Unknown' (as a value or a category), which scvi-tools treats differently: fill them with a category of their "
-     "own (or, if 'Unknown' is a real category, pass another unlabeled)"),
+     "own, or rename a real category named 'Unknown'"),
 ]
 
 # (case, training AnnDatas, settings, today's warning)
 TRAINING_WARNINGS = [
     ('missing_values', lambda: [make_adata(batch=[None, None] + ['a', 'b'] * 5)], {},
-     "adata 0.obs['batch'] has 2 missing values, encoded as unlabeled ('Unknown'): fill them with 'Unknown' to "
-     "silence this"),
+     "adata 0.obs['batch'] has 2 missing values, encoded as 'Unknown' (no label): fill them with 'Unknown' "
+     "to silence this"),
     ('mixed_int_float', lambda: [make_adata(batch=[1, 2.0] * 6)], {},
      "adata 0.obs['batch'] is a categorical covariate that mixes int and float values (e.g. 1 and 2.0): equal values "
      "such as 1 and 1.0 share one category, labelled as the value seen first; convert the column to one type (e.g. all "
