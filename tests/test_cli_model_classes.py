@@ -59,9 +59,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
-from piano.utils.composer import PIANO_DEFAULTS
-# scVI mode's defaults as piano.core.config holds them (it does before and after scvi_mode moved into piano.core)
-from piano.core.config import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
+from piano.core.config import EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS
 from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, training_settings
 from test_cli_scvi_mode import write_adata as write_small_adata
 from test_cli_scvi_mode import without_rapids_env

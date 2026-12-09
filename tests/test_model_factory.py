@@ -16,7 +16,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import inspect
 import random
 from contextlib import nullcontext
 
@@ -38,6 +37,7 @@ from piano.core.training_data import encode_covariates
 from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
+from settings_helpers import config_arguments
 
 # Networks are compared bit for bit with a reference built directly from the module class, with literal sizes, under a
 # CPU generator seeded as a seeded build seeds it.
@@ -181,22 +181,10 @@ def make_adata():
     return adata
 
 
-def composer_defaults():
-    """
-    The Composer's argument defaults, by name: every setting (not adata, nor the removed keyword-only gene
-    arguments).
-    """
-    parameters = inspect.signature(Composer.__init__).parameters.values()
-    return {
-        p.name: p.default for p in parameters
-        if p.name not in ('self', 'adata') and p.kind is not inspect.Parameter.KEYWORD_ONLY
-    }
-
-
 def make_config(name):
-    """The Config of a Composer on make_adata() for configuration name with SMALL settings."""
+    """Return the Config of a model on make_adata() for configuration name with SMALL settings."""
     settings, _, _ = CONFIGURATIONS[name]
-    return build_config(8, **{**composer_defaults(), **SMALL, **settings})[0]
+    return build_config(8, **config_arguments(**{**SMALL, **settings}))[0]
 
 
 def make_inputs(name):

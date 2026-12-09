@@ -27,7 +27,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
-from piano.utils.composer import PIANO_DEFAULTS
+from piano.core.config import PIANO_DEFAULTS
 from test_cli_scvi_mode import (
     CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, cli_args, run_cli, training_settings, write_adata,
 )

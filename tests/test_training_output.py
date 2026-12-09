@@ -24,7 +24,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # Composer) is in test_model_class_training_output.py and test_model_class_save_load.py.
 
 import dataclasses
-import inspect
 import io
 import re
 
@@ -39,6 +38,7 @@ from piano import Composer
 from piano.core.config import Config, OutputConfig, build_config
 from piano.core.training_output import (CheckpointFiles, epoch_label, format_piano_losses, format_scvi_losses,
                                         minibatches, note, write_epoch_line)
+from settings_helpers import config_arguments
 
 N_CELLS = 200
 N_GENES = 30
@@ -74,12 +74,9 @@ def make_composer(mode='piano', **kwargs):
     return Composer(make_adata(), mode=mode, **COVARIATES[mode], **{**SMALL, 'outdir': None, **kwargs})
 
 
-def composer_config():
-    """The Config a small PIANO Composer is created with (build_config with the Composer's argument defaults)."""
-    parameters = inspect.signature(Composer.__init__).parameters.values()
-    defaults = {p.name: p.default for p in parameters
-                if p.name not in ('self', 'adata') and p.kind is not inspect.Parameter.KEYWORD_ONLY}
-    config, _ = build_config(N_CELLS, **{**defaults, **COVARIATES['piano'], **SMALL, 'outdir': None})
+def small_piano_config():
+    """Return the Config of a small PIANO-mode model, from build_config, with the output settings' field defaults."""
+    config, _ = build_config(N_CELLS, **config_arguments(**COVARIATES['piano'], **SMALL))
     return config
 
 
@@ -107,7 +104,7 @@ def same_weights(saved, network):
 # ---------------------------------------------------------------------------
 def test_new_config_has_the_composer_output_settings():
     # A Composer's Config holds the Composer's per-call output, as the plain Composer always printed and wrote
-    config = composer_config()
+    config = small_piano_config()
     for name, value in COMPOSER_OUTPUT.items():
         assert getattr(config.output, name) == value, name
     # They are fields of the output group, with the Composer's values as their defaults
@@ -116,7 +113,7 @@ def test_new_config_has_the_composer_output_settings():
 
 
 def test_replace_sets_a_calls_output_settings_and_leaves_the_config():
-    config = composer_config()
+    config = small_piano_config()
     output = model_class_output()
     replaced = config.replace(**{name: getattr(output, name) for name in COMPOSER_OUTPUT})
 
@@ -140,7 +137,7 @@ INVALID_OUTPUT = {
 @pytest.mark.parametrize('name', INVALID_OUTPUT)
 def test_per_call_output_settings_are_checked(name):
     value = INVALID_OUTPUT[name]
-    config = composer_config()
+    config = small_piano_config()
     with pytest.raises(ValueError, match=name) as raised:
         config.replace(**{name: value})
     assert repr(value) in str(raised.value)
@@ -155,7 +152,7 @@ def test_epoch_line_format_error_lists_the_formats():
 
 
 def test_per_call_output_settings_round_trip_as_plain_values():
-    config = composer_config().replace(epoch_line_format='model class', checkpoint_subfolder=None,
+    config = small_piano_config().replace(epoch_line_format='model class', checkpoint_subfolder=None,
                                        show_minibatch_progress=False)
     assert Config.from_dict(config.as_dict()) == config
 

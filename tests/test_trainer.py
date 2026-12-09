@@ -194,12 +194,39 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
     return StoppingPlan
 
 
-def training_run(pianist):
+def composer_training_run(pianist):
     """
     The prepared Composer's training run, with its own output settings and the epoch lines on stdout: the one place
-    that names the Composer internals building it (other test files import it).
+    that names the Composer internals building it (other test files import it until their tests leave the Composer).
     """
     return pianist._training_run()
+
+
+class StopBeforeFitting(Exception):
+    """Raised in place of training, once the training run a model's train() call built is captured."""
+
+
+def training_run(model, **train_kwargs):
+    """
+    Return the TrainingRun that model.train(**train_kwargs) hands to the Trainer, without training.
+
+    The model's data, network and settings are prepared as for training, so the run holds this call's settings
+    (run.config), network and dataset. Other test files import it.
+    """
+    captured = []
+
+    # The one private hook of these tests: the model classes train through piano.model._base's Trainer, which this
+    # replaces for the call by a stand-in that keeps the run and stops. A renamed or moved Trainer fails here loudly
+    class CapturingTrainer:
+        def __init__(self, run, plan_class, early_stopping_metric):
+            captured.append(run)
+            raise StopBeforeFitting
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr('piano.model._base.Trainer', CapturingTrainer)
+        with pytest.raises(StopBeforeFitting):
+            model.train(**train_kwargs)
+    return captured[0]
 
 
 def call_at_each_epoch_end(monkeypatch, plan_name, callback):
@@ -222,7 +249,7 @@ def call_at_each_epoch_end(monkeypatch, plan_name, callback):
 def fit(pianist, plan_class):
     """Run the Trainer on the prepared Composer's training run with plan_class; return the Trainer and its result."""
     Trainer = trainer_api()[0]
-    trainer = Trainer(training_run(pianist), plan_class, 'ref')
+    trainer = Trainer(composer_training_run(pianist), plan_class, 'ref')
     return trainer, trainer.fit()
 
 
@@ -248,6 +275,21 @@ def index_of_line(lines, pattern):
 # ---------------------------------------------------------------------------
 # The Trainer and a plan's hooks
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize('class_name', ['PIANO', 'SCVI'])
+def test_training_run_holds_the_calls_settings_and_the_models_network(class_name):
+    # The run training_run captures (for the tests that use it) is that of the call: its settings and the model's own
+    # network, with nothing trained
+    covariates = {'PIANO': {'categorical_covariate_keys': ['batch']}, 'SCVI': {'batch_key': 'batch'}}[class_name]
+    model = getattr(piano.model, class_name)(make_adata(), n_hidden=16, n_layers=1, n_latent=4, compile_model=False,
+                                             **covariates)
+
+    run = training_run(model, max_epochs=3, batch_size=32, accelerator='cpu')
+
+    assert (run.config.training.max_epochs, run.config.training.batch_size) == (3, 32)
+    assert run.network is model.module
+    assert not model.is_trained
+
+
 def test_trainer_calls_the_plan_hooks_in_order(tmp_path):
     pianist = prepared_composer(tmp_path, max_epochs=2)
     n_batches = math.ceil(N_CELLS / BATCH_SIZE)

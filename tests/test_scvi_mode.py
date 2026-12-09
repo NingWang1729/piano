@@ -30,7 +30,7 @@ from scipy.sparse import csr_matrix
 from piano import Composer
 from piano.models import EtudeSCVI
 from piano.core.config import scvi_max_epochs
-from test_trainer import training_run
+from test_trainer import composer_training_run
 
 N_CELLS = 200
 N_GENES = 50
@@ -511,7 +511,7 @@ def test_optimizer_has_scvi_settings(tmp_path):
     pianist.prepare_data()
     pianist.prepare_model()
     from piano.core.training_plans import ScviTrainingPlan  # Here, so this file is collected where it does not exist
-    optimizer = ScviTrainingPlan(training_run(pianist), 'ref').optimizer()
+    optimizer = ScviTrainingPlan(composer_training_run(pianist), 'ref').optimizer()
     assert isinstance(optimizer, torch.optim.Adam) and not isinstance(optimizer, torch.optim.AdamW)
     group = optimizer.param_groups[0]
     assert (group['lr'], group['eps'], group['weight_decay']) == (3e-3, 0.01, 1e-6)

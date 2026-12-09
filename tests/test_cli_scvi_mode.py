@@ -30,10 +30,9 @@ import pytest
 from scipy.sparse import csr_matrix
 
 from piano import Composer
-from piano.utils.composer import PIANO_DEFAULTS
+from piano.core.config import PIANO_DEFAULTS, SCVI_DEFAULTS, scvi_max_epochs
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES
 # scVI mode's defaults and epoch rule as piano.core.config holds them (it does before and after scvi_mode moved)
-from piano.core.config import SCVI_DEFAULTS, scvi_max_epochs
 
 N_CELLS = 200
 N_GENES = 30

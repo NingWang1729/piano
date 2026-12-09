@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import copy
-import inspect
 import io
 import pickle
 import warnings
@@ -35,6 +34,7 @@ from piano.core.config import build_config
 from piano.core.training_data import Encodings, TrainingData, encode_covariates, make_dataset, sampler_device
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 from piano.utils.data import AnnDataset, BackedAnnDataset, SparseCPUAnnDataset
+from settings_helpers import config_arguments
 
 # Expected values are those of the code before piano.core.training_data, written out as literals.
 
@@ -143,18 +143,9 @@ def write_backed(adata, tmp_path):
     return ad.read_h5ad(path, backed='r')
 
 
-def composer_defaults():
-    """The Composer's argument defaults, by name: every setting (not adata, nor the removed keyword-only gene arguments)."""
-    parameters = inspect.signature(Composer.__init__).parameters.values()
-    return {
-        p.name: p.default for p in parameters
-        if p.name not in ('self', 'adata') and p.kind is not inspect.Parameter.KEYWORD_ONLY
-    }
-
-
 def make_config(n_cells=8, **changes):
-    """The Config of a Composer on n_cells cells with SMALL settings and changes, from build_config."""
-    return build_config(n_cells, **{**composer_defaults(), **SMALL, **changes})[0]
+    """Return the Config of a model on n_cells cells with SMALL settings and changes, from build_config."""
+    return build_config(n_cells, **config_arguments(**{**SMALL, **changes}))[0]
 
 
 def make_composer(adata, **changes):

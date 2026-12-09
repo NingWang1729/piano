@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import importlib
-import inspect
 import warnings
 
 import anndata as ad
@@ -31,6 +30,7 @@ from piano import Composer
 from piano.core.config import build_config
 from piano.core.training_data import encode_covariates
 from piano.utils.covariates import encode_categorical_covariates
+from settings_helpers import config_arguments
 
 # Expected values: the counterfactual encodings written out as literals, and latents and counterfactual counts compared
 # bit for bit with the Composer's calls.
@@ -101,18 +101,9 @@ def make_adata():
     return adata
 
 
-def composer_defaults():
-    """The Composer's settings and their defaults (not adata, nor the removed keyword-only gene arguments)."""
-    parameters = inspect.signature(Composer.__init__).parameters.values()
-    return {
-        p.name: p.default for p in parameters
-        if p.name not in ('self', 'adata') and p.kind is not inspect.Parameter.KEYWORD_ONLY
-    }
-
-
 def make_config(**changes):
-    """The Config of a Composer on make_adata's 8 cells with SMALL settings and changes, from build_config."""
-    return build_config(8, **{**composer_defaults(), **SMALL, **changes})[0]
+    """Return the Config of a model on make_adata's 8 cells with SMALL settings and changes, from build_config."""
+    return build_config(8, **config_arguments(**{**SMALL, **changes}))[0]
 
 
 def make_encodings(config):

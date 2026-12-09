@@ -24,7 +24,7 @@ from scipy.sparse import csr_matrix
 
 from piano import Composer
 from piano.utils.data import TensorBatchSampler
-from test_trainer import training_run
+from test_trainer import composer_training_run
 
 CLASS_SIZES = {'x': 200, 'y': 80, 'z': 20}  # Uneven, so a cap of 50 cells per class trims x and y but not z
 N_GENES = 50
@@ -74,7 +74,7 @@ def test_epoch_counts_follow_the_sampler(stratified, drop_last, expected):
     pianist.prepare_data()
     pianist.prepare_model(**pianist.model_kwargs)
     from piano.core.training_plans import PianoTrainingPlan  # Here, so this file is collected where it does not exist
-    plan = PianoTrainingPlan(training_run(pianist), 'ref')
+    plan = PianoTrainingPlan(composer_training_run(pianist), 'ref')
     setup = plan.setup()
     # Previously these came from the total cell count, so stratified epochs were counted as 300 cells
     assert (plan.n_batches, plan.n_cells) == expected

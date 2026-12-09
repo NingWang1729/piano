@@ -36,8 +36,7 @@ import torch
 
 import piano
 import piano.model
-from piano import Composer
-from piano.utils.composer import PIANO_DEFAULTS
+from piano.core.config import PIANO_DEFAULTS
 
 # Above 512, PIANO's default batch size, so that train() with its default batch size has a minibatch per epoch (PIANO
 # drops an epoch's last incomplete minibatch)
@@ -179,9 +178,8 @@ def test_batch_key_also_in_categorical_covariate_keys_warns_and_is_used_once(cat
 # Defaults
 # ---------------------------------------------------------------------------
 def test_constructor_defaults_are_piano_mode_defaults():
-    # The network is 3 x 256 with 32 latent dimensions; the other settings are those of a Composer in PIANO mode
+    # The network is 3 x 256 with 32 latent dimensions; the other settings are PIANO mode's
     parameters = inspect.signature(piano.model.PIANO).parameters
-    composer_parameters = inspect.signature(Composer).parameters
     defaults = {key: parameters[key].default for key in parameters}
 
     network = {key: value for key, value in DEFAULT_NETWORK.items() if key != 'n_latent'}
@@ -191,11 +189,11 @@ def test_constructor_defaults_are_piano_mode_defaults():
     for key in ['latent_size', 'distribution', 'n_latent', 'gene_likelihood']:
         assert defaults[key] is None, key
     settings = piano.model.PIANO(make_adata(), batch_key='batch', **SMALL_SETUP).settings
-    assert settings['latent_size'] == DEFAULT_NETWORK['n_latent']
-    assert settings['distribution'] == composer_parameters['distribution'].default
+    assert (settings['latent_size'], settings['distribution']) == (DEFAULT_NETWORK['n_latent'], 'nb')
     assert defaults['matmul_precision'] == PIANO_DEFAULTS['matmul_precision']
-    for key in ['dropout_rate', 'parameterization']:
-        assert defaults[key] == composer_parameters[key].default, key
+    # PIANO mode's values of the settings PIANO_DEFAULTS leaves out, pinned
+    pinned = {'dropout_rate': 0.1, 'parameterization': 'ksi-psi'}
+    assert {key: defaults[key] for key in pinned} == pinned
     for key in ['layer', 'batch_key', 'categorical_covariate_keys', 'continuous_covariate_keys',
                 'sparse_continuous_covariate_keys', 'stratify_column', 'samples_per_class']:
         assert defaults[key] is None, key
@@ -236,19 +234,18 @@ def test_train_max_epochs_defaults_to_piano_mode():
     assert not np.array_equal(default, latent(PIANO_DEFAULTS['max_epochs'] - 1))
 
 
-# Each training setting of plan_kwargs, the value a PIANO-mode Composer uses by default, and another valid value. The KL
-# defaults are read from PIANO_DEFAULTS, not pinned: one-epoch runs only see the KL schedule's slope. The adversary's
-# warm-up has no effect while its weight is constant (the default), so test_adversary_warm_up_changes_the_trained_model
-# tests its other value
-COMPOSER_PARAMETERS = inspect.signature(Composer).parameters
+# Each training setting of plan_kwargs, PIANO mode's default value, and another valid value. The KL defaults are read
+# from PIANO_DEFAULTS (min_kl_weight and the adversary's weights, which it leaves out, are pinned): one-epoch runs only
+# see the KL schedule's slope. The adversary's warm-up has no effect while its weight is constant (the default), so
+# test_adversary_warm_up_changes_the_trained_model tests its other value
 PLAN_DEFAULTS = {
     'lr': (PIANO_DEFAULTS['lr'], 10 * PIANO_DEFAULTS['lr']),
     'weight_decay': (PIANO_DEFAULTS['weight_decay'], 0.5),
-    'min_kl_weight': (COMPOSER_PARAMETERS['min_kld_weight'].default, 0.25),
+    'min_kl_weight': (0.0, 0.25),
     'max_kl_weight': (PIANO_DEFAULTS['max_kld_weight'], 50.0),
     'n_epochs_kl_warmup': (PIANO_DEFAULTS['n_annealing_epochs'], 1),
-    'min_adv_weight': (COMPOSER_PARAMETERS['min_adv_weight'].default, 0.0),
-    'max_adv_weight': (COMPOSER_PARAMETERS['max_adv_weight'].default, 5.0),
+    'min_adv_weight': (0.5, 0.0),
+    'max_adv_weight': (0.5, 5.0),
     'n_adv_annealing_epochs': (PIANO_DEFAULTS['n_adv_annealing_epochs'], None),
 }
 

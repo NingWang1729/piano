@@ -31,7 +31,7 @@ import torch
 
 from piano import Composer
 from piano.models.base_models import Etude, EtudeMuTheta
-from test_trainer import training_run
+from test_trainer import composer_training_run
 
 N_GENES = 50
 SMALL_BATCH = 32  # Tests on tiny data pass a small batch_size; only the default checks below leave it out
@@ -160,7 +160,7 @@ def test_default_optimizer_settings(tmp_path):
     pianist.prepare_data()
     pianist.prepare_model()
     from piano.core.training_plans import PianoTrainingPlan  # Here, so this file is collected where it does not exist
-    optimizer = PianoTrainingPlan(training_run(pianist), 'ref').optimizer()
+    optimizer = PianoTrainingPlan(composer_training_run(pianist), 'ref').optimizer()
     settings = optimizer.param_groups[0]
     assert isinstance(optimizer, torch.optim.AdamW)
     assert (settings['lr'], settings['eps'], settings['weight_decay']) == (DEFAULTS['lr'], 1e-8, 0.0)

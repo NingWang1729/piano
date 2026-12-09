@@ -27,9 +27,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
-from piano.utils.composer import PIANO_DEFAULTS
-# scVI mode's defaults as piano.core.config holds them (it does before and after scvi_mode moved into piano.core)
-from piano.core.config import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
+from piano.core.config import EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS
 
 N_CELLS = 200
 N_GENES = 60
