@@ -29,10 +29,11 @@ import pandas as pd
 
 from piano._warnings import warn
 
-# The files of a save, each name after save()'s prefix: the info file (class, constructor arguments, the model class's
-# own state and the files the save wrote; JSON, written last), the model's state (a pickled ModelState: settings,
-# encodings, network and training results) and, with save_anndata, the AnnData
-SAVE_FILES = {'info': 'piano_model.json', 'state': 'model_state.pkl', 'adata': 'adata.h5ad'}
+# The files of a save, each name after save()'s prefix: the info file (piano version, class, constructor arguments and
+# the files the save wrote; JSON, written last), the model's state (torch.save's format, read back weights-only:
+# settings, encodings, weights, training results and the model class's own attributes) and, with save_anndata, the
+# AnnData
+SAVE_FILES = {'info': 'piano_model.json', 'state': 'model_state.pt', 'adata': 'adata.h5ad'}
 # The file scvi-tools' save() writes its model to (seen in folders it saved), by which load() recognizes such folders
 SCVI_TOOLS_MODEL_FILE = 'model.pt'
 
@@ -178,7 +179,7 @@ def prepare_save_folder(dir_path, prefix, names, overwrite):
 
 
 # The entries of an info file, with their types
-INFO_ENTRIES = {'piano_version': str, 'class': str, 'init_args': dict, 'attributes': dict, 'files': list}
+INFO_ENTRIES = {'piano_version': str, 'class': str, 'init_args': dict, 'files': list}
 
 
 def read_info(dir_path, prefix):

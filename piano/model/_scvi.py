@@ -82,7 +82,7 @@ class SCVI(_VAEModel):
     _early_stopping_monitor = 'elbo_validation'
     # scVI's split of the cells into training and validation cells, by train()'s train_size
     _has_validation_split = True
-    _saved_attributes = (*_VAEModel._saved_attributes, '_kl_weight_rows')
+    _saved_attributes = {**_VAEModel._saved_attributes, 'kl_weight_history_rows': '_kl_weight_history_rows'}
 
     def __init__(self, adata, *, layer=None, batch_key=None, labels_key=None, size_factor_key=None,
                  categorical_covariate_keys=None, continuous_covariate_keys=None,
@@ -100,8 +100,11 @@ class SCVI(_VAEModel):
         model_settings = _settings_from_constructor_arguments(
             {name: value for name, value in init_args.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS})
         super().__init__(adata, init_args, model_settings)
-        # The rows of history's kl_weight entry over all train() calls: (epoch, KL weight)
-        self._kl_weight_rows = []
+        # The KL weights that scvi-tools logs into history's kl_weight entry, over all train() calls: (epoch, weight)
+        # pairs, one for each epoch that holds a logged training step (scvi-tools logs the weight once every 10 steps,
+        # scvi_logged_kl_weights). The history property builds the kl_weight DataFrame from these rows, and a save keeps
+        # them under the saved-state key 'kl_weight_history_rows', so a loaded model's history still has the entry.
+        self._kl_weight_history_rows = []
 
     @staticmethod
     def _check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution, gene_likelihood):
@@ -138,7 +141,7 @@ class SCVI(_VAEModel):
         config = self._model_state.config
         n_steps_per_epoch = count_batches(len(result.train_indices), config.training.batch_size, config.data.drop_last)
         logged = scvi_logged_kl_weights(len(result.history['train_loss']), n_steps_per_epoch, config.training)
-        self._kl_weight_rows.extend((n_previous_epochs + epoch, weight) for epoch, weight in logged)
+        self._kl_weight_history_rows.extend((n_previous_epochs + epoch, weight) for epoch, weight in logged)
 
     @property
     def history(self):
@@ -149,9 +152,9 @@ class SCVI(_VAEModel):
         before training.
         """
         history = super().history
-        if history is None or not self._kl_weight_rows:
+        if history is None or not self._kl_weight_history_rows:
             return history
-        epochs, weights = zip(*self._kl_weight_rows)
+        epochs, weights = zip(*self._kl_weight_history_rows)
         history['kl_weight'] = pd.DataFrame({'kl_weight': np.asarray(weights, dtype=np.float32).astype(np.float64)},
                                             index=pd.Index(epochs, name='epoch'))
         return history
