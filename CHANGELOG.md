@@ -102,6 +102,12 @@ leads with the model classes. In short (the detailed entries follow):
   classes' calls is hidden (e.g. a library's own prints during `train()`); piano itself prints only `train()`'s epoch
   lines (no note on how the counts are stored). `None` for `batch_size`, `early_stopping` or a trainer keyword such as
   `early_stopping_patience` raises a `ValueError` naming that argument.
+- `train()` of piano's model classes keeps the `accelerator` and `devices` a call chooses for later calls that leave
+  both at 'auto' (scvi-tools uses the default device on every call); without a choice, each call trains on the default
+  device. A call that raises keeps the earlier choice. A device chosen in `load()` sticks in the same way. A model built
+  with `memory_mode='GPU'` or `'SparseGPU'` and loaded on the CPU (`accelerator='cpu'`, or without a GPU) switches to
+  `'CPU'` or `'SparseCPU'`, with a warning. A later save keeps the CPU memory mode. To train in GPU memory again, build
+  a new model (it starts from new weights).
 - `piano.model.PIANO`, PIANO's own model with the API of `piano.model.SCVI` (constructor keys, `train()`,
   `get_latent_representation()`, save and load), so SCVI scripts that use the shared keys run by changing the class
   name (scVI-only arguments such as `labels_key`, `exact`, `dispersion` or a `train_size` are not

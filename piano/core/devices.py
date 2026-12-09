@@ -104,6 +104,15 @@ def available_memory_mode(memory_mode, warning_text):
 # ---------------------------------------------------------------------------
 # The Composer's devices: a CUDA device without a GPU falls back to the CPU
 # ---------------------------------------------------------------------------
+def is_auto(value):
+    """
+    Return True if value is 'auto', the default of the accelerator and device arguments.
+
+    Only a str is compared, so a list or an array is never compared with 'auto'.
+    """
+    return isinstance(value, str) and value == 'auto'
+
+
 def default_device():
     """Return the device used when none is given: 'cuda' when a CUDA GPU is available, else 'cpu'."""
     return 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -166,7 +175,7 @@ def _train_gpu_index(devices):
     number of devices as in scvi-tools). Several devices (an integer above 1, -1 for all, or a longer list) raise
     NotImplementedError; other values, 0 among them, a ValueError.
     """
-    if (isinstance(devices, str) and devices == 'auto') or (is_integer(devices) and devices == 1):
+    if is_auto(devices) or (is_integer(devices) and devices == 1):
         return None
     asks_for_several = is_integer(devices) and (devices > 1 or devices == -1)
     lists_several = isinstance(devices, (list, tuple)) and len(devices) > 1
@@ -184,7 +193,7 @@ def _load_gpu_index(device):
     Return the GPU index that load()'s device names (a non-negative int, or a str of digits, as in scvi-tools), or None
     for 'auto'; other values raise a ValueError.
     """
-    if isinstance(device, str) and device == 'auto':
+    if is_auto(device):
         return None
     if isinstance(device, str) and device.isdigit():
         return int(device)

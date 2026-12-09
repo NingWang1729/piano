@@ -33,6 +33,7 @@ import torch
 
 from piano import __version__
 from piano._settings import settings
+from piano._warnings import warn
 from piano.model import _files
 from piano.core.adata_checks import (
     checked_adata_list, check_adatas_for_trained_model, check_same_genes_as_model, check_settings_fit_cells,
@@ -44,7 +45,7 @@ from piano.core.config import (
 )
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, check_cpp_compiler, check_cuda_device_exists,
-    cpu_fallback, default_device, has_cpu_fallback, load_device, memory_mode_for_device, train_device,
+    cpu_fallback, default_device, has_cpu_fallback, is_auto, load_device, memory_mode_for_device, train_device,
 )
 from piano.core.inference import (
     inference_batch_size, inference_loader, latent_representation, query_dataset, validate_latent_query,
@@ -80,6 +81,13 @@ UNEXPOSED_SETTING_DEFAULTS = {
 }
 # scvi-tools' names of the model classes' constructor arguments whose setting is named otherwise
 SCVI_TOOLS_TO_SETTING_NAMES = {'n_latent': 'latent_size', 'gene_likelihood': 'distribution'}
+# Warning of load() on the CPU for a model built with a GPU memory mode, filled in with that memory mode and its CPU
+# fallback
+LOAD_ON_CPU_MEMORY_MODE_WARNING = (
+    "This model was built with memory_mode='{memory_mode}', which holds the data on a GPU, but it is loaded on the "
+    "CPU: it now uses memory_mode='{fallback_memory_mode}'. To keep memory_mode='{memory_mode}', load it on a machine "
+    "with a CUDA GPU, without accelerator='cpu'. A save of this model keeps memory_mode='{fallback_memory_mode}'."
+)
 
 
 def _settings_from_constructor_arguments(arguments):
@@ -146,6 +154,25 @@ def _check_arguments_not_none(arguments):
     for name, value in arguments.items():
         if value is None:
             raise ValueError(f"{name}=None is not a value: give a value, or leave {name} out for its default")
+
+
+def _chooses_device(accelerator, devices):
+    """
+    Return True if an accelerator and a devices argument choose a device, as do load()'s accelerator and device.
+
+    Both left at 'auto' choose none.
+    """
+    return not (is_auto(accelerator) and is_auto(devices))
+
+
+def _devices_for_load_device(device):
+    """
+    Return the devices argument of train() that means what load()'s device argument means.
+
+    load() takes 'auto' or a GPU index such as 0 or '0', and train() 'auto' or a list of one such as [0], kept here as
+    a tuple. 'auto' comes back as 'auto'.
+    """
+    return device if is_auto(device) else (int(device),)
 
 
 def _reseed_run(training):
@@ -230,6 +257,9 @@ class _VAEModel:
         self._init_args = init_args
         # Each epoch's metrics over all train() calls, {name: [value per epoch]}; None before training
         self._history = None
+        # The (accelerator, devices) the user last chose, in load() or in a train() call that succeeded, under train()'s
+        # argument names; None if never chosen
+        self._chosen_accelerator_devices = None
         # The requested memory mode (piano.core.devices): None asks for the device's default; train() turns it into the
         # device memory mode (memory_mode_for_device)
         requested_memory_mode = model_settings['memory_mode']
@@ -315,7 +345,10 @@ class _VAEModel:
             up to 20,000 cells, then fewer in proportion, counting all cells).
         :param accelerator: 'auto' (a CUDA GPU if there is one, else the CPU with a warning), 'gpu' or 'cuda' (a
             ValueError without a CUDA GPU) or 'cpu'. On the CPU, no GPU memory mode is used: memory_mode=None picks
-            'CPU', and an explicit 'GPU' or 'SparseGPU' with accelerator='cpu' raises a ValueError.
+            'CPU', and an explicit 'GPU' or 'SparseGPU' with accelerator='cpu' raises a ValueError. A device chosen
+            with accelerator or devices sticks: later calls that leave both at 'auto' train with the same accelerator
+            and devices. Without a choice, each call trains on the default device, as in scvi-tools. A call that
+            raises keeps the earlier choice. A device chosen in load() sticks in the same way.
         :param devices: 'auto' or 1 (one device, as in scvi-tools: the current GPU), or [i] for GPU i. Several devices
             (an integer above 1, -1, a longer list) raise NotImplementedError; 0 and other values a ValueError.
         :param batch_size: Cells per training minibatch; one that leaves an epoch without minibatches raises a
@@ -350,7 +383,7 @@ class _VAEModel:
         fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted from epoch 0 of that call, as
         scvi-tools' train() does; a second call's epochs are appended to history. It reuses the first call's training
         data, so it trains in that call's training memory mode (see piano.core.devices). With memory_mode=None or a GPU
-        memory mode, later calls must use the first call's accelerator; another device of it is fine. Training
+        memory mode, later calls must train on the first call's kind of device; another device of it is fine. Training
         randomness comes from the model's seed of construction, so changing piano.settings.seed or building other models
         afterwards does not change it. Python's, numpy's and torch's CPU random generators, and the CUDA ones once CUDA
         is in use, are left as they were. train() sets torch's determinism flags from deterministic, for the
@@ -359,7 +392,7 @@ class _VAEModel:
         On a loaded model, train() trains it for more epochs, starting from its saved weights, on the AnnData given to
         load() (or the saved one; without either, train() raises a ValueError; so do labels of a categorical covariate
         it was not trained on). A save holds no training data, so the first train() after load() may use any
-        accelerator, which later calls must then keep.
+        accelerator, which later calls must then keep. A save keeps no choice, but a device chosen in load() sticks.
         Each epoch's line shows "Epoch n/N", n counted from 1 within this call and N = max_epochs (lines that end before
         N mean early stopping), the epoch's losses (SCVI: the training loss, its reconstruction and KL parts, and the
         validation ELBO on epochs that score it, i.e. with early_stopping or checkpoint_epochs; PIANO: the total, ELBO,
@@ -387,6 +420,10 @@ class _VAEModel:
             **{key: trainer_kwargs[key] for key in TRAINER_KWARGS_SETTINGS if key in trainer_kwargs},
         })
         self._check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
+        # A call that chooses no device trains on the last one chosen, if any
+        chooses_device = _chooses_device(accelerator, devices)
+        if not chooses_device and self._chosen_accelerator_devices is not None:
+            accelerator, devices = self._chosen_accelerator_devices
         # torch's determinism flags, in every mode (also exact scVI mode, whose training never reseeds and runs under
         # scvi-tools' own flags), before anything starts CUDA: deterministic=True sets CUBLAS_WORKSPACE_CONFIG, which
         # torch reads only at the first GPU matrix product of the process
@@ -415,6 +452,9 @@ class _VAEModel:
             result = self._train_network(config)
         state.keep_training_result(config, result)
         self._record_history(result)
+        # A list of devices is kept as a tuple, so that the caller changing its list later changes nothing here
+        if chooses_device:
+            self._chosen_accelerator_devices = (accelerator, tuple(devices) if isinstance(devices, list) else devices)
 
     def _train_call_config(self, changes, memory_mode, checkpoint_dir, checkpoint_epochs, show_training_output,
                            show_minibatch_progress):
@@ -692,9 +732,13 @@ class _VAEModel:
             model in memory_mode 'backed'), else none: then train() and get_latent_representation() without adata raise
             a ValueError.
         :param accelerator: 'auto' (a CUDA GPU if there is one, else the CPU with a warning), 'gpu' or 'cuda' (a
-            ValueError without a CUDA GPU) or 'cpu'. A model trained on a GPU loads on the CPU.
+            ValueError without a CUDA GPU) or 'cpu'. A model trained on a GPU loads on the CPU. Loaded on the CPU, with
+            'cpu' or without a CUDA GPU, a model built with memory_mode 'GPU' or 'SparseGPU' switches to 'CPU' or
+            'SparseCPU', with a warning. A later save keeps the CPU memory mode. To train in GPU memory again, build a
+            new model (it starts from new weights).
         :param device: 'auto' (the current GPU), or a GPU index such as 0. The model is loaded to this device; train()
-            may still choose another.
+            may still choose another. A device chosen with accelerator or device sticks: later train() calls that leave
+            accelerator and devices at 'auto' train on it. With both at 'auto', train() uses its default device.
         :param prefix: The prefix given to save().
         """
         dir_path, prefix = os.fspath(dir_path), prefix or ''
@@ -702,19 +746,26 @@ class _VAEModel:
         _files.check_holds_save(dir_path, prefix)
         info = _files.read_info(dir_path, prefix)
         cls._check_saved_class(info['class'], dir_path)
+        device_argument = device
         device = load_device(accelerator, device)
+        # A device chosen here sticks for later train() calls, as one chosen in train(), under train()'s argument names
+        chosen_accelerator_devices = None
+        if _chooses_device(accelerator, device_argument):
+            chosen_accelerator_devices = (accelerator, _devices_for_load_device(device_argument))
 
         # The model is restored from the save, not built again: no constructor, no new weights
         model = cls.__new__(cls)
         model._init_args = info['init_args']
         # Set from the AnnData given or saved (_set_adata); a model without one cannot train
         model._training_data, model._training_defaults = None, None
+        model._chosen_accelerator_devices = chosen_accelerator_devices
         for name in cls._saved_attributes:
             setattr(model, name, info['attributes'][name])
         # The tensors are unpickled straight to the device, so a model saved with its network on a GPU loads without one
         model._model_state = _read_model_state(_files.get_save_path(dir_path, prefix, 'state'), device)
         model._model_state.network.to(device).eval()
         model._use_cpu_memory_mode_without_gpu()
+        model._fall_back_requested_memory_mode_on_cpu(device)
         if adata is None and _files.holds_saved_anndata(info, prefix):
             adata = model._read_saved_adata(dir_path, prefix)
         model._set_adata(adata)
@@ -731,6 +782,20 @@ class _VAEModel:
         memory_mode = self._model_state.config.data.memory_mode
         if not torch.cuda.is_available() and has_cpu_fallback(memory_mode):
             self._model_state.config = self._model_state.config.replace(memory_mode=cpu_fallback(memory_mode))
+
+    def _fall_back_requested_memory_mode_on_cpu(self, device):
+        """
+        Switch a requested GPU memory mode to its CPU fallback, with a warning, when the model is loaded on the CPU.
+
+        The device is the CPU with load(accelerator='cpu'), which later train() calls keep, or without a CUDA GPU. A GPU
+        memory mode cannot hold the data there, and train(accelerator='cpu') would raise for it with a fix (the
+        constructor's memory_mode) that a loaded model cannot take.
+        """
+        requested = self._requested_memory_mode
+        if torch.device(device).type == 'cpu' and has_cpu_fallback(requested):
+            self._requested_memory_mode = cpu_fallback(requested)
+            warn(LOAD_ON_CPU_MEMORY_MODE_WARNING.format(memory_mode=requested,
+                                                        fallback_memory_mode=self._requested_memory_mode))
 
     @classmethod
     def _check_saved_class(cls, saved_class, dir_path):
