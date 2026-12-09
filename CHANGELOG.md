@@ -24,6 +24,7 @@ leads with the model classes. In short (the detailed entries follow):
   - `settings`, a read-only view of the model's settings by piano's setting names
   - `load_weights(path)`, which loads a weights file that training or `torch.save` wrote
   - `get_latent_representation(mc_samples=...)`, which averages several posterior draws
+  - `memory_mode=...` in each inference call, where it reads its cells from
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
   200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
@@ -37,6 +38,11 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Added
 
+- `get_latent_representation(..., memory_mode=...)` of `piano.model.SCVI` and `PIANO`, and
+  `PIANO.get_counterfactual(..., memory_mode=...)`, read the call's cells in the given memory mode, as the Composer's
+  methods do; None (the default) keeps the model's memory mode. Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to
+  'CPU' and 'SparseCPU' with a warning; 'backed' needs backed AnnDatas, and a model with sparse continuous covariates
+  reads only in 'SparseCPU' (else a `ValueError` naming the fix).
 - `get_latent_representation(adata, indices, give_mean, mc_samples, batch_size, ...)` of `piano.model.SCVI` and
   `PIANO` takes `mc_samples`, after `give_mean` as in scvi-tools: with `give_mean=False`, a positive number averages
   that many draws from each cell's posterior, as `PIANO.get_counterfactual(mc_samples=...)` does; 0 (the default)

@@ -179,6 +179,7 @@ What the classes take, by scvi-tools argument or method ("raises" means a `NotIm
 | `module` (the torch network, live) | yes | yes |
 | `best_epoch` (PIANO extension) | the epoch of `model_best.pt` (None without `checkpoint_epochs`) | the epoch of the final weights |
 | `settings` (PIANO extension: the model's settings, read-only, by their field names, as saves store them) | yes | yes; batch as the first categorical covariate key |
+| `get_latent_representation(memory_mode=...)`, `get_counterfactual(memory_mode=...)` (PIANO extension: where this call reads its cells from; None, the default, is the model's memory mode; GPU modes fall back to CPU ones without a GPU, with a warning) | yes (latents) | yes |
 | `load_weights(path)` (PIANO extension: a weights file of training's `checkpoint_dir`, or `torch.save(model.module.state_dict(), path)`) | yes | yes |
 | `save`, `load` | yes (see below); folders saved by scvi-tools raise | the same |
 | `get_normalized_expression` | not yet | raises, pointing to `get_counterfactual` |

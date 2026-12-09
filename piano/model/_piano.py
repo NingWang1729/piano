@@ -19,10 +19,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import numbers
 
 from piano._warnings import warn
-from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS, check_sparse_continuous_covariate_keys
+from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
-    counterfactual_mask_and_values, validate_counterfactual_query,
+    counterfactual_mask_and_values, inference_memory_mode, validate_counterfactual_query,
 )
 from piano.model._base import PLAN_KWARGS_SETTINGS, _VAEModel, _settings_from_constructor_arguments
 
@@ -234,7 +234,7 @@ class PIANO(_VAEModel):
         """Return the training plan's name (LOSS_KEYS) of the loss early_stopping_monitor names."""
         return EARLY_STOPPING_MONITORS[early_stopping_monitor]
 
-    def get_counterfactual(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0):
+    def get_counterfactual(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0, memory_mode=None):
         """
         Return each cell's expected counts, decoded with other covariate values.
 
@@ -249,23 +249,25 @@ class PIANO(_VAEModel):
         :param batch_size: Cells per minibatch.
         :param mc_samples: 0: decode each cell's posterior mean; a positive number averages that many draws from each
             cell's posterior (from torch's global generator, so they differ from call to call).
+        :param memory_mode: Where this call reads its cells from, as in get_latent_representation; None (default): the
+            model's memory mode.
         """
         if adata is None:
             self._check_has_adata('get the counterfactuals of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')
         config, encodings = self._model_state.config, self._model_state.encodings
-        memory_mode = config.data.memory_mode
         # Each categorical covariate's labels as a list, read once: a generator would be used up by the first check
         covariates = canonical_counterfactual_covariates(covariates, config)
         # The arguments first, before any data are read, so typos fail fast; the decoder needs the covariates the model
-        # was trained with
+        # was trained with. The memory mode after them, as its GPU fallback warns
         check_counterfactual_covariates(covariates, config)
         check_mc_samples(mc_samples)
-        check_sparse_continuous_covariate_keys(config.data.sparse_continuous_covariate_keys, memory_mode)
+        memory_mode = inference_memory_mode(memory_mode, config)
+        self._check_memory_mode_reads_sparse_covariates(memory_mode)
         if adata is not None:
             validate_counterfactual_query(adata, covariates, memory_mode, config, encodings)
 
-        loader = self._inference_loader(adata, batch_size)
+        loader = self._inference_loader(adata, batch_size, memory_mode)
         # covariates=None decodes the cells' own covariates (a reconstruction): no mask and values
         mask, values = None, None
         if covariates is not None:

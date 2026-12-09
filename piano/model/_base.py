@@ -49,8 +49,8 @@ from piano.core.devices import (
     cpu_fallback, default_device, has_cpu_fallback, is_auto, load_device, memory_mode_for_device, train_device,
 )
 from piano.core.inference import (
-    check_mc_samples, inference_batch_size, inference_loader, latent_representation, query_dataset,
-    validate_latent_query,
+    check_mc_samples, inference_batch_size, inference_loader, inference_memory_mode, latent_representation,
+    query_dataset, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
 from piano.core.model_state import ModelState, read_weights_only, validate_saved_state, write_state_file
@@ -712,7 +712,7 @@ class _VAEModel:
                              "leave checkpoint_epochs=None")
 
     def get_latent_representation(self, adata=None, indices=None, give_mean=True, mc_samples=0, batch_size=None,
-                                  return_dist=False, dataloader=None):
+                                  return_dist=False, dataloader=None, memory_mode=None):
         """
         Return the latent representation of the training cells or of adata, a float32 array with one row per cell.
 
@@ -731,6 +731,11 @@ class _VAEModel:
             else 4096).
         :param return_dist: Only False (the posterior's parameters are not returned yet).
         :param dataloader: Only None.
+        :param memory_mode: Where this call reads its cells from (see piano.core.devices), case-insensitive; None
+            (default): the model's memory mode. Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to 'CPU' and
+            'SparseCPU' with a warning, as at construction. 'backed' needs a backed adata (or backed training AnnDatas
+            for adata=None), and a model with sparse continuous covariates reads only in 'SparseCPU'. A PIANO
+            extension.
         """
         if return_dist:
             raise NotImplementedError("return_dist=True is not supported yet: leave return_dist=False")
@@ -742,24 +747,38 @@ class _VAEModel:
             self._check_has_adata('get the latent representation of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')
         config, encodings = self._model_state.config, self._model_state.encodings
+        memory_mode = inference_memory_mode(memory_mode, config)
+        self._check_memory_mode_reads_sparse_covariates(memory_mode)
         if adata is not None:
-            validate_latent_query(adata, config.data.memory_mode, config, encodings)
-        loader = self._inference_loader(adata, inference_batch_size(batch_size, config))
+            validate_latent_query(adata, memory_mode, config, encodings)
+        loader = self._inference_loader(adata, inference_batch_size(batch_size, config), memory_mode)
         n_draws = _number_of_draws(give_mean, mc_samples)
         latent = latent_representation(self._model_state.network, loader, config, n_draws)
         # All cells go through the model and indices select rows afterwards (possible optimization: embed only those)
         return latent if indices is None else latent[np.asarray(indices)]
 
-    def _inference_loader(self, adata, batch_size):
+    def _check_memory_mode_reads_sparse_covariates(self, memory_mode):
+        """
+        Raise a ValueError if the model has sparse continuous covariates and an inference call's memory_mode cannot read
+        them.
+
+        Only 'SparseCPU' datasets supply sparse continuous covariates. A trained model's covariates are fixed, so the
+        fix is the memory mode.
+        """
+        if self._model_state.config.data.sparse_continuous_covariate_keys and memory_mode != 'SparseCPU':
+            raise ValueError(f"memory_mode={memory_mode!r} cannot read this model's sparse continuous covariates, "
+                             "which only memory_mode='SparseCPU' reads: pass memory_mode='SparseCPU' or None")
+
+    def _inference_loader(self, adata, batch_size, memory_mode):
         """
         Return the loader for latents and counterfactuals.
 
-        The loader reads in the model's memory_mode setting, which is the inference memory mode here (see
-        piano.core.devices). With adata, it reads that query, which the caller has checked. With adata=None, it reads
-        the training cells, reusing the kept training dataset when the training memory mode is the same.
+        The loader reads in memory_mode, the call's inference memory mode, which the caller has resolved with
+        inference_memory_mode, so it is never None (see piano.core.devices). With adata, it reads that query, which the
+        caller has checked. With adata=None, it reads the training cells, reusing the kept training dataset when the
+        training memory mode is the same.
         """
         config, encodings = self._model_state.config, self._model_state.encodings
-        memory_mode = config.data.memory_mode
         if adata is None:
             dataset = self._training_data.inference_dataset(memory_mode, config, encodings)
         else:
