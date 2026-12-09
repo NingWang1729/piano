@@ -466,7 +466,7 @@ STATED_DEFAULTS = [
     ('train_size a number in (0, 1]', r'train_size[^;\n]{0,80}?\(0, 1\]'),
     ('KL weight 1.0', rf'{KL}{NEAR}\b1(\.0)?{END}'),
     ('KL warm-up over 400 epochs', rf'{KL}{NEAR}\b400{END}'),
-    ('adversary warm-up over 200 epochs', rf'n_adv_annealing_epochs{NEAR}\b200{END}'),
+    ('adversary warm-up over 200 epochs', rf'n_epochs_adv_warmup{NEAR}\b200{END}'),
     ('PIANO batch_size 512', rf'batch_size{NEAR}\b512{END}'),
     ('PIANO max_epochs 50', rf'max_epochs{NEAR}\b50{END}'),
     # The Composer's removed gene arguments move to piano.highly_variable_genes

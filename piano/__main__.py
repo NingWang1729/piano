@@ -143,9 +143,6 @@ def get_model_kwargs(args, memory_mode, num_workers):
         **shared,
         'adversarial': given_or_default(optional_bool(args.adversarial), 'adversarial', defaults),
         'parameterization': args.parameterization,
-        'min_adv_weight': args.min_adv_weight,
-        'max_adv_weight': args.max_adv_weight,
-        'n_adv_annealing_epochs': args.n_adv_annealing_epochs,  # None: the class leaves PIANO's default
         'stratify_column': args.stratify_column,
         'samples_per_class': args.samples_per_class,
     }
@@ -154,7 +151,7 @@ def get_model_kwargs(args, memory_mode, num_workers):
 def get_train_kwargs(args):
     """The model class's train() keywords for the command line's settings, apart from the device and the files."""
     defaults = get_mode_defaults(args)
-    return dict(
+    train_kwargs = dict(
         max_epochs=args.max_epochs,  # None: the class's default, PIANO's 50 or scVI's for the number of cells
         batch_size=given_or_default(args.batch_size, 'batch_size', defaults),
         early_stopping=given_or_default(optional_bool(args.early_stopping), 'early_stopping', defaults),
@@ -169,6 +166,18 @@ def get_train_kwargs(args):
             'n_epochs_kl_warmup': given_or_default(args.n_annealing_epochs, 'n_annealing_epochs', defaults),
         },
     )
+    if args.mode == 'piano':
+        train_kwargs['plan_kwargs'].update(adversary_plan_kwargs(args))
+    return train_kwargs
+
+
+def adversary_plan_kwargs(args):
+    """Return PIANO's plan_kwargs keys for the command line's adversary weights and warm-up."""
+    plan_kwargs = {'min_adv_weight': args.min_adv_weight, 'max_adv_weight': args.max_adv_weight}
+    # None leaves PIANO's default warm-up
+    if args.n_adv_annealing_epochs is not None:
+        plan_kwargs['n_epochs_adv_warmup'] = args.n_adv_annealing_epochs
+    return plan_kwargs
 
 
 def get_usable_memory_mode(memory_mode):
@@ -391,7 +400,9 @@ if __name__ == '__main__':
     parser.add_argument("--show_minibatch_progress", type=str, choices=['True', 'False'], default='False', help="Show a progress bar over each epoch's minibatches, on stderr (True/False); each epoch's losses are printed on one line either way. Default = False")
 
     parser.add_argument("--adversarial", type=str, default=None, help=f"Use adversarial training (True/False). Default = {PIANO_DEFAULTS['adversarial']} (scVI mode: {SCVI_DEFAULTS['adversarial']}, which has no adversary)")
-    parser.add_argument("--deterministic", type=str, default='False', help="Use deterministic training (True/False). Default = False.")
+    parser.add_argument("--deterministic", type=str, default='False',
+                        help="Use deterministic training (True/False). Off by default: deterministic algorithms can "
+                             "make training slightly slower, mostly on a GPU without compiling.")
     parser.add_argument("--compile_model", type=str, default=None, help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True (False with --exact True)")
 
     # Validation parameters

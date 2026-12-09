@@ -74,7 +74,8 @@ class SCVI(_VAEModel):
     :param compile_model: Compile the training step with torch.compile; None: compiles unless exact.
     :param matmul_precision: 'highest' (FP32, as scvi-tools) or 'high' (TF32 on Ampere and newer GPUs, faster).
     :param deterministic: Use torch's deterministic algorithms. train() sets torch's flags, process-wide, in every
-        mode. It has no effect on exact training, which always uses scvi-tools' own settings.
+        mode. It has no effect on exact training, which always uses scvi-tools' own settings. Off by default:
+        deterministic algorithms can make training slightly slower, mostly on a GPU without compiling.
     :param random_seed: The seed of this model; None: piano.settings.seed.
     """
     _mode = 'scvi'

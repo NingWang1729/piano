@@ -102,14 +102,24 @@ leads with the model classes. In short (the detailed entries follow):
   classes' calls is hidden (e.g. a library's own prints during `train()`); piano itself prints only `train()`'s epoch
   lines (no note on how the counts are stored). `None` for `batch_size`, `early_stopping` or a trainer keyword such as
   `early_stopping_patience` raises a `ValueError` naming that argument.
+- `train()` of piano's model classes keeps the `accelerator` and `devices` a call chooses for later calls that leave
+  both at 'auto' (scvi-tools uses the default device on every call); without a choice, each call trains on the default
+  device. A call that raises keeps the earlier choice. A device chosen in `load()` sticks in the same way. A model built
+  with `memory_mode='GPU'` or `'SparseGPU'` and loaded on the CPU (`accelerator='cpu'`, or without a GPU) switches to
+  `'CPU'` or `'SparseCPU'`, with a warning. A later save keeps the CPU memory mode. To train in GPU memory again, build
+  a new model (it starts from new weights).
 - `piano.model.PIANO`, PIANO's own model with the API of `piano.model.SCVI` (constructor keys, `train()`,
   `get_latent_representation()`, save and load), so SCVI scripts that use the shared keys run by changing the class
   name (scVI-only arguments such as `labels_key`, `exact`, `dispersion` or a `train_size` are not
   accepted), with PIANO's defaults
   (`train()`: 512 cells per minibatch, 50 epochs). `batch_key` is the first categorical covariate (used once, with a
-  warning, if also in `categorical_covariate_keys`); PIANO's options keep the Composer's names; the KL weight is set in
-  `train(plan_kwargs=...)`; `dispersion` raises a `ValueError`; `history` is None; `get_counterfactual()` is exposed and
-  `get_normalized_expression()` raises `NotImplementedError` pointing to it.
+  warning, if also in `categorical_covariate_keys`); PIANO's options keep the Composer's names; `dispersion` raises a
+  `ValueError`; `history` is None; `get_counterfactual()` is exposed and `get_normalized_expression()` raises
+  `NotImplementedError` pointing to it. The KL and adversary weights are training settings, set in
+  `train(plan_kwargs=...)`: the KL keys of scvi-tools and the adversary keys `min_adv_weight`, `max_adv_weight` and
+  `n_epochs_adv_warmup`, named like them. Each `train()` call starts from PIANO's defaults. The Composer's names
+  `min_adv_weight`, `max_adv_weight` and `n_adv_annealing_epochs` given to the constructor raise a `TypeError` naming
+  the `plan_kwargs` key.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1
   within each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction
   and KL parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;

@@ -23,10 +23,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
 # API assumed, as in the model classes' own tests: constructor keywords layer, batch_key, categorical_covariate_keys,
 # continuous_covariate_keys, n_hidden, n_layers, n_latent, gene_likelihood, memory_mode, num_workers, compile_model,
-# matmul_precision, deterministic, random_seed; SCVI also exact and dispersion; PIANO also adversarial, min_adv_weight,
-# max_adv_weight, parameterization, stratify_column, samples_per_class and n_adv_annealing_epochs (see
-# adversary_warmup). adata may be a list of AnnDatas. train(max_epochs, batch_size, accelerator, early_stopping,
-# early_stopping_patience, early_stopping_min_delta, plan_kwargs={lr, weight_decay, max_kl_weight, n_epochs_kl_warmup}).
+# matmul_precision, deterministic, random_seed; SCVI also exact and dispersion; PIANO also adversarial,
+# parameterization, stratify_column and samples_per_class. adata may be a list of AnnDatas. train(max_epochs,
+# batch_size, accelerator, early_stopping, early_stopping_patience, early_stopping_min_delta, plan_kwargs={lr,
+# weight_decay, max_kl_weight, n_epochs_kl_warmup}, and for PIANO min_adv_weight, max_adv_weight and
+# n_epochs_adv_warmup (see adversary_warmup)}).
 # get_latent_representation(adata=None), PIANO's get_counterfactual(adata=None, covariates='marginal') as the
 # Composer's, and Class.load(dir_path, adata=None, accelerator='auto') (a ValueError naming the class for the other
 # class's folder).
@@ -96,9 +97,9 @@ def cli_num_workers(memory_mode):
 def adversary_warmup(n_epochs):
     """
     The PIANO class keywords for --n_adv_annealing_epochs, as (constructor keywords, plan_kwargs entries): the
-    constructor option n_adv_annealing_epochs, with the Composer's name, like the adversary weights.
+    plan_kwargs key n_epochs_adv_warmup, named like scvi-tools' n_epochs_kl_warmup.
     """
-    return {'n_adv_annealing_epochs': n_epochs}, {}
+    return {}, {'n_epochs_adv_warmup': n_epochs}
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +130,10 @@ def plan_kwargs(defaults):
             'n_epochs_kl_warmup': defaults['n_annealing_epochs']}
 
 
+# The script's adversary weights in PIANO mode when left to their flags' defaults: a constant 0.5
+DEFAULT_ADVERSARY_WEIGHTS = {'min_adv_weight': 0.5, 'max_adv_weight': 0.5}
+
+
 def default_composer_settings(defaults):
     """Training settings a Composer reports when the script leaves them to the mode's defaults."""
     keys = ['batch_size', 'lr', 'weight_decay', 'max_kld_weight', 'n_annealing_epochs', 'early_stopping', 'min_delta',
@@ -151,10 +156,9 @@ PIANO_DEFAULTS_RUN = Configuration(
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['batch'], 'memory_mode': 'CPU',
                   'num_workers': cli_num_workers('GPU'), **network_of(PIANO_DEFAULTS),
                   'adversarial': PIANO_DEFAULTS['adversarial'], 'gene_likelihood': 'nb', 'parameterization': 'ksi-psi',
-                  'min_adv_weight': 0.5, 'max_adv_weight': 0.5,
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision'], 'random_seed': 0, **COMMON_MODEL},
     train_kwargs={'max_epochs': 2, 'batch_size': PIANO_DEFAULTS['batch_size'], 'early_stopping': False,
-                  'plan_kwargs': plan_kwargs(PIANO_DEFAULTS)},
+                  'plan_kwargs': {**plan_kwargs(PIANO_DEFAULTS), **DEFAULT_ADVERSARY_WEIGHTS}},
     composer_settings={'mode': 'piano', 'exact': False, 'memory_mode': 'CPU', 'categorical_covariate_keys': ['batch'],
                        'max_epochs': 2, 'random_seed': 0, 'compile_model': False, 'deterministic': False,
                        'distribution': 'nb', **default_composer_settings(PIANO_DEFAULTS)},
@@ -217,11 +221,12 @@ PIANO_FLAGS_RUN = Configuration(
            '--stratify_column', 'cell_type', '--samples_per_class', '150', '--plot_counterfactual'],
     model_class='PIANO',
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['donor'], **SHARED_MODEL,
-                  'parameterization': 'mu-theta', 'adversarial': True, 'min_adv_weight': 0.0, 'max_adv_weight': 5.0,
+                  'parameterization': 'mu-theta', 'adversarial': True,
                   'stratify_column': 'cell_type', 'samples_per_class': 150,
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision']},
     train_kwargs={**SHARED_TRAIN, 'plan_kwargs': {'lr': 1e-3, 'weight_decay': 0.01, 'max_kl_weight': 2.0,
-                                                  'n_epochs_kl_warmup': 1}},
+                                                  'n_epochs_kl_warmup': 1, 'min_adv_weight': 0.0,
+                                                  'max_adv_weight': 5.0}},
     # ['batch', 'donor']: the PIANO class prepends batch_key to the categorical covariate keys it gives the Composer
     composer_settings={'mode': 'piano', 'exact': False, 'categorical_covariate_keys': ['batch', 'donor'],
                        **SHARED_COMPOSER_SETTINGS, 'lr': 1e-3, 'parameterization': 'mu-theta', 'min_adv_weight': 0.0,
@@ -255,9 +260,9 @@ PIANO_FILES_RUN = Configuration(
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['donor'], 'memory_mode': 'CPU',
                   'num_workers': cli_num_workers('CPU'), **SMALL_NETWORK,
                   'adversarial': False, 'gene_likelihood': 'nb', 'parameterization': 'ksi-psi',
-                  'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'matmul_precision': PIANO_DEFAULTS['matmul_precision'],
-                  'random_seed': 3, **COMMON_MODEL},
-    train_kwargs={'max_epochs': 2, 'batch_size': 64, 'early_stopping': False, 'plan_kwargs': plan_kwargs(PIANO_DEFAULTS)},
+                  'matmul_precision': PIANO_DEFAULTS['matmul_precision'], 'random_seed': 3, **COMMON_MODEL},
+    train_kwargs={'max_epochs': 2, 'batch_size': 64, 'early_stopping': False,
+                  'plan_kwargs': {**plan_kwargs(PIANO_DEFAULTS), **DEFAULT_ADVERSARY_WEIGHTS}},
     # Batch first among the categorical covariates: see PIANO_FLAGS_RUN
     composer_settings={'mode': 'piano', 'exact': False, 'memory_mode': 'CPU',
                        'categorical_covariate_keys': ['batch', 'donor'], 'max_epochs': 2, 'batch_size': 64,
@@ -356,7 +361,7 @@ CHANGES = {
         # Without --batch_key reaching the class, the batch would only select genes, as in PIANO mode before
         'batch_key': change(model={'batch_key': None}),
         'parameterization': change(model={'parameterization': 'ksi-psi'}),
-        'adversary_weights': change(model={'min_adv_weight': 0.5, 'max_adv_weight': 0.5}),
+        'adversary_weights': change(plan=DEFAULT_ADVERSARY_WEIGHTS),
         'stratified_sampling': change(model={'stratify_column': None, 'samples_per_class': None}),
         'lr': change(plan={'lr': 2e-4}),
     },
