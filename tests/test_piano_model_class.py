@@ -649,3 +649,38 @@ def test_unknown_parameterization_raises_at_construction(parameterization):
 @pytest.mark.parametrize('parameterization', ['ksi-psi', 'mu-theta', 'Mu-Theta', 'KSI-PSI'])
 def test_known_parameterizations_are_accepted_in_any_case(parameterization):
     assert make_model(parameterization=parameterization).settings['parameterization'] == parameterization.lower()
+
+
+# ---------------------------------------------------------------------------
+# Training checks and warnings that only Composer tests covered
+# ---------------------------------------------------------------------------
+def test_zero_max_epochs_raise_before_training(tmp_path):
+    model = make_model()
+    with pytest.raises(ValueError, match='max_epochs must be at least 1, not 0'):
+        model.train(**{**SMALL_TRAINING, 'max_epochs': 0}, checkpoint_dir=str(tmp_path / 'files'))
+    assert not model.is_trained
+    assert not (tmp_path / 'files').exists()
+
+
+@pytest.mark.parametrize('settings', [
+    {'adversarial': True, 'batch_key': 'batch'},
+    {'adversarial': True, 'batch_key': None, 'categorical_covariate_keys': ['donor']},
+    {'adversarial': False, 'batch_key': None},
+], ids=['batch_key', 'categorical_covariate_keys', 'adversary_off_without_covariates'])
+def test_no_adversary_warning_where_the_setting_has_an_effect(settings):
+    # The adversary trains with categorical covariates, and adversarial=False needs none: neither is warned about
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        model = make_model(**settings)
+        model.train(**SMALL_TRAINING)
+    assert not [warning for warning in caught if 'adversarial=True has no effect' in str(warning.message)]
+
+
+def test_a_new_model_has_no_split_or_history():
+    # As SCVI's (test_scvi_model_class.py), before and after training: PIANO trains on all cells, keeping no split
+    model = make_model()
+    assert model.train_indices is None and model.validation_indices is None and model.history is None
+
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained
+    assert model.train_indices is None and model.validation_indices is None

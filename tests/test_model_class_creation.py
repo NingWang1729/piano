@@ -198,10 +198,12 @@ def test_missing_cpp_compiler_raises_at_creation(class_name, no_gpu, no_cpp_comp
 
 @pytest.mark.parametrize('class_name', CLASS_NAMES)
 def test_missing_cpp_compiler_without_compilation_builds(class_name, no_gpu, no_cpp_compiler):
-    # Coverage (passes before the change): compile_model=False needs no C++ compiler
+    # Coverage (passes before the change): compile_model=False needs no C++ compiler, to build or to train
     model = make_model(class_name, compile_model=False)
 
     assert model.get_latent_representation().shape == (N_CELLS, SMALL_NETWORK['n_latent'])
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained
 
 
 # ---------------------------------------------------------------------------

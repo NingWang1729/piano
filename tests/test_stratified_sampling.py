@@ -25,14 +25,20 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
+from piano.core.config import build_config
 from piano.core.inference import query_dataset
+from piano.core.training_data import encode_covariates
+from piano.utils.covariates import encode_categorical_covariates
+from settings_helpers import config_arguments
 from piano.utils.data import AnnDataset, ConcatAnnDataset, TensorBatchSampler
 
 CLASS_SIZES = {'x': 200, 'y': 80, 'z': 20}  # Uneven so a cap of 50 trims x and y but not z
 N_GENES = 50
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 MEMORY_MODES = ['CPU', 'SparseCPU', 'backed', pytest.param('GPU', marks=GPU), pytest.param('SparseGPU', marks=GPU)]
+# A tiny network, uncompiled; only the sampling and the checks are tested
+SMALL = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 8, 'compile_model': False}
 
 
 # ---------------------------------------------------------------------------
@@ -96,23 +102,24 @@ def test_stratified_sampler_caps_each_class():
 def test_stratify_column_without_samples_per_class_warns():
     # Training would silently use all cells, so the user is told stratification is off, with a UserWarning
     with pytest.warns(UserWarning, match="stratify_column 'cell_type' is set but samples_per_class is None"):
-        Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=32, deterministic=False, stratify_column='cell_type')
+        piano.model.PIANO(make_adata(), memory_mode='CPU', stratify_column='cell_type', **SMALL)
 
 
 # ---------------------------------------------------------------------------
-# The stratify column is checked in every training AnnData when the Composer
+# The stratify column is checked in every training AnnData when the model
 # is created, whether samples_per_class is set or None: a missing column or
 # missing labels raise a clear ValueError naming the AnnData
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 @pytest.mark.parametrize('samples_per_class', [5, None])
-def test_missing_stratify_column_raises_when_composer_is_created(samples_per_class, memory_mode, tmp_path):
+def test_missing_stratify_column_raises_when_the_model_is_created(samples_per_class, memory_mode, tmp_path):
     # Previously a bare KeyError, at creation (samples_per_class set) or in prepare_data (samples_per_class None)
     adata = make_adata()
     if memory_mode == 'backed':
         adata = read_backed(adata, tmp_path / 'train.h5ad')
     with pytest.raises(ValueError, match=r"adata 0\.obs has no column 'nope', which stratify_column names"):
-        Composer(adata, memory_mode=memory_mode, compile_model=False, deterministic=False, stratify_column='nope', samples_per_class=samples_per_class)
+        piano.model.PIANO(adata, memory_mode=memory_mode, stratify_column='nope', samples_per_class=samples_per_class,
+                          **SMALL)
 
 
 def test_stratify_column_missing_from_second_adata_raises():
@@ -120,16 +127,18 @@ def test_stratify_column_missing_from_second_adata_raises():
     adata_2 = make_adata(seed=1)
     del adata_2.obs['cell_type']
     with pytest.raises(ValueError, match=r"adata 1\.obs has no column 'cell_type', which stratify_column names"):
-        Composer([make_adata(seed=0), adata_2], memory_mode='CPU', compile_model=False, deterministic=False, stratify_column='cell_type', samples_per_class=5)
+        piano.model.PIANO([make_adata(seed=0), adata_2], memory_mode='CPU', stratify_column='cell_type',
+                          samples_per_class=5, **SMALL)
 
 
 @pytest.mark.parametrize('column_kind', ['categorical', 'object', 'string'])
 @pytest.mark.parametrize('samples_per_class', [5, None])
-def test_nan_stratify_label_raises_when_composer_is_created(samples_per_class, column_kind):
+def test_nan_stratify_label_raises_when_the_model_is_created(samples_per_class, column_kind):
     # Previously "TypeError: '<' not supported between instances of 'str' and 'float'" from np.unique, or no error
     adata = set_first_label_missing(make_adata(), column_kind)
     with pytest.raises(ValueError, match=r"adata 0\.obs\['cell_type'\] has 1 NaN values"):
-        Composer(adata, memory_mode='CPU', compile_model=False, deterministic=False, stratify_column='cell_type', samples_per_class=samples_per_class)
+        piano.model.PIANO(adata, memory_mode='CPU', stratify_column='cell_type', samples_per_class=samples_per_class,
+                          **SMALL)
 
 
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
@@ -139,13 +148,14 @@ def test_nan_stratify_label_raises_in_every_memory_mode(memory_mode, tmp_path):
     if memory_mode == 'backed':
         adata = read_backed(adata, tmp_path / 'train.h5ad')
     with pytest.raises(ValueError, match=r"adata 0\.obs\['cell_type'\] has 1 NaN values"):
-        Composer(adata, memory_mode=memory_mode, compile_model=False, deterministic=False, stratify_column='cell_type', samples_per_class=5)
+        piano.model.PIANO(adata, memory_mode=memory_mode, stratify_column='cell_type', samples_per_class=5, **SMALL)
 
 
 def test_nan_stratify_label_in_second_adata_raises():
     adata_2 = set_first_label_missing(make_adata(seed=1), 'categorical')
     with pytest.raises(ValueError, match=r"adata 1\.obs\['cell_type'\] has 1 NaN values"):
-        Composer([make_adata(seed=0), adata_2], memory_mode='CPU', compile_model=False, deterministic=False, stratify_column='cell_type', samples_per_class=5)
+        piano.model.PIANO([make_adata(seed=0), adata_2], memory_mode='CPU', stratify_column='cell_type',
+                          samples_per_class=5, **SMALL)
 
 
 def test_samples_per_class_without_stratify_column_raises():
@@ -155,10 +165,10 @@ def test_samples_per_class_without_stratify_column_raises():
         TensorBatchSampler(dataset, batch_size=32, samples_per_class=50)
 
 
-def test_composer_rejects_samples_per_class_without_stratify_column():
+def test_model_rejects_samples_per_class_without_stratify_column():
     # Fails on creation, before any data or model preparation
     with pytest.raises(ValueError, match='stratify_column'):
-        Composer(make_adata(), memory_mode='CPU', compile_model=False, samples_per_class=1000)
+        piano.model.PIANO(make_adata(), memory_mode='CPU', samples_per_class=1000, **SMALL)
 
 
 def test_concat_dataset_merges_classes_by_name():
@@ -186,15 +196,11 @@ def test_concat_dataset_merges_classes_by_name():
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('n_adatas', [1, 2])
 @pytest.mark.parametrize('stratify_kwargs', [{}, {'stratify_column': 'cell_type', 'samples_per_class': 50}], ids=['default', 'stratified'])
-def test_composer_trains_one_epoch(stratify_kwargs, n_adatas, tmp_path):
-    pianist = Composer(
-        [make_adata(seed=seed) for seed in range(n_adatas)], memory_mode='CPU', compile_model=False,
-        categorical_covariate_keys=['batch'],
-        max_epochs=1, batch_size=32, outdir=str(tmp_path),
-        **stratify_kwargs,
-    )
-    pianist.run_pipeline()
-    assert pianist.trained_model
+def test_model_trains_one_epoch(stratify_kwargs, n_adatas):
+    model = piano.model.PIANO([make_adata(seed=seed) for seed in range(n_adatas)], memory_mode='CPU',
+                              categorical_covariate_keys=['batch'], **SMALL, **stratify_kwargs)
+    model.train(max_epochs=1, batch_size=32, accelerator='cpu')
+    assert model.is_trained
 
 
 # ---------------------------------------------------------------------------
@@ -205,20 +211,15 @@ NEEDS_GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CU
 MEMORY_MODES = [
     pytest.param('GPU', marks=NEEDS_GPU), pytest.param('SparseGPU', marks=NEEDS_GPU), 'CPU', 'SparseCPU', 'backed',
 ]
-SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'latent_size': 8}  # Fast to train; only the query path is tested
+STRATIFIED = {'categorical_covariate_keys': ['batch'], 'stratify_column': 'cell_type', 'samples_per_class': 50}
 
 
 @pytest.fixture(scope='module')
-def stratified_pianist(tmp_path_factory):
+def stratified_model():
     """A model trained for one CPU epoch with stratified sampling on cell_type."""
-    composer = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-        stratify_column='cell_type', samples_per_class=50,
-        max_epochs=1, batch_size=32, early_stopping=False, deterministic=False,
-        outdir=str(tmp_path_factory.mktemp('stratified_query')), **SMALL_MODEL,
-    )
-    composer.run_pipeline()
-    return composer
+    model = piano.model.PIANO(make_adata(), memory_mode='CPU', **STRATIFIED, **SMALL)
+    model.train(max_epochs=1, batch_size=32, accelerator='cpu')
+    return model
 
 
 def make_query(stratify_column_state, memory_mode, tmp_path):
@@ -238,18 +239,21 @@ def make_query(stratify_column_state, memory_mode, tmp_path):
 @pytest.mark.parametrize('query', ['get_latent_representation', 'get_counterfactual'])
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 @pytest.mark.parametrize('stratify_column_state', ['missing', 'nan'])
-def test_query_without_stratify_column(stratified_pianist, query, memory_mode, stratify_column_state, tmp_path):
+def test_query_without_stratify_column(stratified_model, query, memory_mode, stratify_column_state, tmp_path):
     # Previously failed with KeyError: 'cell_type' (missing) or a TypeError from np.unique (NaN)
     adata = make_query(stratify_column_state, memory_mode, tmp_path)
-    result = getattr(stratified_pianist, query)(adata, memory_mode=memory_mode)
-    n_features = SMALL_MODEL['latent_size'] if query == 'get_latent_representation' else N_GENES
+    result = np.asarray(getattr(stratified_model, query)(adata, memory_mode=memory_mode))
+    n_features = SMALL['n_latent'] if query == 'get_latent_representation' else N_GENES
     assert result.shape == (adata.n_obs, n_features)
 
 
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
-def test_query_dataset_has_no_class_labels(stratified_pianist, memory_mode, tmp_path):
+def test_query_dataset_has_no_class_labels(memory_mode, tmp_path):
     # Decision: query datasets never read the stratify column, even when the query has it
-    # The query dataset is the only place the labels are visible: queries return latents or counts, not datasets
+    # The query dataset is the only place the labels are visible: queries return latents or counts, not datasets. A
+    # core unit: the settings and encodings of a stratified model, from build_config and encode_covariates
+    config, _ = build_config(len(make_adata()), **config_arguments(**STRATIFIED, memory_mode=memory_mode))
+    encodings = encode_covariates([make_adata()], config, encode_categorical_covariates)
     query = make_query('intact', memory_mode, tmp_path)
-    adataset = query_dataset(query, memory_mode, stratified_pianist._config, stratified_pianist._encodings)
+    adataset = query_dataset(query, memory_mode, config, encodings)
     assert adataset.stratify_column is None and adataset.labels is None

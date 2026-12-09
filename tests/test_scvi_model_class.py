@@ -502,20 +502,40 @@ def test_seed_setting_changed_after_construction_does_not_change_training(tmp_pa
 
 
 def global_random_states():
-    """The states of Python's random, numpy's legacy generator and torch's CPU generator, comparable with ==."""
-    return random.getstate(), np.random.get_state()[1].tolist(), torch.get_rng_state().tolist()
+    """
+    The states of Python's random, numpy's legacy generator, torch's CPU generator and its CUDA generators (if any),
+    comparable with ==.
+    """
+    cuda_states = [state.tolist() for state in torch.cuda.get_rng_state_all()] if torch.cuda.is_available() else []
+    return random.getstate(), np.random.get_state()[1].tolist(), torch.get_rng_state().tolist(), cuda_states
 
 
-@pytest.mark.parametrize('exact', [False, True])
-def test_construction_and_training_leave_the_global_generators_unchanged(tmp_path, monkeypatch, exact):
-    # The Composer reseeds them from the model's seed, which must not reach the caller
+def make_piano_model():
+    """piano.model.PIANO with the small network on make_adata(), the batch as its categorical covariate."""
+    import piano.model  # Here, as in scvi_model_class
+    return piano.model.PIANO(make_adata(), categorical_covariate_keys=['batch'], compile_model=False, **NETWORK)
+
+
+# The models whose construction and training are checked: SCVI fast and exact, and PIANO
+GENERATOR_MODELS = {
+    'fast': lambda: make_model(exact=False),
+    'exact': lambda: make_model(exact=True),
+    'piano': make_piano_model,
+}
+
+
+@pytest.mark.parametrize('accelerator', ['cpu', pytest.param('gpu', marks=GPU)])
+@pytest.mark.parametrize('model_name', list(GENERATOR_MODELS))
+def test_construction_and_training_leave_the_global_generators_unchanged(tmp_path, monkeypatch, model_name,
+                                                                         accelerator):
+    # Training reseeds them from the model's seed, which must not reach the caller, on the CPU or a GPU
     monkeypatch.chdir(tmp_path)
     random.seed(11)
     np.random.seed(11)
     torch.manual_seed(11)
     before = global_random_states()
-    model = make_model(exact=exact)
-    model.train(**TRAIN)
+    model = GENERATOR_MODELS[model_name]()
+    model.train(**{**TRAIN, 'accelerator': accelerator})
     assert global_random_states() == before
 
 

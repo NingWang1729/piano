@@ -25,7 +25,7 @@ import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
 
 N_CELLS = 200
 N_GENES = 50
@@ -44,24 +44,23 @@ def make_adata(seed=0):
 
 @pytest.mark.parametrize('max_epochs', [1, 3])
 def test_training_without_finite_loss_raises(max_epochs, tmp_path):
-    pianist = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-        max_epochs=max_epochs, batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
-    )
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model(**pianist.model_kwargs)
+    model = piano.model.PIANO(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
+                              n_hidden=16, n_layers=1, n_latent=4)
 
-    # Make training diverge: the loss that picks the best epoch ('ref') is NaN in every batch
-    training_step = pianist.model.training_step
+    # Make training diverge: the loss that picks the best epoch (the default monitor, unweighted_loss_train: the plan's
+    # 'ref') is NaN in every batch
+    training_step = model.module.training_step
+
     def training_step_with_nan_loss(batch, kld_weight, adv_weight):
         losses = training_step(batch, kld_weight, adv_weight)
         losses['ref'] = losses['ref'] * float('nan')
         return losses
-    pianist.model.training_step = training_step_with_nan_loss
+
+    model.module.training_step = training_step_with_nan_loss
 
     # Previously None was saved as the checkpoint, then loading it failed with
     # "TypeError: Expected state_dict to be dict-like, got <class 'NoneType'>"
     with pytest.raises(RuntimeError, match='no best model to save'):
-        pianist.train()
-    assert not os.path.exists(f'{tmp_path}/checkpoints/model_checkpoint.pt')
+        model.train(max_epochs=max_epochs, batch_size=64, accelerator='cpu', checkpoint_dir=str(tmp_path))
+    assert not os.path.exists(f'{tmp_path}/model_checkpoint.pt')
+    assert not model.is_trained

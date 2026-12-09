@@ -16,8 +16,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import warnings
-
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -72,15 +70,6 @@ def test_adversarial_without_categorical_covariates_is_turned_off(tmp_path):
     assert pianist.model.batch_classifier is None
 
 
-@pytest.mark.parametrize('adversarial, categorical_covariate_keys', [(True, ['batch']), (False, None)])
-def test_adversarial_setting_kept_when_it_has_effect(adversarial, categorical_covariate_keys, tmp_path):
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        pianist = make_composer(tmp_path, adversarial=adversarial, categorical_covariate_keys=categorical_covariate_keys)
-    assert not [warning for warning in caught if 'adversarial=True has no effect' in str(warning.message)]
-    assert pianist.model_kwargs['adversarial'] is adversarial
-
-
 # ---------------------------------------------------------------------------
 # prepare_model: defaults to the Composer's own model kwargs
 # ---------------------------------------------------------------------------
@@ -109,12 +98,6 @@ def test_prepare_model_arguments_override_composer_settings(tmp_path):
 # ---------------------------------------------------------------------------
 # Arguments that previously failed late: checked at Composer creation
 # ---------------------------------------------------------------------------
-def test_zero_max_epochs_raise_when_composer_is_created(tmp_path):
-    # Previously failed after training with "TypeError: Expected state_dict to be dict-like, got <class 'NoneType'>"
-    with pytest.raises(ValueError, match='max_epochs must be at least 1, not 0'):
-        make_composer(tmp_path, max_epochs=0)
-
-
 def test_zero_checkpoint_interval_raises_when_composer_is_created(tmp_path):
     # Previously failed after the first epoch with "ZeroDivisionError: integer modulo by zero"
     with pytest.raises(ValueError, match='checkpoint_every_n_epochs must be at least 1, not 0'):
@@ -125,34 +108,3 @@ def test_checkpoint_interval_of_one_epoch_saves_checkpoints(tmp_path):
     pianist = make_composer(tmp_path, checkpoint_every_n_epochs=1)
     pianist.run_pipeline()
     assert (tmp_path / 'checkpoints' / 'model_epoch=0.pt').exists()
-
-
-# ---------------------------------------------------------------------------
-# train: early_stopping_metric checked before training
-# ---------------------------------------------------------------------------
-@pytest.mark.parametrize('early_stopping_metric', ['loss', None])
-def test_unknown_early_stopping_metric_raises_before_training(early_stopping_metric, tmp_path):
-    # The check runs before any data or device work, so one memory mode is enough
-    pianist = make_composer(tmp_path)
-    pianist.initialize_features()
-    pianist.prepare_data()
-
-    # Previously trained a whole epoch (and could write a checkpoint) before failing with "KeyError: 'loss'"
-    with pytest.raises(ValueError, match=rf"early_stopping_metric must be one of \('total', 'elbo', 'nll', 'kld', 'adv', 'ref'\) \(in any case\), not '{early_stopping_metric}'"):
-        pianist.train(early_stopping_metric=early_stopping_metric)
-
-    # Training never started: no checkpoint folder was created (train() creates it before the first epoch) and no model was trained
-    assert not (tmp_path / 'checkpoints').exists()
-    assert pianist.trained_model is False
-
-
-@pytest.mark.parametrize('early_stopping_metric', ['REF', 'Nll'])
-def test_early_stopping_metric_in_any_case_is_accepted(early_stopping_metric, tmp_path):
-    # Trains one CPU epoch, writing its outputs under tmp_path
-    pianist = make_composer(tmp_path)
-    pianist.initialize_features()
-    pianist.prepare_data()
-
-    # Previously failed after the first epoch with "KeyError: 'REF'"
-    pianist.train(early_stopping_metric=early_stopping_metric)
-    assert pianist.trained_model is True

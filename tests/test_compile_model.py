@@ -32,6 +32,7 @@ import torch._dynamo
 import torch._inductor.config
 from scipy.sparse import csr_matrix
 
+import piano.model
 from piano import Composer
 
 N_CELLS = 200
@@ -64,6 +65,19 @@ def make_composer(tmp_path, mode='piano', **kwargs):
     mode_kwargs = {'mode': 'scvi', 'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
     return Composer(make_adata(), n_hidden=16, n_layers=1, latent_size=4, max_epochs=2,
                     batch_size=BATCH_SIZE, outdir=str(tmp_path / 'outdir'), **mode_kwargs, **kwargs)
+
+
+def make_model(mode='piano', **kwargs):
+    """Return a small PIANO model, or an SCVI one for mode='scvi', with the batch as its covariate."""
+    if mode == 'scvi':
+        return piano.model.SCVI(make_adata(), batch_key='batch', n_hidden=16, n_layers=1, n_latent=4, **kwargs)
+    return piano.model.PIANO(make_adata(), categorical_covariate_keys=['batch'], n_hidden=16, n_layers=1, n_latent=4,
+                             **kwargs)
+
+
+def train(model):
+    """Train model for 2 epochs in batches of BATCH_SIZE, on the device train() picks."""
+    model.train(max_epochs=2, batch_size=BATCH_SIZE)
 
 
 @pytest.fixture
@@ -110,7 +124,7 @@ def n_compiled_graphs():
 # ---------------------------------------------------------------------------
 # compile_model=True compiles the training step on the CPU too
 # ---------------------------------------------------------------------------
-# Trains a compiled Composer on the CPU in a fresh interpreter with CUDA hidden, and prints what the test checks as
+# Trains a compiled model on the CPU in a fresh interpreter with CUDA hidden, and prints what the test checks as
 # JSON on the last line. Not in the pytest process with torch.cuda.is_available patched: inductor caches for the whole
 # process whether a GPU can use triton (torch.utils._triton.has_triton, an lru_cache), so compiling there would make
 # later GPU compilation in the same session fail with TritonMissing
@@ -118,16 +132,16 @@ TRAIN_COMPILED_ON_CPU = """
 import json, pathlib, sys, warnings
 import numpy as np
 sys.path.insert(0, {tests_dir!r})
-from test_compile_model import make_composer, n_compiled_graphs
+from test_compile_model import make_model, n_compiled_graphs, train
 with warnings.catch_warnings(record=True) as record:
     warnings.simplefilter('always')
-    pianist = make_composer(pathlib.Path({tmp_path!r}), mode={mode!r}, memory_mode={memory_mode!r}, compile_model=True)
-compile_model = pianist.compile_model
-pianist.run_pipeline()
-latent = pianist.get_latent_representation()
+    model = make_model(mode={mode!r}, memory_mode={memory_mode!r}, compile_model=True)
+compile_model = model.settings['compile_model']
+train(model)
+latent = np.asarray(model.get_latent_representation())
 print(json.dumps({{
     'warnings': [str(warning.message) for warning in record], 'compile_model': compile_model,
-    'device': str(pianist.device), 'graphs': n_compiled_graphs(), 'latent_shape': list(latent.shape),
+    'device': str(model.device), 'graphs': n_compiled_graphs(), 'latent_shape': list(latent.shape),
     'latent_finite': bool(np.isfinite(latent).all()),
 }}))
 """
@@ -153,10 +167,9 @@ def test_compile_model_compiles_training_on_cpu(tmp_path, mode, memory_mode):
     assert run['latent_finite']
 
 
-def test_compile_model_false_does_not_compile_on_cpu(no_gpu, fresh_compiler_state, restore_determinism, tmp_path):
+def test_compile_model_false_does_not_compile_on_cpu(no_gpu, fresh_compiler_state, restore_determinism):
     # Coverage: compile_model=False trains the eager step
-    pianist = make_composer(tmp_path, memory_mode='CPU', compile_model=False)
-    pianist.run_pipeline()
+    train(make_model(memory_mode='CPU', compile_model=False))
     assert n_compiled_graphs() == 0
 
 
@@ -179,17 +192,16 @@ def test_missing_cpp_compiler_without_compilation_trains(no_gpu, no_cpp_compiler
     assert pianist.get_latent_representation().shape == (N_CELLS, 4)
 
 
-def test_load_without_cpp_compiler_keeps_compile_model_for_inference(no_gpu, no_cpp_compiler, restore_determinism, tmp_path):
-    # Coverage: Composer.load does not check for a C++ compiler, since a loaded Composer has no training data to train
-    # on and inference is never compiled. Trained uncompiled to keep the test fast, then saved with compile_model=True
-    pianist = make_composer(tmp_path, memory_mode='CPU', compile_model=False)
-    pianist.run_pipeline()
-    pianist.compile_model = True
-    pianist.save(tmp_path / 'pianist.pkl')
+def test_load_without_cpp_compiler_keeps_compile_model_for_inference(no_gpu, restore_determinism, tmp_path):
+    # Coverage: load does not check for a C++ compiler, since inference is never compiled. Saved untrained, which
+    # compiles nothing, while the compiler is still there (creation with compile_model=True checks for it)
+    make_model(memory_mode='CPU', compile_model=True).save(str(tmp_path / 'model'))
 
-    loaded = Composer.load(tmp_path / 'pianist.pkl')
-    assert loaded.compile_model is True
-    assert loaded.get_latent_representation(make_adata()).shape == (N_CELLS, 4)
+    # torch's config patch, as in no_cpp_compiler
+    with torch._inductor.config.patch({'cpp.cxx': ('no_such_cpp_compiler',)}):
+        loaded = piano.model.PIANO.load(str(tmp_path / 'model'), adata=make_adata(), accelerator='cpu')
+        assert loaded.settings['compile_model'] is True
+        assert np.asarray(loaded.get_latent_representation(make_adata())).shape == (N_CELLS, 4)
 
 
 # A test using no_cpp_compiler, then one checking that torch's C++ compiler setting is back, run by pytest in a fresh

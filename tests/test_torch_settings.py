@@ -27,10 +27,11 @@ import pandas as pd
 import pytest
 import torch
 
-from piano import Composer
+import piano.model
+from settings_helpers import turn_notes_on
 
 # piano.core.torch_settings is imported inside each test (the torch_settings fixture), so a missing module fails each
-# test that needs it, and the Composer's tests at the end pass or fail for their own reasons
+# test that needs it, and the model-class tests at the end pass or fail for their own reasons
 
 DETERMINISTIC_NOTE = "Note: deterministic=True sets the environment variable CUBLAS_WORKSPACE_CONFIG=':4096:8'"
 
@@ -133,7 +134,7 @@ def test_set_deterministic_true_sets_flags_and_variable(restore_determinism_flag
 
 def test_set_deterministic_prints_and_warns_nothing(restore_determinism_flags, capsys, torch_settings):
     """
-    The Composer prints the note and gives the CUDA warning; set_deterministic only returns what it applied.
+    train() prints the note and gives the CUDA warning; set_deterministic only returns what it applied.
     """
     monkeypatch = restore_determinism_flags
     monkeypatch.delenv('CUBLAS_WORKSPACE_CONFIG')
@@ -184,7 +185,7 @@ def test_set_deterministic_record_is_frozen(restore_determinism_flags, torch_set
 
 
 # ---------------------------------------------------------------------------
-# The Composer on top of set_deterministic: its note and its warning
+# The model classes' train() on top of set_deterministic: its note (when notes are on) and its warning
 # ---------------------------------------------------------------------------
 def make_adata():
     """200 cells, 30 genes of Poisson counts and a two-value batch column."""
@@ -195,36 +196,35 @@ def make_adata():
     return adata
 
 
-def make_composer(tmp_path, deterministic, random_seed):
-    """A small CPU Composer in PIANO mode."""
-    return Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, max_epochs=1, batch_size=64, early_stopping=False,
-        deterministic=deterministic, random_seed=random_seed, outdir=str(tmp_path),
-        categorical_covariate_keys=['batch'],
-    )
+def train_deterministic_model():
+    """Train a small PIANO model with deterministic=True for one epoch on the CPU."""
+    model = piano.model.PIANO(make_adata(), categorical_covariate_keys=['batch'], memory_mode='CPU',
+                              compile_model=False, n_hidden=16, n_layers=1, n_latent=4, deterministic=True)
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
 
 
-def test_composer_prints_deterministic_note_when_it_sets_the_variable(restore_determinism_flags, tmp_path, capsys):
+def test_train_prints_deterministic_note_when_it_sets_the_variable(restore_determinism_flags, capsys):
     monkeypatch = restore_determinism_flags
+    turn_notes_on(monkeypatch)
     monkeypatch.delenv('CUBLAS_WORKSPACE_CONFIG')
     # Earlier tests may have started CUDA on a GPU machine, which would add the CUDA-in-use warning; check only the note
     monkeypatch.setattr(torch.cuda, 'is_initialized', lambda: False)
-    make_composer(tmp_path, deterministic=True, random_seed=None)
+    train_deterministic_model()
     assert capsys.readouterr().out.count(DETERMINISTIC_NOTE) == 1
 
 
-def test_composer_prints_no_note_for_the_users_variable(restore_determinism_flags, tmp_path, capsys):
+def test_train_prints_no_note_for_the_users_variable(restore_determinism_flags, capsys):
     monkeypatch = restore_determinism_flags
+    turn_notes_on(monkeypatch)
     monkeypatch.setenv('CUBLAS_WORKSPACE_CONFIG', ':16:8')
-    make_composer(tmp_path, deterministic=True, random_seed=None)
+    train_deterministic_model()
     assert DETERMINISTIC_NOTE not in capsys.readouterr().out
 
 
-def test_composer_warns_when_cuda_is_already_in_use(restore_determinism_flags, tmp_path):
-    """Setting the variable after CUDA started may be too late, so the Composer warns."""
-    pianist = make_composer(tmp_path, deterministic=False, random_seed=None)
+def test_train_warns_when_cuda_is_already_in_use(restore_determinism_flags):
+    """Setting the variable after CUDA started may be too late, so train() warns (notes on or off)."""
     monkeypatch = restore_determinism_flags
     monkeypatch.delenv('CUBLAS_WORKSPACE_CONFIG')
     monkeypatch.setattr(torch.cuda, 'is_initialized', lambda: True)
     with pytest.warns(UserWarning, match='CUDA is already in use'):
-        pianist.set_determinism(deterministic=True)
+        train_deterministic_model()

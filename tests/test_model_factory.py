@@ -120,6 +120,20 @@ CONFIGURATIONS = {
 }
 # One configuration per row, for the Composer
 ONE_PER_ROW = ['piano-ksi-psi', 'piano-mu-theta', 'scvi-gene-no-batch', 'scvi-exact-nb']
+# The model class and its arguments for each configuration of ONE_PER_ROW, with SMALL's network on the CPU
+MODEL_CLASS_ARGUMENTS = {
+    'piano-ksi-psi': ('PIANO', {'categorical_covariate_keys': ['batch', 'cls'], 'continuous_covariate_keys': ['age'],
+                                'gene_likelihood': 'nb'}),
+    'piano-mu-theta': ('PIANO', {'categorical_covariate_keys': ['batch', 'cls'], 'continuous_covariate_keys': ['age'],
+                                 'gene_likelihood': 'nb', 'parameterization': 'mu-theta'}),
+    'scvi-gene-no-batch': ('SCVI', {'categorical_covariate_keys': ['cls'], 'gene_likelihood': 'nb',
+                                    'dispersion': 'gene'}),
+    'scvi-exact-nb': ('SCVI', {'exact': True, 'batch_key': 'batch', 'categorical_covariate_keys': ['cls'],
+                               'continuous_covariate_keys': ['age'], 'gene_likelihood': 'nb',
+                               'dispersion': 'gene-batch'}),
+}
+# The saved state file of a model class (the save format's), which holds the random state after building
+STATE_FILE = 'model_state.pt'
 
 # Each row's expected pieces: the network class (prepare_model) and its constructor arguments (PIANO mode's or
 # scVI mode's), the training plan (by name), the covariate numbering (initialize_features), the inference batch size and
@@ -197,6 +211,21 @@ def make_composer(name, **changes):
     """A Composer on make_adata() for configuration name with SMALL settings and changes."""
     settings, _, _ = CONFIGURATIONS[name]
     return Composer(make_adata(), **{**SMALL, **settings, **changes})
+
+
+def make_model(name, **changes):
+    """Return a model class's model on make_adata() for configuration name of ONE_PER_ROW, with SMALL's network."""
+    import piano.model  # Here, so this file is collected where the module does not exist
+    class_name, arguments = MODEL_CLASS_ARGUMENTS[name]
+    small = {'n_hidden': SMALL['n_hidden'], 'n_layers': SMALL['n_layers'], 'n_latent': SMALL['latent_size'],
+             'memory_mode': 'CPU', 'compile_model': False}
+    return getattr(piano.model, class_name)(make_adata(), **small, **arguments, **changes)
+
+
+def saved_random_state(model, folder):
+    """Return the random state after building that model's save in folder holds (a numpy uint8 array)."""
+    model.save(str(folder))
+    return torch.load(folder / STATE_FILE, weights_only=True)['random_state'].numpy()
 
 
 def seed_cpu_generator(seed):
@@ -309,20 +338,18 @@ def test_build_network_without_a_seed_draws_from_the_callers_generator(name):
 # The Composer: the reference's initial weights, and the state after building kept in every implementation
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('name', ONE_PER_ROW)
-def test_composer_builds_the_rows_network_and_keeps_the_state_after_building(name):
+def test_model_builds_the_rows_network_and_keeps_the_state_after_building(name, tmp_path):
     """
-    prepare_model with random_seed=3 builds the reference's initial weights, and in every implementation
-    exact_training_rng_state is the CPU generator's state right after building.
+    A model class with random_seed=3 builds the reference's initial weights, and in every implementation its save holds
+    the CPU generator's state right after building.
     """
     expected, expected_state = reference(name)
-    pianist = make_composer(name, random_seed=SEED)
 
-    network = pianist.prepare_model()
+    model = make_model(name, random_seed=SEED)
 
-    assert type(network) is ROWS[CONFIGURATIONS[name][1]]['network']
-    assert_same_weights(network, expected)
-    assert isinstance(pianist.exact_training_rng_state, np.ndarray)
-    np.testing.assert_array_equal(pianist.exact_training_rng_state, expected_state)
+    assert type(model.module) is ROWS[CONFIGURATIONS[name][1]]['network']
+    assert_same_weights(model.module, expected)
+    np.testing.assert_array_equal(saved_random_state(model, tmp_path / 'model'), expected_state)
 
 
 def test_composer_without_a_seed_keeps_the_callers_state_after_building():
@@ -361,16 +388,16 @@ def test_composer_state_after_building_is_read_only():
         pianist.exact_training_rng_state = np.zeros(1, dtype=np.uint8)
 
 
-def test_composer_keeps_the_state_after_building_through_save_and_load(tmp_path):
-    """A saved Composer holds the state after building in every mode (here PIANO mode), and Composer.load keeps it."""
+def test_model_keeps_the_state_after_building_through_save_and_load(tmp_path):
+    """A loaded model holds the state after building of the saved one (here PIANO's), which its own save keeps."""
+    import piano.model  # Here, so this file is collected where the module does not exist
     _, expected_state = reference('piano-ksi-psi')
-    pianist = make_composer('piano-ksi-psi', random_seed=SEED)
-    pianist.prepare_model()
+    model = make_model('piano-ksi-psi', random_seed=SEED)
+    model.save(str(tmp_path / 'model'))
 
-    pianist.save(tmp_path / 'pianist.pkl')
-    loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
+    loaded = piano.model.PIANO.load(str(tmp_path / 'model'), adata=make_adata(), accelerator='cpu')
 
-    np.testing.assert_array_equal(loaded.exact_training_rng_state, expected_state)
+    np.testing.assert_array_equal(saved_random_state(loaded, tmp_path / 'loaded'), expected_state)
 
 
 def test_composer_prepare_model_overrides_in_scvi_mode():

@@ -23,6 +23,7 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+import piano.model
 from piano import Composer
 from piano.models.base_models import Etude, EtudeMuTheta
 
@@ -50,11 +51,12 @@ def make_composer(tmp_path, **kwargs):
                     outdir=str(tmp_path), **SMALL_MODEL, **kwargs)
 
 
-def prepared_model(tmp_path, **kwargs):
-    """The model of a Composer with prepared data."""
-    pianist = make_composer(tmp_path, **kwargs)
-    pianist.prepare_data()
-    return pianist.prepare_model()
+def piano_network(**kwargs):
+    """Return the network of a small PIANO model with kwargs, as built (its module)."""
+    model = piano.model.PIANO(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
+                              n_hidden=SMALL_MODEL['n_hidden'], n_layers=SMALL_MODEL['n_layers'],
+                              n_latent=SMALL_MODEL['latent_size'], **kwargs)
+    return model.module
 
 
 def dropout_probabilities(layers):
@@ -66,16 +68,16 @@ def dropout_probabilities(layers):
 # Defaults and explicit values
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('dropout_rate', [0.1, 0.2])
-def test_default_decoder_has_no_dropout(tmp_path, dropout_rate):
+def test_default_decoder_has_no_dropout(dropout_rate):
     # By default the decoder has no dropout, whatever the encoder's dropout_rate
-    model = prepared_model(tmp_path, dropout_rate=dropout_rate)
+    model = piano_network(dropout_rate=dropout_rate)
     assert dropout_probabilities(model.decoder_layers) == [0.0] * model.n_layers
     assert dropout_probabilities(model.encoder_layers) == [dropout_rate] * model.n_layers
 
 
 @pytest.mark.parametrize('parameterization', ['ksi-psi', 'mu-theta'])
-def test_decoder_dropout_rate_is_used_by_the_decoder_only(tmp_path, parameterization):
-    model = prepared_model(tmp_path, parameterization=parameterization, dropout_rate=0.2, decoder_dropout_rate=0.05)
+def test_decoder_dropout_rate_is_used_by_the_decoder_only(parameterization):
+    model = piano_network(parameterization=parameterization, dropout_rate=0.2, decoder_dropout_rate=0.05)
     assert dropout_probabilities(model.decoder_layers) == [0.05] * model.n_layers
     assert dropout_probabilities(model.encoder_layers) == [0.2] * model.n_layers
 
@@ -105,10 +107,10 @@ def test_invalid_decoder_dropout_rate_raises_at_creation(tmp_path, value):
         make_composer(tmp_path, decoder_dropout_rate=value)
 
 
-@pytest.mark.parametrize('value, expected', [(None, 0.2), (0, 0), (1, 1), (np.float32(0.25), 0.25)])
-def test_valid_decoder_dropout_rate_edges_are_accepted(tmp_path, value, expected):
-    # None passed explicitly means the decoder uses dropout_rate
-    model = prepared_model(tmp_path, dropout_rate=0.2, decoder_dropout_rate=value)
+@pytest.mark.parametrize('value, expected', [(0, 0), (np.float32(0.25), 0.25)])
+def test_valid_decoder_dropout_rate_edges_are_accepted(value, expected):
+    # PIANO refuses None and 1 (test_piano_model_class), and takes 0 and numpy numbers
+    model = piano_network(dropout_rate=0.2, decoder_dropout_rate=value)
     assert dropout_probabilities(model.decoder_layers) == [expected] * model.n_layers
 
 
