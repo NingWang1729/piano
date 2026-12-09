@@ -34,10 +34,10 @@ leads with the model classes. In short (the detailed entries follow):
   print one line of losses per epoch and also save `model/`, and their scVI mode now defaults to the ZINB likelihood;
   several printed warnings are now `warnings.warn` warnings; models saved by earlier versions (piano 0.2 included) may
   no longer load (see Changed for how to keep a trained model).
-- Deprecated: nothing. The Composer, `Composer.save` and `Composer.load`, and the command line's `pianist.pkl` stay
-  supported.
-- Removed: `piano.streaming_hvg_indices` and the Composer's gene selection arguments (`n_top_genes`, `geneset_path`,
-  `hvg_batch_key`, `flavor`): select genes first with `piano.highly_variable_genes`.
+- Deprecated: nothing.
+- Removed: the Composer (`piano.Composer`, the module `piano.utils.composer`), files saved by `Composer.save` and the
+  command line's `pianist.pkl`: use `piano.model.PIANO` or `piano.model.SCVI`; `piano.streaming_hvg_indices`: select
+  genes first with `piano.highly_variable_genes`.
 
 ### Added
 
@@ -279,9 +279,8 @@ leads with the model classes. In short (the detailed entries follow):
 - The Composer's `exact_training_rng_state`, torch's CPU generator state right after `prepare_model()` built the model,
   is kept in every mode, not only in exact scVI mode (so a saved Composer holds it in every mode). It is read-only and
   returns a copy, so changing the array changes nothing; before a model is built it is None.
-- `piano.utils.scvi_mode` moved into the package-private `piano.core`, so importing it fails. Import scVI mode's
-  defaults as `from piano.utils.composer import SCVI_DEFAULTS`; exact scVI mode's (`EXACT_SCVI_DEFAULTS`) are the same
-  with `matmul_precision='highest'`.
+- `piano.utils.scvi_mode` moved into the package-private `piano.core`, so importing it fails. The command line's
+  `--help` lists scVI mode's defaults, and `piano.model.SCVI`'s signature lists its own.
 - Every Composer has `train_indices` and `validation_indices` (None until scVI mode splits the cells). In PIANO mode
   `checkpoint_path` is set when a training call ends, not when it starts, so a call that fails keeps the previous
   call's `checkpoint_path` (as it already kept `best_epoch`); the model's weights and `train_adata_loader` are those of
@@ -392,6 +391,47 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Removed
 
+- The Composer: `piano.Composer`, `piano.utils.Composer` and the module `piano.utils.composer`, with its constants
+  `PIANO_DEFAULTS`, `SCVI_DEFAULTS`, `MODES`, `MATMUL_PRECISIONS` and `DEFAULT_INFERENCE_BATCH_SIZE`, and all its
+  methods and attributes (the pipeline `run_pipeline`, `initialize_features`, `prepare_data` and `prepare_model`;
+  `train`, `get_latent_representation`, `get_counterfactual`, `save`, `load`, `load_model`, `configure_training`,
+  `set_determinism`, `deepcopy_model` and copies). Use `piano.model.PIANO` or `piano.model.SCVI`, which take the
+  Composer's setting names (scvi-tools' names, such as `n_latent` for `latent_size`, are aliases). `mode` is the choice
+  of class, and `exact=True` is `piano.model.SCVI(exact=True)`. The constructors take the data, covariate and network
+  settings, including `copy_adata`, `batchnorm_eps`, `batchnorm_momentum` and `epsilon`, PIANO's `stratify_column` and
+  `samples_per_class`, and the runtime settings `memory_mode`, `num_workers`, `compile_model`, `matmul_precision`,
+  `deterministic` and `random_seed`; `max_epochs`, `batch_size`, `early_stopping`, `patience`, `min_delta`, `shuffle`,
+  `drop_last`, `checkpoint_epochs` and SCVI's `train_size` are `train()` keywords; `lr`, `weight_decay`, the KL
+  settings (`max_kld_weight`, `min_kld_weight`, `n_annealing_epochs`) and PIANO's adversary settings
+  (`min_adv_weight`, `max_adv_weight`, `n_adv_annealing_epochs`) go to `train(plan_kwargs=...)`. `outdir` is
+  `train(checkpoint_dir=...)` (files in the folder itself, not in `checkpoints/`), the training device
+  (`configure_training(device=...)`) is `train(accelerator=..., devices=...)`, `early_stopping_metric` is
+  `train(early_stopping_monitor=...)`, `load_model(path)` is `load_weights(path)`, the setting attributes are the
+  read-only `model.settings`, and `model` is `module`. `unlabeled` (cells without a label are always 'Unknown'),
+  `save_initial_weights`, `checkpoint_every_n_epochs` and `run_name` have no counterpart. Files saved by
+  `Composer.save` (and `pianist.pkl`) no longer load: to keep a trained model, load its weights into a model class as
+  Changed describes ("Models saved by earlier versions").
+  - `early_stopping_metric`'s values have new names in `early_stopping_monitor`: 'ref' (the default) is
+    'unweighted_loss_train', 'total' is 'train_loss', 'nll' is 'reconstruction_loss_train', 'kld' is
+    'kl_local_train' and 'elbo' is 'weighted_elbo_train'; 'adv' has no counterpart.
+  - Some defaults differ from those of 0.2's Composer: the network is 3 x 256 with 32 latent dimensions (0.2: 4 x 512,
+    with 10 latent dimensions in scVI mode; see Changed); PIANO's KL weight rises to 1.0 over 400 epochs (0.2: to 0.5
+    over 200; see Changed); the model classes train on all genes they are given (0.2's PIANO mode selected 4096 highly
+    variable genes by default); `deterministic` is False (was True); `memory_mode` None picks 'GPU' when training on a
+    GPU and 'CPU' on the CPU (was 'GPU', falling back to 'CPU' with a warning); and training writes no files unless
+    `train(checkpoint_dir=...)` is given (0.2 wrote to `outdir='./results/'`).
+    - The Composer's `n_top_genes`, `geneset_path`, `hvg_batch_key` and `flavor` have no counterpart: select genes first
+      with `piano.highly_variable_genes`, e.g. 0.2's default is
+      `piano.highly_variable_genes(adatas, n_top_genes=4096, subset=True)`, adding `batch_key=...` for `hvg_batch_key`.
+      For a gene set file, `genes = piano.read_gene_set_genes(adata.var_names, geneset_path)` gives its genes: keep them
+      all with `adata[:, genes].copy()` (0.2's choice when `n_top_genes` was None or at least the number of gene-set
+      genes), or rank only them by passing `genes=genes` with your 0.2 `n_top_genes` (without it,
+      `highly_variable_genes` selects 2000).
+  - `piano.model.SCVI` defaults to scvi-tools' settings except for the network, not to those of 0.2's scVI mode: one
+    inverse dispersion per gene (`dispersion='gene'`, was 'gene-batch'), the ZINB likelihood (was NB), minibatches of
+    128 cells (was 512) and FP32 matmuls (`matmul_precision='highest'`, was 'high' outside exact mode); pass these, and
+    the old network, to keep scVI mode's. `SCVI_DEFAULTS` is gone; the command line's `--help` lists the defaults of
+    its `--mode scvi`.
 - The command-line scripts no longer write `pianist.pkl`: load the run folder's `model/` with the mode's class, e.g.
   `piano.model.PIANO.load(path, adata=adata)`.
 - The example notebook `run_piano_integration.ipynb`, which used the Composer: see the README's quick start and

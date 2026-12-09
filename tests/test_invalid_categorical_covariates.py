@@ -28,7 +28,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from test_count_storage import accelerator
 
 N_CELLS = 200
@@ -216,18 +215,6 @@ def test_whole_float_categorical_covariate_does_not_warn(values):
 # different kinds that look alike (1 and '1') share a label and values that are equal (1 and True) merge silently.
 # Missing values and the unlabeled value are not a kind. A column that mixes only int and float warns.
 # ---------------------------------------------------------------------------
-def make_cov_composer(adata, outdir, memory_mode='CPU', **kwargs):
-    """
-    A Composer with the 'cov' column as its only categorical covariate; creating it runs the checks, not training. Only
-    for a custom unlabeled value, which the model classes do not take (these tests go with that setting).
-    """
-    return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['cov'],
-        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir), n_hidden=16,
-        n_layers=1, latent_size=8, **kwargs,
-    )
-
-
 def cov_warnings(caught):
     """
     The caught warnings that name the 'cov' column, other than the warning about its missing values (tested in
@@ -259,13 +246,6 @@ def test_mixed_type_categorical_covariate_raises_when_the_model_is_created(value
         make_cov_model([first, second])
     for kind in kinds:
         assert kind in str(error.value)
-
-
-def test_unlabeled_value_counts_as_a_kind_when_unlabeled_is_changed(tmp_path):
-    # Previously accepted silently: 'Unknown' is exempt only as the unlabeled value, which here is '?'
-    adata = make_covariate_adata({'cov': np.array([1, 2, 'Unknown'], dtype=object)})
-    with pytest.raises(ValueError, match=MIXED_TYPES_ERROR.format('0', 'cov')):
-        make_cov_composer(adata, tmp_path, unlabeled='?')
 
 
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
@@ -314,15 +294,6 @@ def test_single_type_categorical_covariates_are_accepted(values):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         make_cov_model(adata)
-    assert not cov_warnings(caught)
-
-
-def test_single_type_categorical_covariate_with_a_custom_unlabeled_value_is_accepted(tmp_path):
-    # Coverage: the unlabeled value is compared by str(), so -1 is unlabeled for unlabeled='-1'
-    adata = make_covariate_adata({'cov': np.array(['a', 'b', -1], dtype=object)})
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        make_cov_composer(adata, tmp_path, unlabeled='-1')
     assert not cov_warnings(caught)
 
 

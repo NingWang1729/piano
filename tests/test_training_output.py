@@ -35,7 +35,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from piano.core.config import Config, OutputConfig, build_config
 from piano.core.training_output import (CheckpointFiles, epoch_label, format_piano_losses, format_scvi_losses,
                                         minibatches, note, write_epoch_line)
@@ -69,10 +68,6 @@ def make_adata():
     adata = ad.AnnData(X=csr_matrix(rng.poisson(1.0, size=(N_CELLS, N_GENES)).astype(np.float32)), obs=obs)
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
     return adata
-
-
-def make_composer(mode='piano', **kwargs):
-    return Composer(make_adata(), mode=mode, **COVARIATES[mode], **{**SMALL, 'outdir': None, **kwargs})
 
 
 def small_piano_config():
@@ -156,18 +151,6 @@ def test_per_call_output_settings_round_trip_as_plain_values():
     config = small_piano_config().replace(epoch_line_format='model class', checkpoint_subfolder=None,
                                        show_minibatch_progress=False)
     assert Config.from_dict(config.as_dict()) == config
-
-
-@pytest.mark.parametrize('name', COMPOSER_OUTPUT)
-def test_per_call_output_settings_are_not_composer_settings(name):
-    # Coverage (passes before the change too): the Composer keeps its output; no argument, attribute or
-    # configure_training setting of the Composer sets them, so no new public name appears
-    pianist = make_composer()
-    assert not hasattr(pianist, name)
-    with pytest.raises(TypeError):
-        pianist.configure_training(**{name: COMPOSER_OUTPUT[name]})
-    with pytest.raises(TypeError):
-        make_composer(**{name: COMPOSER_OUTPUT[name]})
 
 
 # ---------------------------------------------------------------------------
@@ -486,16 +469,3 @@ def test_model_last_note_counts_epochs_trained(tmp_path, capsys, monkeypatch, cl
                                  checkpoint_dir=str(tmp_path), **STOP_AFTER_2_EPOCHS)
 
     assert f'Model of the last epoch, after 2 epochs, saved to {tmp_path}/model_last.pt' in lines
-
-
-# ---------------------------------------------------------------------------
-# The Composer without files
-# ---------------------------------------------------------------------------
-def test_composer_without_outdir_writes_no_files(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    pianist = make_composer('scvi')
-    pianist.run_pipeline()
-
-    assert pianist.checkpoint_path is None
-    assert list(tmp_path.iterdir()) == []
-    assert 'saved to' not in capsys.readouterr().out

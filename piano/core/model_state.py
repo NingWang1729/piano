@@ -15,21 +15,17 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-The saved model, the writer and weights-only reader of its state file, and the restricted unpickler of Composer pickles.
+The saved model, and the writer and weights-only reader of its state file.
 
 ModelState holds a network with its settings, encodings and training results. A model class's saved state is a dict
 of ModelState's entries (as_saved_state), the settings and the class's own saved attributes. The model classes write
 it to their state file with torch.save (write_state_file) after checking its types (validate_saved_state), and read it
 back with a weights-only torch.load (read_weights_only), so a state file holds only plain Python values and tensors,
 and reading it runs no code of the file's. Which entries the saved state holds is not part of the API.
-
-read_restricted_pickle reads back a Composer pickle. It unpickles only the globals a Composer pickle holds
-(ALLOWED_PICKLE_GLOBALS) and loads the tensors to a given device. Only load files you trust: neither is a sandbox.
 """
 
 import collections
 import dataclasses
-import io
 import pickle
 
 import numpy as np
@@ -39,113 +35,6 @@ from torch import nn
 from piano.core.config import Config
 from piano.core.model_factory import build_network
 from piano.core.training_data import Encodings
-from piano.models.base_models import Etude
-
-# Error of every load for pickled tensor bytes that hold more than tensor data
-TENSOR_BYTES_REFUSED_MESSAGE = (
-    "piano refuses to load the tensors in this file: their bytes hold objects other than tensor data, which a file "
-    "saved by piano does not hold, so this file was changed or written by another program. Only load files you trust: "
-    "unpickling a file can run code."
-)
-
-# Every global (module, name) a Composer pickle holds, so the only ones Composer.load unpickles.
-# Recorded from Composers saved on master in every memory mode and model configuration, by both CLI entry points, and
-# before #89 (tensors on a GPU), and for scVI mode (EtudeSCVI) in every memory mode and distribution. A new type stored
-# in a save (or a new layer class of its model) must be added here, else load refuses it
-ALLOWED_PICKLE_GLOBALS = frozenset({
-    # Python: getattr rebuilds the model's bound methods (see _restricted_getattr)
-    ('builtins', 'getattr'), ('collections', 'OrderedDict'),
-    # numpy arrays and scalars
-    ('numpy', 'dtype'), ('numpy', 'ndarray'), ('numpy._core.multiarray', '_reconstruct'),
-    ('numpy._core.multiarray', 'scalar'),
-    # pandas indexes
-    ('pandas.core.indexes.base', 'Index'), ('pandas.core.indexes.base', '_new_Index'),
-    # piano
-    ('piano.models.base_models', 'Etude'), ('piano.models.base_models', 'EtudeMuTheta'),
-    ('piano.models.scvi_models', 'EtudeSCVI'), ('piano.models.scvi_models', 'ExactEtudeSCVI'),
-    ('piano.utils.composer', 'Composer'),
-    # The settings (Composer._config)
-    ('piano.core.config', 'Config'), ('piano.core.config', 'ModelConfig'), ('piano.core.config', 'DataConfig'),
-    ('piano.core.config', 'TrainingConfig'), ('piano.core.config', 'OutputConfig'),
-    # The encodings (Composer._encodings); the training data (Composer._data) is never pickled
-    ('piano.core.training_data', 'Encodings'),
-    # torch tensors (torch.storage._load_from_bytes is replaced by _RestrictedUnpickler._load_tensor_bytes)
-    ('torch._utils', '_rebuild_tensor_v2'), ('torch._utils', '_rebuild_parameter'),
-    ('torch.storage', '_load_from_bytes'),
-    # torch layer classes of the model (any number of each)
-    ('torch.nn.modules.linear', 'Linear'), ('torch.nn.modules.batchnorm', 'BatchNorm1d'),
-    ('torch.nn.modules.dropout', 'Dropout'), ('torch.nn.modules.activation', 'ReLU'),
-    ('torch.nn.modules.activation', 'Softmax'), ('torch.nn.modules.container', 'Sequential'),
-    ('torch.nn.modules.container', 'ModuleList'),  # EtudeSCVI's encoder and decoder layers
-    # The device a Composer without a model will build it on (Composer._requested_device, a torch.device)
-    ('torch', 'device'),
-})
-# The methods an Etude stores as bound-method attributes (_decode_latent, _nll_loss and forward, set in Etude.__init__
-# by distribution and adversarial), which a pickle rebuilds as getattr(model, name)
-_PICKLED_MODEL_METHODS = frozenset({
-    '_decode_latent_nb', '_decode_latent_zinb', '_nll_loss_nb', '_nll_loss_zinb', '_forward_adv', '_forward_no_adv',
-})
-# Error of every load for a global outside ALLOWED_PICKLE_GLOBALS, filled in with its module and name
-GLOBAL_REFUSED_MESSAGE = (
-    "piano refuses to unpickle {module}.{name}: a file saved by piano holds only piano, torch, numpy and pandas "
-    "objects, so this file was changed or written by another program. Only load files you trust: unpickling a file "
-    "can run code."
-)
-# Error of every load for a pickled getattr other than a model method, filled in with the type and attribute name
-GETATTR_REFUSED_MESSAGE = (
-    "piano refuses to unpickle getattr({type_name}, {name!r}): a file saved by piano only gets the methods {methods} "
-    "of its model, so this file was changed or written by another program. Only load files you trust: unpickling a "
-    "file can run code."
-)
-
-
-def _restricted_getattr(obj, name):
-    """
-    Return obj's bound method name, if obj is an Etude and name is one of the methods it stores.
-
-    This is the restricted unpickler's getattr. Any other request raises pickle.UnpicklingError. Plain getattr would let
-    a pickle reach any object, for example os.system through Composer.__init__.__globals__.
-    """
-    if isinstance(obj, Etude) and name in _PICKLED_MODEL_METHODS:
-        return getattr(obj, name)
-    raise pickle.UnpicklingError(GETATTR_REFUSED_MESSAGE.format(
-        type_name=type(obj).__name__, name=name, methods=', '.join(sorted(_PICKLED_MODEL_METHODS)),
-    ))
-
-
-class _RestrictedUnpickler(pickle.Unpickler):
-    """
-    Unpickle only what a piano save holds, with the tensors on a chosen device.
-
-    Composer.load uses this unpickler. Any global outside ALLOWED_PICKLE_GLOBALS
-    raises pickle.UnpicklingError before the pickle can call it. Pickled getattr reaches only the model's methods.
-
-    torch rebuilds a pickled tensor with torch.load and no map_location, so a Composer pickled on a GPU would fail to
-    unpickle on a machine without one ("Attempting to deserialize object on a CUDA device"). This unpickler loads the
-    tensor bytes with map_location=device instead, and weights-only, so they cannot run code.
-    """
-    def __init__(self, file, device):
-        super().__init__(file)
-        self.device = device
-
-    def find_class(self, module, name):
-        if (module, name) not in ALLOWED_PICKLE_GLOBALS:
-            raise pickle.UnpicklingError(GLOBAL_REFUSED_MESSAGE.format(module=module, name=name))
-        if (module, name) == ('torch.storage', '_load_from_bytes'):
-            return self._load_tensor_bytes
-        if (module, name) == ('builtins', 'getattr'):
-            return _restricted_getattr
-        return super().find_class(module, name)
-
-    def _load_tensor_bytes(self, data):
-        # The bytes of a pickled tensor hold only tensor data, so torch.load unpickles them weights-only: other objects
-        # raise instead of running code (weights_only=False would let these bytes run any code)
-        try:
-            return torch.load(io.BytesIO(data), map_location=self.device, weights_only=True)
-        except pickle.UnpicklingError as err:
-            # torch's message suggests weights_only=False, which no load takes and which is unsafe
-            raise pickle.UnpicklingError(TENSOR_BYTES_REFUSED_MESSAGE) from err
-
 
 # Error of read_weights_only for a file holding objects other than plain values and tensors, filled in with its path
 OBJECTS_REFUSED_MESSAGE = (
@@ -222,26 +111,6 @@ def read_weights_only(path):
     except (RuntimeError, EOFError, OSError) as err:
         raise ValueError(f"{path} cannot be read as a file that piano saved ({err}): it may be truncated or damaged, "
                          "so save it again") from err
-
-
-def write_pickle(path, obj):
-    """
-    Pickle obj to the file path.
-
-    What obj pickles is up to its __getstate__, as for a Composer.
-    """
-    with open(path, 'wb') as file:
-        pickle.dump(obj, file)
-
-
-def read_restricted_pickle(path, device):
-    """
-    Return the object pickled in the file path, with its tensors on device.
-
-    :raises pickle.UnpicklingError: for a global outside ALLOWED_PICKLE_GLOBALS, before the pickle can call it.
-    """
-    with open(path, 'rb') as file:
-        return _RestrictedUnpickler(file, device).load()
 
 
 @dataclasses.dataclass

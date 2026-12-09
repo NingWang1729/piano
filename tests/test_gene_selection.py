@@ -27,24 +27,21 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from piano.core.config import EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS
 from piano.core.training_data import TrainingData
 from test_count_storage import accelerator, training_dataset
 
 N_CELLS = 200
 N_GENES = 60
-SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'latent_size': 8}  # Fast to train; the genes are what is tested
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 IN_MEMORY_MODES = ['CPU', 'SparseCPU', pytest.param('GPU', marks=GPU), pytest.param('SparseGPU', marks=GPU)]
 # The Composer's gene selection arguments until piano 0.2, removed in 0.3.0 (written out rather than imported, so the
 # tests run on versions that still had them)
 REMOVED_GENE_ARGUMENTS = ('n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor')
-REMOVED_ERROR = 'removed from the Composer in piano 0.3.0'
 
 
 # ---------------------------------------------------------------------------
-# Helpers: negative binomial counts with a batch covariate, and a small Composer in either mode
+# Helpers: negative binomial counts with a batch covariate
 # ---------------------------------------------------------------------------
 def make_adata(seed=0):
     rng = np.random.default_rng(seed)
@@ -52,16 +49,6 @@ def make_adata(seed=0):
     counts = rng.negative_binomial(2, 2 / (2 + mu)).astype(np.float32)
     obs = pd.DataFrame({'batch': pd.Categorical(rng.choice(['a', 'b'], N_CELLS))}, index=[f'cell_{seed}_{i}' for i in range(N_CELLS)])
     return ad.AnnData(X=csr_matrix(counts), obs=obs, var=pd.DataFrame(index=[f'gene_{i}' for i in range(N_GENES)]))
-
-
-def make_composer(adata, outdir, memory_mode='CPU', mode='piano', **kwargs):
-    # In scVI mode the batch column is batch_key, in PIANO mode a categorical covariate; outdir=tmp_path keeps the
-    # Composer's checkpoints out of the repo
-    batch = {'mode': 'scvi', 'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
-    return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, max_epochs=1, batch_size=64, early_stopping=False,
-        deterministic=False, outdir=str(outdir), **batch, **SMALL_MODEL, **kwargs,
-    )
 
 
 def make_data(memory_mode, tmp_path, seed=0):
@@ -82,59 +69,12 @@ def write_gene_set(tmp_path, genes, name='gene_set.csv'):
 
 
 # ---------------------------------------------------------------------------
-# The removed gene arguments raise a ValueError when the Composer is created, naming them and how to select genes
+# No mode's defaults hold a removed gene argument
 # ---------------------------------------------------------------------------
-def assert_names_the_fix(message):
-    # The two ways to give the Composer selected genes
-    assert "piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key='batch', subset=True)" in message
-    assert 'adata = adata[:, genes].copy()' in message and 'piano.read_gene_set_genes' in message
-
-
-@pytest.mark.parametrize('mode', ['piano', 'scvi'])
-@pytest.mark.parametrize('name, value', [
-    ('n_top_genes', 4096), ('n_top_genes', -1), ('geneset_path', 'gene_set.csv'), ('hvg_batch_key', 'batch'),
-    ('flavor', 'seurat_v3'), *[(name, None) for name in REMOVED_GENE_ARGUMENTS],
-])
-def test_removed_gene_argument_raises_at_creation(name, value, mode, tmp_path):
-    # Previously each selected genes (or, for flavor, was accepted without effect); None, their old default, raises too
-    with pytest.raises(ValueError) as error:
-        make_composer(make_adata(), tmp_path, mode=mode, **{name: value})
-    message = str(error.value)
-    assert message.startswith(f'{name} was {REMOVED_ERROR}: it trains on all genes of the AnnDatas it is given')
-    assert message.endswith('then create the Composer without it')
-    assert_names_the_fix(message)
-
-
-@pytest.mark.parametrize('kwargs, named', [
-    ({'n_top_genes': 10, 'hvg_batch_key': None}, 'n_top_genes and hvg_batch_key were'),
-    ({'flavor': None, 'geneset_path': 'gene_set.csv', 'hvg_batch_key': 'batch', 'n_top_genes': None},
-     'n_top_genes, geneset_path, hvg_batch_key and flavor were'),
-], ids=['two', 'all_four'])
-def test_several_removed_gene_arguments_raise_one_error_naming_all(kwargs, named, tmp_path):
-    with pytest.raises(ValueError) as error:
-        make_composer(make_adata(), tmp_path, **kwargs)
-    message = str(error.value)
-    assert message.startswith(f'{named} {REMOVED_ERROR}')
-    assert message.endswith('then create the Composer without them')
-    assert_names_the_fix(message)
-
-
-def test_removed_gene_argument_raises_before_the_data_are_checked():
-    # The first check at creation: here no AnnData is given at all, which would otherwise raise its own error
-    with pytest.raises(ValueError, match=f'^n_top_genes was {REMOVED_ERROR}'):
-        Composer(None, n_top_genes=4096)
-
-
 def test_mode_defaults_hold_no_removed_gene_argument():
     # Guard: no mode fills in a removed argument (scVI mode's defaults held n_top_genes=-1)
     for defaults in (PIANO_DEFAULTS, SCVI_DEFAULTS, EXACT_SCVI_DEFAULTS):
         assert not set(REMOVED_GENE_ARGUMENTS) & set(defaults)
-
-
-def test_composer_keeps_no_removed_gene_argument(tmp_path):
-    # The Composer does not hold them any more
-    pianist = make_composer(make_adata(), tmp_path)
-    assert not any(hasattr(pianist, name) for name in (*REMOVED_GENE_ARGUMENTS, 'gene_set_genes'))
 
 
 # ---------------------------------------------------------------------------

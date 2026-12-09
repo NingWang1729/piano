@@ -20,7 +20,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # process-wide torch settings it leaves alone until train(), the C++ compiler check and the GPU memory mode's fallback
 # without a GPU. Small explicit settings, so each model builds in well under a second on the CPU.
 
-import inspect
 import os
 import resource
 import subprocess
@@ -38,7 +37,6 @@ from scipy.sparse import csr_matrix
 
 import piano
 import piano.model
-from piano import Composer
 # The fixtures of the compiler tests: no CUDA GPU, and no C++ compiler for torch to find
 from test_compile_model import no_cpp_compiler, no_gpu  # noqa: F401 (pytest fixtures)
 
@@ -91,13 +89,6 @@ def test_model_class_with_no_anndata_raises_value_error(class_name, empty):
         make_model(class_name, empty)
 
 
-@pytest.mark.parametrize('empty', [[], ()], ids=['list', 'tuple'])
-def test_composer_with_no_anndata_raises_value_error(tmp_path, empty):
-    # The Composer and the model classes share one check
-    with pytest.raises(ValueError, match='adata is empty: pass an AnnData or a non-empty list'):
-        Composer(empty, memory_mode='CPU', outdir=str(tmp_path))
-
-
 @pytest.mark.parametrize('class_name', CLASS_NAMES)
 @pytest.mark.parametrize('memory_mode', ['backed', 'CPU'])
 def test_model_class_with_a_file_path_raises_type_error(class_name, memory_mode, tmp_path):
@@ -113,15 +104,6 @@ def test_model_class_takes_a_tuple_of_anndatas(class_name):
     model = make_model(class_name, (make_adata(), make_adata(n_cells=50, seed=1)))
 
     assert model.get_latent_representation().shape == (N_CELLS + 50, SMALL_NETWORK['n_latent'])
-
-
-def test_settings_the_constructors_do_not_take_are_the_composers_defaults():
-    # The model classes build with the Composer's defaults for the settings their constructors do not take: the table
-    # they read them from (private) matches the Composer's signature
-    from piano.model._base import UNEXPOSED_SETTING_DEFAULTS
-    defaults = {name: parameter.default for name, parameter in inspect.signature(Composer).parameters.items()}
-
-    assert {name: defaults[name] for name in UNEXPOSED_SETTING_DEFAULTS} == UNEXPOSED_SETTING_DEFAULTS
 
 
 # ---------------------------------------------------------------------------

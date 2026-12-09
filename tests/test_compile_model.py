@@ -16,7 +16,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import contextlib
 import json
 import os
 import re
@@ -33,7 +32,6 @@ import torch._inductor.config
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 
 N_CELLS = 200
 N_GENES = 50
@@ -58,13 +56,6 @@ def make_adata():
     adata = ad.AnnData(X=csr_matrix(rng.poisson(1.0, size=(N_CELLS, N_GENES)).astype(np.float32)), obs=obs)
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
     return adata
-
-
-def make_composer(tmp_path, mode='piano', **kwargs):
-    # deterministic is left at its default (True), the setting CPU users get
-    mode_kwargs = {'mode': 'scvi', 'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
-    return Composer(make_adata(), n_hidden=16, n_layers=1, latent_size=4, max_epochs=2,
-                    batch_size=BATCH_SIZE, outdir=str(tmp_path / 'outdir'), **mode_kwargs, **kwargs)
 
 
 def make_model(mode='piano', **kwargs):
@@ -174,24 +165,8 @@ def test_compile_model_false_does_not_compile_on_cpu(no_gpu, fresh_compiler_stat
 
 
 # ---------------------------------------------------------------------------
-# Compiling on the CPU needs a C++ compiler: without one, the Composer raises when it is created
+# Without a C++ compiler: loading, and the command line's compiler check
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU', 'GPU'])
-def test_missing_cpp_compiler_raises_at_creation(no_gpu, no_cpp_compiler, restore_determinism, tmp_path, memory_mode):
-    # Previously no error at creation (nothing was compiled on the CPU)
-    with pytest.warns(UserWarning, match="using memory_mode='CPU'") if memory_mode == 'GPU' else contextlib.nullcontext():
-        with pytest.raises(RuntimeError, match=r'C\+\+ compiler.*compile_model=False'):
-            make_composer(tmp_path, memory_mode=memory_mode, compile_model=True)
-
-
-def test_missing_cpp_compiler_without_compilation_trains(no_gpu, no_cpp_compiler, fresh_compiler_state, restore_determinism,
-                                                         tmp_path):
-    # Coverage: compile_model=False needs no C++ compiler
-    pianist = make_composer(tmp_path, memory_mode='CPU', compile_model=False)
-    pianist.run_pipeline()
-    assert pianist.get_latent_representation().shape == (N_CELLS, 4)
-
-
 def test_load_without_cpp_compiler_keeps_compile_model_for_inference(no_gpu, restore_determinism, tmp_path):
     # Coverage: load does not check for a C++ compiler, since inference is never compiled. Saved untrained, which
     # compiles nothing, while the compiler is still there (creation with compile_model=True checks for it)

@@ -21,27 +21,18 @@ import copy
 import anndata as ad
 import numpy as np
 import pandas as pd
-import pytest
 import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from test_trainer import call_at_each_epoch_end
 
 N_CELLS = 200
 N_GENES = 30
-# Small explicit settings, so the tests do not depend on the default network
-SMALL = {'n_hidden': 16, 'n_layers': 1, 'latent_size': 4, 'batch_size': 64, 'max_epochs': 2}
-# Each mode with its batch column
-MODES = {
-    'piano': {'mode': 'piano', 'categorical_covariate_keys': ['batch']},
-    'scvi': {'mode': 'scvi', 'batch_key': 'batch'},
-}
 
 
 # ---------------------------------------------------------------------------
-# Helpers: small counts with a batch column, and a small Composer on them
+# Helpers: small counts with a batch column
 # ---------------------------------------------------------------------------
 def make_adata():
     rng = np.random.default_rng(0)
@@ -51,35 +42,8 @@ def make_adata():
     return adata
 
 
-def make_composer(mode='piano', **kwargs):
-    return Composer(make_adata(), memory_mode='CPU', compile_model=False, deterministic=False, **MODES[mode],
-                    **{**SMALL, **kwargs})
-
-
 def list_files(path):
     return sorted(str(file.relative_to(path)) for file in path.rglob('*'))
-
-
-@pytest.mark.parametrize('mode', MODES)
-def test_outdir_none_writes_no_files(tmp_path, monkeypatch, capsys, mode):
-    # Run in tmp_path, so a file written relative to the working directory (e.g. 'None/checkpoints') shows up there
-    monkeypatch.chdir(tmp_path)
-    pianist = make_composer(mode, outdir=None)
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model()
-    initial_weights = copy.deepcopy(pianist.model.state_dict())
-    pianist.train()
-    latents = pianist.get_latent_representation()
-
-    assert list_files(tmp_path) == []
-    # Trained all the same: the weights moved, and the latent representation covers every cell
-    assert any(not torch.equal(initial_weights[name], weights) for name, weights in pianist.model.state_dict().items())
-    assert latents.shape == (N_CELLS, SMALL['latent_size'])
-    assert pianist.trained_model
-    assert list(pianist.var_names) == [f'gene_{i}' for i in range(N_GENES)]
-    # No message names a checkpoint path, which would be a None path
-    assert 'None/' not in capsys.readouterr().out
 
 
 def test_without_checkpoint_dir_the_model_keeps_the_best_weights(tmp_path, monkeypatch):
@@ -113,24 +77,3 @@ def test_without_checkpoint_dir_the_model_keeps_the_best_weights(tmp_path, monke
     for name, weights in model.module.state_dict().items():
         assert torch.equal(weights, first_epoch_weights[name]), name
     assert list_files(tmp_path) == []
-
-
-@pytest.mark.parametrize('kwargs, option', [
-    ({'save_initial_weights': True}, 'save_initial_weights'),
-    ({'checkpoint_every_n_epochs': 1}, 'checkpoint_every_n_epochs'),
-    ({'checkpoint_epochs': [1]}, 'checkpoint_epochs'),
-])
-def test_outdir_none_refuses_checkpoint_options(tmp_path, monkeypatch, kwargs, option):
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(ValueError, match=rf"{option} saves weights to files, but outdir=None writes none: give an outdir"):
-        make_composer(outdir=None, **kwargs)
-    assert list_files(tmp_path) == []
-
-
-def test_default_outdir_still_writes_its_files(tmp_path, monkeypatch):
-    # Coverage only (passes before outdir=None existed): the default outdir, ./results/, still gets the usual files
-    monkeypatch.chdir(tmp_path)
-    pianist = make_composer()
-    pianist.run_pipeline()
-    checkpoints = tmp_path / 'results' / 'checkpoints'
-    assert sorted(file.name for file in checkpoints.iterdir()) == ['model_checkpoint.pt', 'model_last.pt', 'var_names.csv']

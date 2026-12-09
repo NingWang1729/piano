@@ -37,7 +37,6 @@ from torch.utils.data import DataLoader
 
 import piano
 import piano.model
-from piano import Composer
 from piano.utils.data import TensorBatchSampler
 from settings_helpers import turn_notes_on
 
@@ -46,12 +45,6 @@ N_GENES = 30
 BATCH_SIZE = 64
 SEED = 3
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
-# Every implementation a Composer trains with: PIANO mode, and scVI mode fast and exact
-IMPLEMENTATION_SETTINGS = [
-    pytest.param({}, id='piano'),
-    pytest.param({'mode': 'scvi', 'batch_key': 'batch'}, id='scvi'),
-    pytest.param({'mode': 'scvi', 'batch_key': 'batch', 'exact': True}, id='scvi-exact'),
-]
 # Every implementation a model class trains with: PIANO, and SCVI fast and exact
 MODEL_SETTINGS = [
     pytest.param('PIANO', {}, id='PIANO'),
@@ -83,20 +76,6 @@ def make_model(class_name='PIANO', **kwargs):
     settings = {'memory_mode': 'CPU', 'compile_model': False, 'n_hidden': 16, 'n_layers': 1, 'n_latent': 4,
                 'random_seed': SEED, **covariates, **kwargs}
     return getattr(piano.model, class_name)(make_adata(), **settings)
-
-
-def make_composer(tmp_path, **kwargs):
-    """
-    A small Composer on the CPU without torch.compile, so runs with the same seed train identically, writing its files
-    to tmp_path. PIANO mode unless kwargs give scVI mode (then batch_key is the batch column).
-    """
-    covariates = {} if kwargs.get('mode') == 'scvi' else {'categorical_covariate_keys': ['batch']}
-    kwargs = {
-        'memory_mode': 'CPU', 'compile_model': False, 'n_hidden': 16, 'n_layers': 1, 'latent_size': 4,
-        'batch_size': BATCH_SIZE, 'max_epochs': 2, 'deterministic': False, 'random_seed': SEED,
-        'outdir': str(tmp_path), **covariates, **kwargs,
-    }
-    return Composer(make_adata(), **kwargs)
 
 
 def trainer_api():
@@ -464,20 +443,6 @@ def test_scvi_raises_on_divergence_before_saving_the_epoch(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# The results a Composer keeps (Composer only; the model classes' round trip is in test_model_class_save_load.py)
-# ---------------------------------------------------------------------------
-def test_scvi_mode_results_are_those_of_the_last_call(tmp_path):
-    # A second train() call splits and scores again: its history replaces the first call's
-    pianist = make_composer(tmp_path, mode='scvi', batch_key='batch', max_epochs=3, checkpoint_epochs=[1])
-    pianist.run_pipeline()
-    pianist.configure_training(max_epochs=2, checkpoint_epochs=[2])
-
-    pianist.train()
-
-    assert {len(values) for values in pianist.history.values()} == {2}
-
-
-# ---------------------------------------------------------------------------
 # Exact scVI mode trains on from the random state of building the model, also after a save and load
 # ---------------------------------------------------------------------------
 def make_exact_model(adata, monkeypatch):
@@ -525,12 +490,6 @@ def test_exact_training_repeats_from_the_build_state(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # What changes with the move (fail before it)
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('settings', IMPLEMENTATION_SETTINGS[:2])
-def test_a_new_composer_has_no_split(tmp_path, settings):
-    pianist = make_composer(tmp_path, **settings)
-    assert pianist.train_indices is None and pianist.validation_indices is None
-
-
 def test_a_failed_piano_call_keeps_the_previous_results(tmp_path):
     # No epoch has a finite loss, so the call raises at its end: the model keeps what it had before the call (a new
     # model's None and False), and writes no final weights
@@ -543,15 +502,6 @@ def test_a_failed_piano_call_keeps_the_previous_results(tmp_path):
     assert model.best_epoch is None and model.history is None
     assert not model.is_trained
     assert not os.path.exists(f'{tmp_path}/model_checkpoint.pt')
-
-
-def test_scvi_mode_keeps_its_training_loader(tmp_path):
-    # Its minibatches hold the training cells of scVI's split, each once
-    pianist = make_composer(tmp_path, mode='scvi', batch_key='batch', max_epochs=1, drop_last=False)
-    pianist.run_pipeline()
-
-    assert pianist.train_adata_loader is not None
-    assert sum(batch.shape[0] for batch in pianist.train_adata_loader) == len(pianist.train_indices)
 
 
 def test_a_failed_call_keeps_the_previous_calls_results(tmp_path):

@@ -16,11 +16,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import copy
-import io
-import pickle
-import warnings
-
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -29,7 +24,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from piano.core.adata_checks import unseen_categorical_values, unseen_sparse_categories
 from piano.core.config import build_config
 from piano.core.training_data import Encodings, TrainingData, encode_covariates, make_dataset, sampler_device
@@ -91,12 +85,6 @@ EXACT_CATEGORICAL = {
     'cls': {'Unknown': -1, '1': 0, '2': 1, '10': 2},
 }
 
-# The message for latents without adata on a Composer that kept no training AnnDatas
-NO_TRAINING_ADATA_MESSAGE = (
-    "This Composer holds no training AnnData: Composer.save/load and copies of a Composer do not keep it; pass adata "
-    "to get_latent_representation / get_counterfactual"
-)
-
 # One training epoch of make_model on the CPU
 MODEL_TRAINING = {'max_epochs': 1, 'batch_size': 4, 'accelerator': 'cpu'}
 # Skips a case without a CUDA GPU
@@ -151,11 +139,6 @@ def make_config(n_cells=8, **changes):
     return build_config(n_cells, **config_arguments(**{**SMALL, **changes}))[0]
 
 
-def make_composer(adata, **changes):
-    """A Composer on adata with SMALL settings and changes."""
-    return Composer(adata, **{**SMALL, **changes})
-
-
 def make_model(adata):
     """A small PIANO model on adata in the CPU memory mode, with PIANO's covariates."""
     return piano.model.PIANO(adata, memory_mode='CPU', n_hidden=8, n_layers=1, n_latent=2, compile_model=False, **PIANO)
@@ -187,19 +170,6 @@ def plain_values(value):
     if isinstance(value, dict):
         return type(value) is dict and all(plain_values(k) and plain_values(v) for k, v in value.items())
     return value is None or type(value) in (str, int, float, bool)
-
-
-def pickled_globals(obj):
-    """The (module, name) globals in obj's pickle, recorded while it unpickles."""
-    found = set()
-
-    class RecordingUnpickler(pickle.Unpickler):
-        def find_class(self, module, name):
-            found.add((module, name))
-            return super().find_class(module, name)
-
-    RecordingUnpickler(io.BytesIO(pickle.dumps(obj))).load()
-    return found
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +450,7 @@ def test_sampler_device_with_a_gpu(memory_mode, expected):
 
 
 # ---------------------------------------------------------------------------
-# The Composer on these units: today's attributes, sharing rule, dataset reuse and pickles
+# The model classes on these units: genes and per-call memory modes
 # ---------------------------------------------------------------------------
 def test_model_var_names_are_the_training_genes_without_the_index_name():
     # The genes are rebuilt from the stored gene names, so the gene index's name is not kept
@@ -489,48 +459,6 @@ def test_model_var_names_are_the_training_genes_without_the_index_name():
     model = make_model(adata)
     assert isinstance(model.var_names, pd.Index) and model.var_names.equals(pd.Index(GENES))
     assert model.var_names.name is None
-
-
-def test_composer_initialize_features_returns_none():
-    composer = make_composer(make_adata(), **PIANO)
-    assert composer.initialize_features() is None
-
-
-@pytest.mark.parametrize('name, value', [('copy_adata', True), ('layer', None)])
-def test_composer_refuses_data_setting_changes_after_initialize_features(name, value):
-    composer = make_composer(with_counts_layer(make_adata()), layer='counts', **PIANO)
-    # Before initialize_features() the training AnnDatas are not prepared yet, so the setting may still change
-    current = getattr(composer, name)
-    setattr(composer, name, value)
-    setattr(composer, name, current)
-    composer.initialize_features()
-    # Writing the current value changes nothing and is accepted
-    setattr(composer, name, getattr(composer, name))
-    with pytest.raises(ValueError, match=f'{name} cannot change after initialize_features().*create a new Composer'):
-        setattr(composer, name, value)
-
-
-def test_composer_initialize_features_again_needs_the_data_prepared_again():
-    adata = with_counts_layer(make_adata())
-    composer = make_composer(adata, layer='counts', **PIANO)
-    first = composer.prepare_data()
-    # The training dataset is built once and kept
-    assert composer.prepare_data() is first
-    composer.initialize_features()
-    assert not composer.prepared_data
-    # The kept dataset is dropped, so the memory mode can change again until the next prepare_data()
-    assert composer.train_adataset is None
-    composer.configure_training(memory_mode='SparseCPU')
-    # The dataset is built again from the prepared AnnDatas, whose counts are in X
-    again = composer.prepare_data()
-    assert again is not first and type(again) is SparseCPUAnnDataset
-    np.testing.assert_array_equal(all_rows(again), PIANO_ROWS)
-
-
-def test_composer_prepares_data_in_a_memory_mode_set_after_creation():
-    composer = make_composer(make_adata(), **PIANO)
-    composer.configure_training(memory_mode='SparseCPU')
-    assert type(composer.prepare_data()) is SparseCPUAnnDataset
 
 
 def test_latents_in_another_memory_mode_leave_the_training_memory_mode():
@@ -549,92 +477,3 @@ def test_latents_in_another_memory_mode_before_training_leave_the_training_memor
     model.get_latent_representation(memory_mode='SparseCPU')
     model.train(**MODEL_TRAINING)
     assert model.is_trained and model.settings['memory_mode'] == 'CPU'
-
-
-def test_composer_refuses_a_memory_mode_its_training_adatas_cannot_use():
-    composer = make_composer(make_adata(), **PIANO)
-    with pytest.raises(ValueError, match="adata 0 is in memory, but backed mode keeps counts on disk"):
-        composer.configure_training(memory_mode='backed')
-    assert composer.memory_mode == 'CPU'
-
-
-def test_composer_latents_reuse_the_kept_training_dataset_with_a_note(capsys):
-    composer = make_composer(make_adata(), **PIANO)
-    composer.prepare_data()
-    composer.prepare_model()
-    capsys.readouterr()
-    latents = composer.get_latent_representation()
-    assert 'Loading train adataset' in capsys.readouterr().out
-    np.testing.assert_array_equal(latents, composer.get_latent_representation(make_adata()))
-
-
-def test_composer_latents_before_prepare_data_build_a_dataset_without_a_note(capsys):
-    composer = make_composer(make_adata(), **PIANO)
-    composer.prepare_model()
-    capsys.readouterr()
-    latents = composer.get_latent_representation()
-    out = capsys.readouterr().out
-    # Neither the kept dataset's note nor a pipeline step: the model's features are initialized already
-    assert 'Loading train adataset' not in out and 'Features not initialized' not in out
-    np.testing.assert_array_equal(latents, composer.get_latent_representation(make_adata()))
-
-
-def test_composer_copy_drops_the_training_data():
-    composer = make_composer(make_adata(), **PIANO)
-    composer.prepare_data()
-    composer.prepare_model()
-    copied = copy.copy(composer)
-    assert copied.adata is None and copied.train_adataset is None
-    assert copied.obs_encoding_dict == PIANO_CATEGORICAL
-    with pytest.raises(ValueError) as error:
-        copied.get_latent_representation()
-    assert str(error.value) == NO_TRAINING_ADATA_MESSAGE
-
-
-def test_composer_pickle_holds_encodings_but_no_data_or_dataset_classes():
-    composer = make_composer(make_adata(), **PIANO)
-    composer.prepare_data()
-    found = pickled_globals(composer)
-    assert ('piano.core.training_data', 'Encodings') in found
-    assert ('piano.core.training_data', 'TrainingData') not in found
-    assert ('functools', 'partial') not in found
-    assert not [name for name in found if name[0].startswith(('anndata', 'piano.utils.data'))]
-
-
-def test_composer_save_and_load_keep_the_encodings(tmp_path):
-    composer = make_composer(make_adata(), **PIANO)
-    composer.prepare_data()
-    composer.prepare_model()
-    path = tmp_path / 'composer.pkl'  # The pickle goes to tmp_path
-    composer.save(path)
-    # Loaded to the Composer's own device (the GPU on a GPU node): latents computed on another device differ (TF32)
-    loaded = Composer.load(path, device=composer.device)
-    assert loaded.obs_encoding_dict == PIANO_CATEGORICAL and loaded.obs_decoding_dict == PIANO_DECODING
-    np.testing.assert_array_equal(loaded.counterfactual_covariates, PIANO_COUNTERFACTUAL)
-    np.testing.assert_allclose(
-        loaded.get_latent_representation(make_adata()), composer.get_latent_representation(), rtol=1e-6, atol=1e-6,
-    )
-
-
-def test_loaded_composer_accepts_a_layer_write(tmp_path):
-    composer = make_composer(make_adata(), **PIANO)
-    composer.prepare_model()
-    path = tmp_path / 'composer.pkl'  # The pickle goes to tmp_path
-    composer.save(path)
-    loaded = Composer.load(path, device=composer.device)
-    # A loaded Composer holds no training AnnDatas, so the layer queries read may still change
-    loaded.layer = 'counts'
-    np.testing.assert_allclose(
-        loaded.get_latent_representation(with_counts_layer(make_adata())), composer.get_latent_representation(),
-        rtol=1e-6, atol=1e-6,
-    )
-
-
-def test_composer_trains_one_epoch_and_embeds():
-    composer = make_composer(make_adata(), **PIANO)
-    with warnings.catch_warnings():
-        # The tiny AnnData's training warnings (e.g. about too few cells for workers) are not under test
-        warnings.simplefilter('ignore')
-        composer.run_pipeline()
-    assert composer.trained_model
-    assert composer.get_latent_representation().shape == (8, 2)

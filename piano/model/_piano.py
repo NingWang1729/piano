@@ -69,7 +69,7 @@ class PIANO(_VAEModel):
         model.train()
         adata.obsm['X_PIANO'] = model.get_latent_representation()
 
-    The defaults are PIANO's (piano.utils.composer.PIANO_DEFAULTS): an adversary that keeps the categorical covariates
+    The defaults are PIANO's: an adversary that keeps the categorical covariates
     out of the latent space, NB likelihood in the ksi-psi parameterization, a network of 3 hidden layers of 256 units
     and 32 latent dimensions, TF32 matrix products and, in train(), PIANO's training (minibatches of 512 cells, 50
     epochs, its learning rate and KL schedule, no early stopping). For larger datasets such as whole-brain integrations,

@@ -42,7 +42,6 @@ from scipy.sparse import csr_matrix, hstack
 
 import piano
 import piano.model
-from piano import Composer
 from piano.core import model_state, trainer
 
 # Above 512, PIANO's default batch size, in case construction checks the epoch against train()'s default batch size
@@ -1578,26 +1577,3 @@ def test_model_trained_on_a_gpu_loads_without_one(tmp_path, class_name, kwargs):
 
     assert 'DEVICE cpu' in stdout
     np.testing.assert_allclose(np.load(tmp_path / 'latent.npy'), latent, rtol=1e-4, atol=1e-4)
-
-
-# ---------------------------------------------------------------------------
-# Composer pickles stay supported next to the model folders (coverage: these pass before the model classes exist)
-# ---------------------------------------------------------------------------
-def train_composer(tmp_path, adata):
-    """A Composer trained for one epoch on the CPU, its checkpoints under tmp_path."""
-    pianist = Composer(adata, memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       max_epochs=1, batch_size=64, early_stopping=False, deterministic=False,
-                       outdir=str(tmp_path / 'results'))
-    pianist.run_pipeline()
-    return pianist
-
-
-def test_composer_pickle_round_trip_still_works(tmp_path):
-    adata = make_adata()
-    pianist = train_composer(tmp_path, adata)
-    pianist.save(tmp_path / 'pianist.pkl')
-
-    loaded = Composer.load(tmp_path / 'pianist.pkl')
-
-    np.testing.assert_allclose(loaded.get_latent_representation(adata), pianist.get_latent_representation(adata),
-                               rtol=1e-5, atol=1e-5)

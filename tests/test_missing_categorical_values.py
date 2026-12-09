@@ -26,7 +26,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from piano.core.config import build_config
 from piano.core.inference import query_dataset
 from piano.core.training_data import encode_covariates
@@ -88,25 +87,6 @@ def make_config(adatas, keys=('batch',)):
 def encode(adatas, keys=('batch',)):
     """The encodings of the AnnDatas adatas' categorical covariates keys, as a model on them gets them."""
     return encode_covariates(adatas, make_config(adatas, keys), encode_categorical_covariates)
-
-
-def make_composer(adata, outdir, memory_mode='CPU', keys=('batch',), unlabeled='Unknown'):
-    # Only for a custom unlabeled value, which the model classes do not take (these tests go with that setting)
-    return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=list(keys),
-        unlabeled=unlabeled, max_epochs=1, batch_size=16, early_stopping=False, deterministic=False,
-        outdir=str(outdir), n_hidden=16, n_layers=1, latent_size=8,
-    )
-
-
-def make_encoded_composer(adata, outdir, memory_mode='CPU', unlabeled='Unknown'):
-    # No training is needed: initialize_features sets the encodings that the datasets use.
-    # The missing values warn (tested below), which is not what these tests check
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        composer = make_composer(adata, outdir, memory_mode, unlabeled=unlabeled)
-        composer.initialize_features()
-    return composer
 
 
 def make_model_quietly(adata, memory_mode='CPU', keys=('batch',)):
@@ -207,18 +187,6 @@ def test_column_with_labels_in_another_training_adata_is_encoded():
     assert (aug_data == 0).all()
 
 
-def test_custom_unlabeled_value_counts_as_no_label(tmp_path):
-    # Previously no error at creation. With unlabeled='NA', 'NA' and missing values are no labels, but 'Unknown' is one
-    no_labels = make_adata({'batch': np.array([np.nan, 'NA'], dtype=object)})
-    assert_raises_no_labels(lambda: make_composer(no_labels, tmp_path, unlabeled='NA'))
-
-    labeled = make_adata({'batch': np.array([np.nan, 'NA', 'Unknown'], dtype=object)})
-    composer = make_encoded_composer(labeled, tmp_path, unlabeled='NA')
-    assert set(composer.obs_encoding_dict['batch']) == {'NA', 'Unknown'}
-    # 'Unknown' alone is a label then
-    make_composer(make_adata({'batch': NO_LABELS['unknown']}), tmp_path, unlabeled='NA')
-
-
 def test_column_with_labels_in_one_training_adata_is_accepted():
     # Coverage: one labeled value in any training AnnData is enough
     first = make_adata({'batch': NO_LABELS['unknown']}, seed=0)
@@ -255,21 +223,6 @@ def test_query_missing_values_without_missing_training_values(kind):
     assert_missing_cells_are_zeros(
         build_query_adataset(train, make_adata({'batch': MISSING_KINDS[kind]}, seed=1), 'CPU'), encoding,
     )
-
-
-def test_missing_values_encoded_as_custom_unlabeled_value(tmp_path):
-    # Previously NaN was a 'nan' category. With unlabeled='NA', missing cells are encoded as 'NA' cells are: all zeros
-    composer = make_encoded_composer(
-        make_adata({'batch': np.array(['a', 'NA', np.nan, 'b'], dtype=object)}), tmp_path, unlabeled='NA',
-    )
-    encoding = composer.obs_encoding_dict['batch']
-    assert set(encoding) == {'NA', 'a', 'b'}
-
-    # The dataset of the Composer's training AnnData that its latents without adata run on
-    aug_data = composer._data.inference_dataset('CPU', composer._config, composer._encodings).aug_data.cpu().numpy()
-    values = composer.adata[0].obs['batch']
-    assert (aug_data[values.isna().to_numpy()] == 0).all()
-    assert (aug_data[(values == 'NA').to_numpy()] == 0).all()
 
 
 def test_literal_missing_value_strings_stay_categories():

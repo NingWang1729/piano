@@ -21,7 +21,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import importlib
 
 # Import all modules
-from .composer import Composer
 from .covariates import encode_categorical_covariates, encode_continuous_covariates
 from .data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, TensorBatchSampler
 from .preprocessing import highly_variable_genes, read_gene_set_genes
@@ -53,8 +52,6 @@ def __getattr__(name):
 # Specify all imports (i.e., `from piano.utils import *`)
 __all__ = [
     # .utils
-    ## .composer
-    'Composer',
     ## .covariates
     'encode_categorical_covariates',
     'encode_continuous_covariates',

@@ -35,7 +35,6 @@ import torch._inductor.config
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 
 # piano.core.devices is imported inside each test (the device_rules fixture), so a missing module fails each test that
 # needs it, and the tests of the callers' own messages pass or fail for their own reasons
@@ -100,12 +99,6 @@ def saved_model_dir(tmp_path_factory):
 def current_gpu():
     """The current CUDA device, in canonical form: torch.device('cuda', <index>)."""
     return torch.device('cuda', torch.cuda.current_device())
-
-
-def canonical_gpu(device):
-    """The canonical form of a CUDA device given as 'cuda', 'cuda:<index>' or a torch.device."""
-    device = torch.device(device)
-    return current_gpu() if device.index is None else device
 
 
 def raised(call):
@@ -238,56 +231,8 @@ def test_check_cuda_device_exists_rejects_a_missing_index(device_rules, monkeypa
 
 
 # ---------------------------------------------------------------------------
-# The Composer's device is read from its model's weights: a torch.device in canonical form ('cuda' with the current
-# index) after prepare_model, Composer.load, load_model and configure_training, and None before a model exists
+# Creating a model class leaves CUDA alone; the network's device is its weights'
 # ---------------------------------------------------------------------------
-def make_composer(**settings):
-    """A small CPU-memory scVI-mode Composer on make_adata(), without compiling or files."""
-    return Composer(make_adata(), mode='scvi', batch_key='batch', memory_mode='CPU', compile_model=False, outdir=None,
-                    n_hidden=8, n_layers=1, latent_size=2, batch_size=32, max_epochs=1, **settings)
-
-
-def save_weights(pianist, tmp_path):
-    """Save the prepared model's weights to a checkpoint for load_model, and return its path."""
-    path = str(tmp_path / 'weights.pt')
-    torch.save(pianist.model.state_dict(), path)
-    return path
-
-
-def prepared_composer():
-    """make_composer() with its model built (no training)."""
-    pianist = make_composer()
-    pianist.initialize_features()
-    pianist.prepare_model()
-    return pianist
-
-
-def test_composer_device_is_none_before_a_model():
-    # Before prepare_model() there are no weights, so no device; the device asked for is where the model will be built
-    assert make_composer().device is None
-
-
-def test_prepared_composer_device_is_canonical_without_a_gpu(no_gpu):
-    assert prepared_composer().device == torch.device('cpu')
-
-
-@GPU
-def test_prepared_composer_device_is_canonical():
-    assert prepared_composer().device == current_gpu()
-
-
-@GPU
-def test_configure_training_before_a_model_builds_it_on_that_device():
-    # The device asked for before prepare_model() is where the model is built, without a move or its warning
-    pianist = make_composer()
-    pianist.configure_training(device='cpu')
-    assert pianist.device is None
-    _, messages = recorded_messages(pianist.prepare_model)
-    assert [message for _, message in messages if 'device' in message] == []
-    assert {weights.device for weights in pianist.model.parameters()} == {torch.device('cpu')}
-    assert pianist.device == torch.device('cpu')
-
-
 # Creates the two model classes with deterministic=True in a fresh interpreter (another test may have
 # initialized CUDA in the pytest process) and prints whether CUDA was initialized and the warnings, as JSON
 CREATE_WITHOUT_CUDA = """
@@ -316,102 +261,6 @@ def test_creation_does_not_initialize_cuda():
     run = json.loads(result.stdout.strip().splitlines()[-1])
     assert run['cuda_initialized'] is False
     assert [message for message in run['warnings'] if 'CUDA is already in use' in message] == []
-
-
-def test_configure_training_device_is_canonical_without_a_gpu(no_gpu):
-    pianist = prepared_composer()
-    pianist.configure_training(device='cpu')
-    assert (pianist.device, pianist.model.device) == (torch.device('cpu'), torch.device('cpu'))
-
-
-@GPU
-@pytest.mark.parametrize('device', ['cuda', 'cuda:0', torch.device('cuda')])
-def test_configure_training_device_is_canonical(device):
-    pianist = prepared_composer()
-    pianist.configure_training(device='cpu')
-    pianist.configure_training(device=device)
-    expected = canonical_gpu(device)
-    assert (pianist.device, pianist.model.device) == (expected, expected)
-
-
-def test_load_device_is_canonical_without_a_gpu(tmp_path, no_gpu):
-    # The model's tensors are unpickled to the CPU, and the device is read from them
-    prepared_composer().save(tmp_path / 'pianist.pkl')
-    loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
-    assert (loaded.device, loaded.model.device) == (torch.device('cpu'), torch.device('cpu'))
-
-
-@GPU
-@pytest.mark.parametrize('device', [None, 'cuda', 'cpu'])
-def test_load_device_is_canonical(device, tmp_path):
-    # Saved on the GPU, loaded to the GPU (None: the default) or to the CPU
-    prepared_composer().save(tmp_path / 'pianist.pkl')
-    loaded = Composer.load(tmp_path / 'pianist.pkl', device=device)
-    expected = torch.device('cpu') if device == 'cpu' else current_gpu()
-    assert (loaded.device, loaded.model.device) == (expected, expected)
-
-
-def test_load_model_device_is_canonical_without_a_gpu(tmp_path, no_gpu):
-    pianist = prepared_composer()
-    pianist.load_model(save_weights(pianist, tmp_path), device='cpu')
-    assert (pianist.device, pianist.model.device) == (torch.device('cpu'), torch.device('cpu'))
-
-
-@GPU
-@pytest.mark.parametrize('device', ['cuda', 'cuda:0', torch.device('cuda')])
-def test_load_model_to_the_same_gpu_given_another_way_does_not_warn(device, tmp_path):
-    pianist = prepared_composer()
-    pianist.configure_training(device='cuda:0')
-    _, messages = recorded_messages(lambda: pianist.load_model(save_weights(pianist, tmp_path), device=device))
-    assert [message for _, message in messages if 'moves the model' in message] == []
-    assert pianist.device == canonical_gpu(device)
-
-
-@GPU
-def test_load_model_move_message_names_the_canonical_device(tmp_path):
-    # The Composer's device prints in canonical form, e.g. cuda:0 for a model built on the default 'cuda'
-    pianist = prepared_composer()
-    _, messages = recorded_messages(lambda: pianist.load_model(save_weights(pianist, tmp_path), device='cpu'))
-    assert (UserWarning, f"load_model moves the model from device='{current_gpu()}' to device='cpu'. Leave device "
-                         "empty to keep the model on the Composer's device.") in messages
-    assert pianist.device == torch.device('cpu')
-
-
-def test_trained_composer_saves_and_loads_with_a_canonical_device(tmp_path, no_gpu):
-    # End to end on the CPU: train, save, load and infer, with the device in canonical form throughout
-    pianist = make_composer()
-    pianist.run_pipeline()
-    assert pianist.device == torch.device('cpu')
-    pianist.save(tmp_path / 'pianist.pkl')
-    loaded = Composer.load(tmp_path / 'pianist.pkl')
-    assert (loaded.device, loaded.model.device) == (torch.device('cpu'), torch.device('cpu'))
-    assert loaded.get_latent_representation(make_adata()).shape == (N_CELLS, 2)
-
-
-def test_composer_pickle_holds_no_device_once_a_model_exists(tmp_path, no_gpu):
-    # The device is where the weights are, so a saved Composer with a model stores no device of its own, nor its model
-    prepared_composer().save(tmp_path / 'pianist.pkl')
-    loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
-    assert 'device' not in vars(loaded) and 'device' not in vars(loaded.model)
-
-
-def test_composer_without_a_model_saves_and_loads(tmp_path, no_gpu):
-    # Its pickle holds the device asked for (a torch.device, which Composer.load's unpickler accepts); the device reads
-    # None until prepare_model() builds the model there. The features are fixed before saving, as the save holds no
-    # training AnnData to fix them from
-    pianist = make_composer()
-    pianist.initialize_features()
-    pianist.save(tmp_path / 'pianist.pkl')
-    loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
-    assert loaded.device is None
-    loaded.prepare_model()
-    assert loaded.device == torch.device('cpu')
-
-
-def test_composer_device_cannot_be_assigned(no_gpu):
-    pianist = prepared_composer()
-    with pytest.raises(AttributeError, match=re.escape('configure_training(device=...)')):
-        pianist.device = 'cpu'
 
 
 def test_network_device_is_its_weights_device_and_cannot_be_assigned(no_gpu):

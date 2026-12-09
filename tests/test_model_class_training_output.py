@@ -37,7 +37,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano
-from piano import Composer
 from settings_helpers import turn_notes_on
 
 N_CELLS = 200
@@ -494,38 +493,3 @@ def test_train_on_the_cpu_after_a_failed_one_trains(name, monkeypatch):
     model.train(**TRAIN)
 
     assert model.is_trained
-
-
-# ---------------------------------------------------------------------------
-# The plain Composer prints its own notes
-# ---------------------------------------------------------------------------
-def make_composer(tmp_path, mode, adata=None):
-    """Return a small Composer of the mode on adata or make_adata(), writing its checkpoints to tmp_path."""
-    covariates = {'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
-    return Composer(make_adata() if adata is None else adata, mode=mode, **covariates, memory_mode='CPU',
-                    compile_model=False, n_hidden=16, n_layers=1, latent_size=4, max_epochs=2, batch_size=64,
-                    deterministic=False, outdir=str(tmp_path))
-
-
-# Coverage-only: passes before and after the change. Composer.train prints its settings line and today's epoch lines
-# ("Epoch Total: ..." in PIANO mode, "Epoch 0 Reconstruction: ..." in scVI mode, without the model classes' "n/N" and
-# time) to stdout, and its minibatch bar on stderr with the 0-based "Epoch 0/N" label
-@pytest.mark.parametrize('mode, settings_line, epoch_line', [
-    ('piano', 'Training started', r'Epoch Total: \S+, Elbo: \S+, Nll: \S+, Kld: \S+, Adv: \S+, Ref: \S+, '
-                                  r'KLD weight: \S+, ADV weight: \S+'),
-    ('scvi', 'Training in scVI mode', r'Epoch [01] Reconstruction: \S+, KL: \S+, KLD weight: \S+'),
-])
-def test_plain_composer_prints_as_before(tmp_path, capfd, mode, settings_line, epoch_line):
-    composer = make_composer(tmp_path, mode)
-    capfd.readouterr()
-    composer.train()
-    captured = capfd.readouterr()
-
-    assert settings_line in captured.out
-    lines = epoch_lines(captured.out)
-    assert len(lines) == 2
-    assert all(re.fullmatch(epoch_line, line) for line in lines), lines
-    if mode == 'scvi':
-        assert [line.split(' ', 2)[1] for line in lines] == ['0', '1']
-    assert 'Epoch 0/2:' in captured.err
-    assert 'Time:' not in captured.out
