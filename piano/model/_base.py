@@ -15,18 +15,16 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-The plumbing shared by the model classes of piano.model: each wraps a Composer of its mode, built at construction, and
-maps scvi-tools' train() and get_latent_representation() arguments onto it.
+The plumbing shared by the model classes of piano.model.
+
+_VAEModel holds a model's state (its settings, encodings, network and training results) and its training data. It maps
+scvi-tools' train(), get_latent_representation(), save() and load() onto the units of piano.core.
 """
 
-import contextlib
-import inspect
-import io
+import dataclasses
 import numbers
 import os
-import re
 import sys
-import warnings
 
 import anndata as ad
 import numpy as np
@@ -35,138 +33,267 @@ import torch
 
 from piano import __version__
 from piano._settings import settings
-from piano._warnings import warn
 from piano.model import _files
-from piano.core.adata_checks import check_adatas_for_trained_model, check_same_genes_as_model, check_training_labels
-from piano.core.config import canonical_memory_mode, check_is_bool
-from piano.core.devices import (
-    LOAD_MEMORY_MODE_FALLBACK_WARNING, default_device, load_device, memory_mode_for_device, train_device,
+from piano.core.adata_checks import (
+    checked_adata_list, check_adatas_for_trained_model, check_same_genes_as_model, check_settings_fit_cells,
+    check_training_adatas, check_training_labels,
 )
-from piano.core.model_factory import model_implementation
+from piano.core.config import (
+    DEFAULTS_BY_IMPLEMENTATION, GROUPS, build_config, canonical_memory_mode, check_is_bool, implementation_name,
+    warn_creation_notes,
+)
+from piano.core.devices import (
+    MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, check_cpp_compiler, check_cuda_device_exists,
+    cpu_fallback, default_device, has_cpu_fallback, load_device, memory_mode_for_device, train_device,
+)
+from piano.core.inference import (
+    inference_batch_size, inference_loader, latent_representation, query_dataset, validate_latent_query,
+)
+from piano.core.model_factory import build_network, model_implementation
+from piano.core.model_state import ModelState, read_restricted_pickle, write_pickle
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
+from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
+from piano.core.training_data import TrainingData, encode_covariates
 from piano.utils.composer import Composer
 
-# scvi-tools' training plan keywords (train(plan_kwargs=...)) that the model classes take, and the Composer setting
-# each sets
+# scvi-tools' training plan keywords (train(plan_kwargs=...)) that the model classes take, and the setting each sets
 PLAN_KWARGS_SETTINGS = {
     'lr': 'lr', 'weight_decay': 'weight_decay', 'n_epochs_kl_warmup': 'n_annealing_epochs',
     'max_kl_weight': 'max_kld_weight', 'min_kl_weight': 'min_kld_weight',
 }
-# scvi-tools' trainer keywords (train(**trainer_kwargs)) that set a Composer setting
+# scvi-tools' trainer keywords (train(**trainer_kwargs)) that set a setting
 TRAINER_KWARGS_SETTINGS = {'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta'}
-# The Composer's training settings that train() sets on every call, from its arguments or the defaults at construction
-TRAINING_SETTINGS = (
-    'max_epochs', 'batch_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight', 'n_annealing_epochs',
-    'early_stopping', 'patience', 'min_delta',
-)
-# The output settings every train() call gives (with show_epoch_lines and show_minibatch_progress, from the call's
+# The settings train() takes only optionally (max_epochs, plan_kwargs, trainer keywords): each call starts from their
+# defaults (_optional_training_defaults), so settings given to one call never carry into the next
+OPTIONAL_TRAINING_SETTINGS = ('max_epochs', *PLAN_KWARGS_SETTINGS.values(), *TRAINER_KWARGS_SETTINGS.values())
+# The output settings every train() call gives (with print_epoch_lines and show_minibatch_progress, from the call's
 # arguments): epoch lines in the model classes' form, numbered from 1, training files in checkpoint_dir itself, and
-# none of the Composer's notes. They go into the call's Config only, never the Composer's, so a saved Composer pickle
-# loads as a plain Composer
-MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None, 'composer_notes': False}
-# The batch size the model classes build their Composer with, a placeholder: the constructor takes no batch size. Right
-# after creation the constructor replaces it with the class's default train() batch size (unchecked, so construction
-# works on fewer cells), which an untrained save's pickle keeps, and train() always sets its own, which
-# configure_training checks then. It must be 1: the Composer's creation check that an epoch has minibatches divides the
-# cell count by it (0 would divide by zero, and a negative size would make the check meaningless), and 1, the smallest
-# valid size, gives any non-empty dataset a minibatch, so the check always passes
-PLACEHOLDER_BATCH_SIZE = 1
+# none of the Composer's notes
+MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None, 'print_notes': False}
+# The settings with a value (not None) that a model class's constructor does not take, at the Composer's defaults:
+# the model classes build with these unless a subclass gives its own (e.g. PIANO's parameterization). Settings left
+# out are None (the mode's default, or none) or keep their field's default (e.g. batchnorm_eps)
+UNEXPOSED_SETTING_DEFAULTS = {
+    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch', 'copy_adata': False,
+    'unlabeled': 'Unknown', 'shuffle': True, 'min_kld_weight': 0.0, 'run_name': 'piano_integration',
+    'save_initial_weights': False,
+}
+# scvi-tools' names of the model classes' constructor arguments whose setting is named otherwise
+SCVI_TOOLS_TO_SETTING_NAMES = {'n_latent': 'latent_size', 'gene_likelihood': 'distribution'}
 
 
-@contextlib.contextmanager
-def _discard_composer_prints():
+def _settings_from_constructor_arguments(arguments):
     """
-    Discard what is printed to stdout inside the with block: the Composer's progress notes, which the model classes keep
-    quiet (their epoch lines go to the stdout of the train() call, taken before this block). Warnings are not printed,
-    so they still show.
+    Return the constructor arguments {name: value} under the names of their settings.
+
+    n_latent becomes latent_size and gene_likelihood becomes distribution. The other names are kept.
     """
-    with contextlib.redirect_stdout(io.StringIO()):
-        yield
+    return {SCVI_TOOLS_TO_SETTING_NAMES.get(name, name): value for name, value in arguments.items()}
 
 
-# The Composer's warning for latents of an untrained model, which the model classes leave out: their latents before
-# training are documented
-UNTRAINED_MODEL_WARNING = "This Composer's model was neither trained nor loaded"
-
-
-@contextlib.contextmanager
-def _quiet_inference():
+def _settings_for_build_config(model_settings):
     """
-    Run the Composer's inference (latents, counterfactuals) without its printed notes and without its untrained-model
-    warning (UNTRAINED_MODEL_WARNING); other warnings still show.
+    Return a value for every setting build_config needs, for a model built with model_settings.
+
+    A setting takes its value from model_settings first, then from UNEXPOSED_SETTING_DEFAULTS. A setting found in
+    neither is None. Settings whose field has a default keep that default.
     """
-    with _discard_composer_prints(), warnings.catch_warnings():
-        warnings.filterwarnings('ignore', message=UNTRAINED_MODEL_WARNING)
-        yield
+    # build_config reads some settings by name, and every field without a default needs a value
+    names = [field.name for group in GROUPS.values() for field in dataclasses.fields(group)
+             if field.default is dataclasses.MISSING]
+    return {**dict.fromkeys(names), **UNEXPOSED_SETTING_DEFAULTS, **model_settings}
 
 
-def _is_accepted(value, accepted_values):
+def _optional_training_defaults(model_config, max_epochs):
     """
-    Return True if value is one of accepted_values (None, bools or numbers): by identity, or equal as numbers, so that
-    other types (e.g. arrays) are never compared with ==.
+    Return train()'s defaults for the settings it takes only optionally.
+
+    max_epochs is the value given, the class's default for the training cells. The other settings take the defaults of
+    the model's mode, as a model built with model_config gets them.
     """
-    return any(value is accepted or (isinstance(value, numbers.Number) and isinstance(accepted, numbers.Number)
-                                     and value == accepted) for accepted in accepted_values)
+    mode_defaults = {**UNEXPOSED_SETTING_DEFAULTS, **DEFAULTS_BY_IMPLEMENTATION[implementation_name(model_config)]}
+    return {name: max_epochs if name == 'max_epochs' else mode_defaults[name] for name in OPTIONAL_TRAINING_SETTINGS}
 
 
-class _ComposerModel:
+def _is_default(value, default):
     """
-    Base of the model classes: a Composer of the subclass's mode (_mode), built at construction with its model, and the
-    scvi-tools-style train(), get_latent_representation() and properties around it. Subclasses give the constructor's
-    model keywords; the shared ones (memory_mode, random_seed) and the train() mapping are here.
+    Return True if value is the default value of an argument.
+
+    Defaults are None, a bool or a number. A value matches if it is the same object, or if both are numbers and equal
+    (so 1 matches True). Other types, such as arrays, are never compared with ==.
     """
-    # The Composer mode of the subclass
+    return value is default or (isinstance(value, numbers.Number) and isinstance(default, numbers.Number)
+                                and value == default)
+
+
+def _check_unsupported_arguments_at_default(arguments):
+    """
+    Raise NotImplementedError if a scvi-tools argument that piano does not support yet differs from its default.
+
+    arguments maps each argument's name to its (value, default). The error names the first one that differs.
+    """
+    for name, (value, default) in arguments.items():
+        if not _is_default(value, default):
+            raise NotImplementedError(f"{name} is not supported by piano's model classes yet: leave it at {default!r}")
+
+
+def _check_arguments_not_none(arguments):
+    """
+    Raise a ValueError naming the first of train()'s arguments that is None.
+
+    These arguments take no None: leaving one out gives its default.
+    """
+    for name, value in arguments.items():
+        if value is None:
+            raise ValueError(f"{name}=None is not a value: give a value, or leave {name} out for its default")
+
+
+def _reseed_run(training):
+    """
+    Reseed the global random generators for a training run and return the loaders' seeding.
+
+    train() has already set torch's determinism flags.
+
+    :returns: The loaders' (worker_init_fn, generator).
+    """
+    reseed_for_training(training)
+    return loader_seeding(training)
+
+
+def _ignore_training_setup(setup):
+    """Ignore a training run's setup, since the model classes do not hold the training loader."""
+
+
+def _read_model_state(path, device):
+    """
+    Return the ModelState saved at path, with its tensors on device.
+
+    :raises ValueError: if the file is missing, or holds anything else, such as a Composer pickle under the state file's
+        name. The message names the file.
+    """
+    # Named by the current save format only, so the message changes only when the format does
+    if not os.path.isfile(path):
+        folder, name = os.path.split(path)
+        raise ValueError(f"{folder} holds no piano model (no {name}): pass the folder that save() wrote")
+    state = read_restricted_pickle(path, device)
+    if not isinstance(state, ModelState):
+        raise ValueError(f"{path} holds a {type(state).__name__}, not a model's saved state: load the folder that "
+                         "save() wrote, or the file with the class that saved it (Composer.load for a Composer pickle)")
+    return state
+
+
+def save_composer_pickle(model, path):
+    """
+    Save model, a piano.model.SCVI or PIANO, to path as a Composer pickle.
+
+    This writes the command line's pianist.pkl, which Composer.load reads. The Composer holds the model's network,
+    settings, encodings and training results, with the Composer's own output settings.
+    """
+    Composer._from_state(model._model_state).save(path)
+
+
+class _VAEModel:
+    """
+    Provide the scvi-tools-style API that piano.model's SCVI and PIANO share.
+
+    The model is built at construction around a variational autoencoder of the subclass's mode (_mode). It holds its
+    state in a ModelState and its training data in a TrainingData. Subclasses give the constructor's settings. The
+    shared settings (memory_mode, random_seed) and the mapping of train()'s arguments are here.
+    """
+    # The mode of the subclass
     _mode = None
-    # The early_stopping_monitor values the subclass's early stopping can honor (scvi-tools' default first)
-    _early_stopping_monitors = ()
+    # train()'s default batch size, also the batch size an untrained model's settings hold
+    _DEFAULT_BATCH_SIZE = 128
+    # The one early_stopping_monitor value the subclass's early stopping can honor (scvi-tools' name of its metric)
+    _early_stopping_monitor = None
     # Whether the mode splits the cells into training and validation cells, so that train() takes a train_size other
-    # than None (the Composer's train_size, checked by it)
+    # than None (checked with the settings)
     _has_validation_split = False
-    # The model class's own attributes (those of the Composer are in its pickle) that save() keeps; subclasses add
-    # theirs
-    _saved_attributes = ('_history', '_memory_mode', '_default_training_settings')
+    # The model class's own attributes (its state is in the state file) that save() keeps; subclasses add theirs
+    _saved_attributes = ('_history', '_requested_memory_mode')
 
-    def __init__(self, adata, memory_mode, random_seed, init_args, **composer_kwargs):
+    def __init__(self, adata, init_args, model_settings):
         """
-        Build the Composer (no files: outdir=None), fix the genes and covariates and build the model, its weights drawn
-        from random_seed, or piano.settings.seed if None. Nothing is written into adata and no data are copied to a
-        GPU: the model stays on the CPU until train() moves it. Python's, numpy's and torch's CPU random generators, and
-        the CUDA ones once CUDA is in use, are left as they were. init_args are the subclass's constructor arguments
-        (_get_init_args), which save() records.
+        Build the model on adata, with its genes, covariates and initial weights.
+
+        The weights are drawn from the setting random_seed, or from piano.settings.seed if it is None. The constructor
+        writes nothing into adata and no files, and copies no data to a GPU. The model stays on the CPU until train()
+        moves it. Python's, numpy's and torch's CPU random generators, and the CUDA ones once CUDA is in use, are left
+        as they were. So are torch's determinism flags, which train() sets.
+
+        :param init_args: The subclass's constructor arguments, which save() records.
+        :param model_settings: The settings these arguments give, under the settings' names, memory_mode and random_seed
+            included.
         """
+        adatas = checked_adata_list(adata)
         self._adata = adata
         self._init_args = init_args
         # Each epoch's metrics over all train() calls, {name: [value per epoch]}; None before training
         self._history = None
         # The requested memory mode (piano.core.devices): None asks for the device's default; train() turns it into the
         # device memory mode (memory_mode_for_device)
-        self._memory_mode = None if memory_mode is None else canonical_memory_mode(memory_mode)
-        # The Composer reseeds the global generators from random_seed (here and in train()); keep that from the caller
-        with _discard_composer_prints(), keep_global_random_state(cuda_devices_to_restore(uses_cuda=False)):
-            # None: the device memory mode (piano.core.devices) of this machine's default device ('GPU' with a CUDA GPU,
-            # else 'CPU'), so that building without a GPU does not warn about a GPU memory mode the user did not ask for
-            default_memory_mode = memory_mode_for_device(None, 'auto', default_device())
-            self._composer = Composer(
-                adata, mode=self._mode, memory_mode=self._memory_mode or default_memory_mode,
-                random_seed=settings.seed if random_seed is None else random_seed, outdir=None,
-                # A placeholder, so the creation check that an epoch has batches always passes: the batch size is
-                # train()'s argument, which configure_training checks then (the constructor has no batch_size to fix)
-                batch_size=PLACEHOLDER_BATCH_SIZE, **composer_kwargs,
-            )
-            # Replace the placeholder with the class's default train() batch size, so that a saved untrained model's
-            # Composer pickle trains with it. Set after creation, so the creation checks still see the placeholder
-            # (construction works on fewer cells than the default); scVI mode's training/validation split is drawn
-            # only when training starts, with train()'s batch size. Set in the Config directly: an attribute write
-            # would check the batch size against the cells, as configure_training does
-            self._composer._config = self._composer._config.replace(batch_size=self._get_train_default('batch_size'))
-            # Settings train() takes when not given (batch_size, here the class default, is always given); max_epochs
-            # is the mode's default for these cells (scVI's heuristic counts all cells, as scvi-tools)
-            self._default_training_settings = {name: getattr(self._composer, name) for name in TRAINING_SETTINGS}
-            # The model is built and kept on the CPU until train(); requested directly, as
-            # configure_training(device='cpu') would also check the CPU compiler for a device that may not train
-            self._composer._request_device(torch.device('cpu'))
-            self._composer.initialize_features()
-            self._composer.prepare_model()
+        requested_memory_mode = model_settings['memory_mode']
+        self._requested_memory_mode = (None if requested_memory_mode is None
+                                       else canonical_memory_mode(requested_memory_mode))
+        config, notes = self._creation_config(adatas, model_settings)
+
+        # The checks of creation, in the Composer's order: compiling on the CPU needs a C++ compiler (without a GPU
+        # training runs on the CPU), then the AnnDatas; the notes are warned once the AnnDatas passed
+        if config.training.compile_model and default_device() == 'cpu':
+            check_cpp_compiler()
+        row = model_implementation(config.model)
+        check_training_adatas(adatas, config, row.adata_checks)
+        warn_creation_notes(notes)
+
+        # The AnnDatas training reads, then the covariate encodings of their categories, numbered as the implementation
+        # numbers them (exact scVI mode: as scvi-tools does, in pandas' category order)
+        self._training_data = self._build_training_data(adatas, config)
+        encodings = encode_covariates(self._training_data.adatas, config, row.encode_categorical)
+        # Built on the CPU from a fork of torch's CPU generator seeded with the random seed; the caller's generators
+        # are restored also for a seed of None, which draws from the caller's generator
+        with keep_global_random_state(cuda_devices_to_restore(uses_cuda=False)):
+            network, build_rng_state = build_network(config, encodings, config.training.random_seed)
+        self._model_state = ModelState(config, encodings, network, build_rng_state)
+        self._training_defaults = _optional_training_defaults(config.model, config.training.max_epochs)
+
+    def _creation_config(self, adatas, model_settings):
+        """
+        Return the settings to build the model with, and the creation notes to warn.
+
+        The settings are model_settings plus the class's mode, the training memory mode to build in (see
+        piano.core.devices), the seed and train()'s default batch size. They write no files and use the model classes'
+        output settings, which print no notes, so latents before training print none.
+        """
+        # The requested memory mode, or for None the device memory mode (piano.core.devices) of this machine's default
+        # device ('GPU' with a CUDA GPU, else 'CPU'), so that building without a GPU does not warn about a GPU memory
+        # mode the user did not ask for. A GPU memory mode asked for without a GPU falls back to its CPU one with a
+        # warning, before the settings are checked (num_workers is checked against the training memory mode)
+        memory_mode = available_memory_mode(
+            self._requested_memory_mode or memory_mode_for_device(None, 'auto', default_device()),
+            MEMORY_MODE_FALLBACK_WARNING,
+        )
+        random_seed = settings.seed if model_settings['random_seed'] is None else model_settings['random_seed']
+        # train()'s default batch size: construction does not check it against the cells (train() does), and an
+        # untrained model's settings hold it
+        n_cells = sum(one.n_obs for one in adatas)
+        return build_config(n_cells, **_settings_for_build_config({
+            **model_settings, 'mode': self._mode, 'memory_mode': memory_mode, 'random_seed': random_seed,
+            'batch_size': self._DEFAULT_BATCH_SIZE, 'outdir': None, **MODEL_CLASS_OUTPUT,
+        }))
+
+    @staticmethod
+    def _build_training_data(adatas, config):
+        """
+        Return the TrainingData of adatas, which are already checked.
+
+        It holds the AnnDatas that training reads, with the counts moved into X. This preparation happens once, here.
+        Its training memory mode (see piano.core.devices) is config's memory_mode setting.
+        """
+        data_config = config.data
+        data = TrainingData(adatas)
+        data.prepare_adatas(data_config.layer, data_config.copy_adata, data_config.memory_mode)
+        data.set_training_memory_mode(data_config.memory_mode)
+        return data
 
     @staticmethod
     def _get_init_args(arguments):
@@ -177,13 +304,8 @@ class _ComposerModel:
         # __class__ is in a method's locals() when it calls super()
         return {name: value for name, value in arguments.items() if name not in ('self', 'adata', '__class__')}
 
-    @classmethod
-    def _get_train_default(cls, name):
-        """The default of train()'s argument name in this class."""
-        return inspect.signature(cls.train).parameters[name].default
-
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
-              shuffle_set_split=True, load_sparse_tensor=False, batch_size=128, early_stopping=False,
+              shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE, early_stopping=False,
               datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
               checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, **trainer_kwargs):
         """
@@ -227,140 +349,207 @@ class _ComposerModel:
         Each call trains the model for more epochs, starting from the current weights, which carry over, but with a
         fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted from epoch 0 of that call, as
         scvi-tools' train() does; a second call's epochs are appended to history. It reuses the first call's training
-        data, so it trains in that call's memory mode: with memory_mode=None or a GPU memory mode, that means the first
-        call's accelerator (another device of it is fine). Training randomness comes from the model's seed of
-        construction, so changing piano.settings.seed or building other models afterwards does not change it. Python's,
-        numpy's and torch's CPU random generators, and the CUDA ones once CUDA is in use, are left as they were. Every
-        call starts from that seed's random state again (unlike scvi-tools, whose second call goes on drawing from its
-        generators), so a second call is not bit-identical to scvi-tools' even with exact=True.
+        data, so it trains in that call's training memory mode (see piano.core.devices). With memory_mode=None or a GPU
+        memory mode, later calls must use the first call's accelerator; another device of it is fine. Training
+        randomness comes from the model's seed of construction, so changing piano.settings.seed or building other models
+        afterwards does not change it. Python's, numpy's and torch's CPU random generators, and the CUDA ones once CUDA
+        is in use, are left as they were. train() sets torch's determinism flags from deterministic, for the
+        rest of the process. Every call starts from that seed's random state again (unlike scvi-tools, whose second call
+        goes on drawing from its generators), so a second call is not bit-identical to scvi-tools' even with exact=True.
         On a loaded model, train() trains it for more epochs, starting from its saved weights, on the AnnData given to
         load() (or the saved one; without either, train() raises a ValueError; so do labels of a categorical covariate
         it was not trained on). A save holds no training data, so the first train() after load() may use any
         accelerator, which later calls must then keep.
         Each epoch's line shows "Epoch n/N", n counted from 1 within this call and N = max_epochs (lines that end before
         N mean early stopping), the epoch's losses (SCVI: the training loss, its reconstruction and KL parts, and the
-        validation ELBO on epochs that score it, i.e. with early_stopping or checkpoint_epochs; PIANO: the Composer's
-        total, ELBO, reconstruction (Nll), KL (Kld), adversary (Adv) and unweighted (Ref) losses), the KL weight (PIANO:
-        and the adversary weight) and the epoch's wall-clock time in seconds, which includes compilation in the first
-        epoch and validation. Lines are flushed as they are written; the Composer's other notes are not shown.
+        validation ELBO on epochs that score it, i.e. with early_stopping or checkpoint_epochs; PIANO: the total, ELBO,
+        reconstruction (Nll), KL (Kld), adversary (Adv) and unweighted (Ref) losses), the KL weight (PIANO: and the
+        adversary weight) and the epoch's wall-clock time in seconds, which includes compilation in the first epoch and
+        validation. Lines are flushed as they are written; no other training notes are shown.
         """
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
-        # A mode without a validation split takes only None; a mode with one checks train_size in configure_training
-        unsupported = {} if self._has_validation_split else {'train_size': (train_size, (None,))}
-        self._check_unsupported_train_arguments({
-            **unsupported, 'validation_size': (validation_size, (None,)),
-            'shuffle_set_split': (shuffle_set_split, (True,)), 'load_sparse_tensor': (load_sparse_tensor, (False,)),
-            'datasplitter_kwargs': (datasplitter_kwargs, (None,)), 'plan_config': (plan_config, (None,)),
-            'datamodule': (datamodule, (None,)), 'trainer_config': (trainer_config, (None,)),
+        # A mode without a validation split takes only None; a mode with one checks train_size with the settings
+        unsupported = {} if self._has_validation_split else {'train_size': (train_size, None)}
+        _check_unsupported_arguments_at_default({
+            **unsupported, 'validation_size': (validation_size, None), 'shuffle_set_split': (shuffle_set_split, True),
+            'load_sparse_tensor': (load_sparse_tensor, False), 'datasplitter_kwargs': (datasplitter_kwargs, None),
+            'plan_config': (plan_config, None), 'datamodule': (datamodule, None),
+            'trainer_config': (trainer_config, None),
         })
         show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
-        # Checked here, as the settings object checks it, so that a bad value raises before configure_training changes
-        # the Composer's settings
         check_is_bool('show_minibatch_progress', show_minibatch_progress)
         self._check_progress_settings_agree(show_minibatch_progress, show_training_output)
-        training_settings = {
-            **self._default_training_settings, 'batch_size': batch_size, 'early_stopping': early_stopping,
+        changes = self._settings_from_train_arguments(max_epochs, batch_size, early_stopping, train_size,
+                                                      plan_kwargs, trainer_kwargs)
+        # None is no value for these (plan_kwargs' None raised above); named as train() takes them
+        _check_arguments_not_none({
+            'batch_size': batch_size, 'early_stopping': early_stopping,
+            **{key: trainer_kwargs[key] for key in TRAINER_KWARGS_SETTINGS if key in trainer_kwargs},
+        })
+        self._check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
+        # torch's determinism flags, in every mode (also exact scVI mode, whose training never reseeds and runs under
+        # scvi-tools' own flags), before anything starts CUDA: deterministic=True sets CUBLAS_WORKSPACE_CONFIG, which
+        # torch reads only at the first GPU matrix product of the process
+        set_determinism_flags(self._model_state.config.training, self._model_state.config.output)
+        device = train_device(accelerator, devices)
+        device_memory_mode = memory_mode_for_device(self._requested_memory_mode, accelerator, device)
+        self._check_device_memory_mode_matches_training(device_memory_mode)
+        # Cheap, and needed after load(), whose AnnData may hold labels the model was not trained on. The
+        # implementation's extra checks run on one AnnData at a time (exact scVI mode: a label in every cell)
+        state = self._model_state
+        label_checks = model_implementation(state.config.model).adata_checks
+        check_training_labels(self._training_data.adatas, state.config, state.encodings, label_checks)
+
+        # This call's settings, with its output settings
+        config = self._train_call_config(changes, device_memory_mode, checkpoint_dir, checkpoint_epochs,
+                                         show_training_output, show_minibatch_progress)
+        self._check_training_data_fit(config)
+        self._check_training_device(device, config)
+
+        # The network moves to the training device (and stays there); the data are built once, in the training memory
+        # mode, and kept for later calls. Training reseeds the global generators from the model's seed; the caller's
+        # random state is restored afterwards
+        state.network.to(device)
+        self._training_data.set_training_memory_mode(device_memory_mode)
+        with keep_global_random_state(cuda_devices_to_restore(uses_cuda=torch.device(device).type == 'cuda')):
+            result = self._train_network(config)
+        state.keep_training_result(config, result)
+        self._record_history(result)
+
+    def _train_call_config(self, changes, memory_mode, checkpoint_dir, checkpoint_epochs, show_training_output,
+                           show_minibatch_progress):
+        """
+        Return the settings of one train() call.
+
+        They are the model's settings with the call's changes, its files and output settings, and the call's device
+        memory mode as the training memory mode (see piano.core.devices). They are checked as at creation, all changes
+        at once, so no half-changed settings are checked.
+        """
+        # enable_progress_bar (show_training_output) is taken by its truth value (it is not checked to be a bool)
+        return self._model_state.config.replace(
+            **changes, memory_mode=memory_mode, outdir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs,
+            **MODEL_CLASS_OUTPUT, print_epoch_lines=bool(show_training_output),
+            show_minibatch_progress=show_minibatch_progress,
+        )
+
+    def _settings_from_train_arguments(self, max_epochs, batch_size, early_stopping, train_size, plan_kwargs,
+                                       trainer_kwargs):
+        """
+        Return the training settings of a train() call, by name.
+
+        They are train()'s arguments mapped to settings, plus the defaults of the settings train() takes only optionally
+        and was not given.
+        """
+        changes = {
+            **self._training_defaults, 'batch_size': batch_size, 'early_stopping': early_stopping,
             **self._get_plan_settings(plan_kwargs), **self._get_trainer_settings(trainer_kwargs),
         }
         if max_epochs is not None:
-            training_settings['max_epochs'] = max_epochs
+            changes['max_epochs'] = max_epochs
         # Every call, None included, so each call splits by its own train_size
         if self._has_validation_split:
-            training_settings['train_size'] = train_size
-        self._check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
-        device = train_device(accelerator, devices)
-        memory_mode = memory_mode_for_device(self._memory_mode, accelerator, device)
-        self._check_training_memory_mode_unchanged(memory_mode)
-        # Cheap, and needed after load(), whose AnnData may hold labels the model was not trained on. The
-        # implementation's extra checks run on one AnnData at a time (exact scVI mode: a label in every cell; its
-        # one-AnnData check passes trivially here)
-        composer = self._composer
-        check_training_labels(composer.adata, composer._config, composer._encodings,
-                              model_implementation(composer._config.model).adata_checks)
+            changes['train_size'] = train_size
+        return changes
 
-        # The Composer re-runs its creation checks on these settings and raises before changing anything
-        self._composer.configure_training(
-            **training_settings, device=device, memory_mode=memory_mode, outdir=checkpoint_dir,
-            checkpoint_epochs=checkpoint_epochs,
+    def _check_training_data_fit(self, config):
+        """
+        Raise if the training AnnDatas cannot be trained on with config.
+
+        The checks cover config's training memory mode (see piano.core.devices), then the settings' fit to the cells,
+        for example an epoch without minibatches.
+        """
+        data = self._training_data
+        data.check_memory_mode(config.data.memory_mode)
+        # Classes are counted only for stratified sampling, the only reader of their sizes
+        sizes = None if config.data.samples_per_class is None else data.class_sizes(config.data.stratify_column)
+        check_settings_fit_cells(config, data.n_cells, sizes)
+
+    def _check_training_device(self, device, config):
+        """
+        Raise if device is a CUDA device this machine lacks, or if CPU training must compile without a C++ compiler.
+
+        The compiler check is the one creation makes without a GPU: it applies with compile_model when training moves
+        the network to the CPU.
+        """
+        check_cuda_device_exists(device)
+        if config.training.compile_model and torch.device(device).type == 'cpu' and self.device.type != 'cpu':
+            check_cpp_compiler()
+
+    def _train_network(self, config):
+        """Train the network with config on the training data, and return the TrainingResult."""
+        state, row = self._model_state, model_implementation(config.model)
+        run = TrainingRun(
+            network=state.network, dataset=self._training_data.dataset(config, state.encodings),
+            var_names=pd.Index(state.encodings.var_names), config=config, stream=sys.stdout,
+            build_rng_state=state.build_rng_state,
+            reseed=lambda: _reseed_run(config.training), on_setup=_ignore_training_setup,
         )
-        # This call's output settings, in this call's Config only. enable_progress_bar is taken as true or false, as
-        # before (it is not checked to be a bool)
-        output = self._composer._config.replace(
-            **MODEL_CLASS_OUTPUT, show_epoch_lines=bool(show_training_output),
-            show_minibatch_progress=show_minibatch_progress,
-        ).output
-        # The caller's stdout, taken before _discard_composer_prints replaces it, so the lines reach Jupyter or a log
-        stream = sys.stdout
-        cuda_devices = cuda_devices_to_restore(uses_cuda=self._composer.device.type == 'cuda')
-        with _discard_composer_prints(), keep_global_random_state(cuda_devices):
-            if not self._composer.prepared_data:
-                self._composer.prepare_data()
-            self._composer._train(output, stream)
-        self._record_history()
+        # 'ref', the Composer's default: PIANO's early stopping monitors it (the class's 'ref'), and scVI mode's the
+        # validation ELBO whatever it is given
+        return Trainer(run, row.plan, 'ref').fit()
 
-    def _check_training_memory_mode_unchanged(self, memory_mode):
+    def _check_device_memory_mode_matches_training(self, device_memory_mode):
         """
-        Raise if an earlier train() built the training data in another memory mode than this call's accelerator needs
-        (the data are built once and reused; another device alone is fine, as training moves each batch to it).
+        Raise if the training data were built in another memory mode than this call's device needs.
+
+        device_memory_mode is the device memory mode of this call (see piano.core.devices). The training memory mode is
+        the one an earlier train() call built the training data in. The training data are built once and reused. Another
+        device alone is fine, since training moves each batch to it.
         """
-        composer = self._composer
-        if composer._has_training_dataset() and memory_mode != composer.memory_mode:
+        # The kept dataset's training memory mode, not the settings', which change only when a train() call succeeds
+        training_memory_mode = self._training_data.training_memory_mode
+        if self._training_data.has_dataset() and device_memory_mode != training_memory_mode:
             raise ValueError(
-                f"An earlier train() call built the training data in memory_mode={composer.memory_mode!r}, which later "
-                f"calls reuse, so this call cannot train in memory_mode={memory_mode!r}: train on the same accelerator "
-                "as the first train() call, or build a new model"
+                f"An earlier train() call built the training data in memory_mode={training_memory_mode!r}, which later "
+                f"calls reuse, so this call's device cannot train in memory_mode={device_memory_mode!r}: train on the "
+                "same accelerator as the first train() call, or build a new model"
             )
 
-    def _record_history(self):
+    def _record_history(self, result):
         """
-        Append the epochs of the train() call that just ended (the Composer's history, which restarts at every call) to
-        the model's history, as scvi-tools appends later calls' epochs: the metrics are those of the first call, so a
-        later call adds rows to them only, and metrics first appearing in a later call (e.g. the validation metrics of
-        early stopping) are dropped, as in scvi-tools. A mode whose training keeps no per-epoch metrics (PIANO mode: the
-        Composer's history stays None) leaves history None.
+        Append the epochs of the train() call that just ended to the model's history.
+
+        result.history restarts at every call. As in scvi-tools, later calls add rows to the first call's metrics only,
+        and metrics that first appear in a later call (for example, early stopping's validation metrics) are dropped. A
+        mode that keeps no per-epoch metrics leaves history None, as PIANO does.
         """
-        if self._composer.history is None:
+        if result.history is None:
             return
         if self._history is None:
-            self._history = {name: list(values) for name, values in self._composer.history.items()}
+            self._history = {name: list(values) for name, values in result.history.items()}
             return
         for name, values in self._history.items():
-            values.extend(self._composer.history.get(name, []))
-
-    @staticmethod
-    def _check_unsupported_train_arguments(arguments):
-        """Raise NotImplementedError naming the first argument (name: (value, accepted values)) with another value."""
-        for name, (value, accepted_values) in arguments.items():
-            if not _is_accepted(value, accepted_values):
-                accepted = ' or '.join(repr(accepted) for accepted in accepted_values)
-                raise NotImplementedError(f"{name} is not supported by piano's model classes yet: leave it at "
-                                          f"{accepted}")
+            values.extend(result.history.get(name, []))
 
     @staticmethod
     def _get_plan_settings(plan_kwargs):
         """
-        The Composer settings that plan_kwargs set (PLAN_KWARGS_SETTINGS), raising NotImplementedError for other keys.
+        Return the settings that plan_kwargs set.
+
+        :raises NotImplementedError: for keys other than PLAN_KWARGS_SETTINGS.
         """
         plan_kwargs = plan_kwargs or {}
         for key, value in plan_kwargs.items():
             if key not in PLAN_KWARGS_SETTINGS:
                 raise NotImplementedError(f"plan_kwargs {key!r} is not supported yet: the supported keys are "
                                           f"{', '.join(PLAN_KWARGS_SETTINGS)}")
-            # scvi-tools takes None for some keys (e.g. n_epochs_kl_warmup), which the Composer has no setting for
+            # scvi-tools takes None for some keys (e.g. n_epochs_kl_warmup), which have no setting here
             if value is None:
                 raise NotImplementedError(f"plan_kwargs {key!r}=None is not supported yet: give a number")
         return {PLAN_KWARGS_SETTINGS[key]: value for key, value in plan_kwargs.items()}
 
     def _get_trainer_settings(self, trainer_kwargs):
         """
-        The Composer settings that trainer_kwargs set (TRAINER_KWARGS_SETTINGS), raising NotImplementedError for other
-        keys and for an early_stopping_monitor the mode's early stopping cannot honor.
+        Return the settings that trainer_kwargs set.
+
+        :raises NotImplementedError: for keys other than TRAINER_KWARGS_SETTINGS, and for an early_stopping_monitor that
+            the mode's early stopping cannot honor.
         """
         for key, value in trainer_kwargs.items():
             if key == 'early_stopping_monitor':
-                if value not in self._early_stopping_monitors:
+                if value != self._early_stopping_monitor:
                     raise NotImplementedError(f"early_stopping_monitor={value!r} is not supported: early stopping "
-                                              f"monitors {self._early_stopping_monitors[0]!r}")
+                                              f"monitors {self._early_stopping_monitor!r}")
             elif key not in TRAINER_KWARGS_SETTINGS:
                 raise NotImplementedError(f"The trainer keyword {key!r} is not supported yet: the supported ones are "
                                           "enable_progress_bar, early_stopping_monitor, "
@@ -397,7 +586,7 @@ class _ComposerModel:
         :param indices: Rows to return, in the order given (into the concatenated rows for several AnnDatas).
         :param give_mean: True: each cell's posterior mean; False: one draw from each cell's posterior (from torch's
             global generator), which differs from call to call.
-        :param batch_size: Cells per minibatch; None: the Composer's default (SCVI: 128 with exact=True, as scvi-tools,
+        :param batch_size: Cells per minibatch; None: the mode's default (SCVI: 128 with exact=True, as scvi-tools,
             else 4096).
         :param return_dist: Only False (the posterior's parameters are not returned yet).
         :param dataloader: Only None.
@@ -409,11 +598,29 @@ class _ComposerModel:
         if adata is None:
             self._check_has_adata('get the latent representation of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')
-        with _quiet_inference():
-            latent = self._composer.get_latent_representation(adata, batch_size=batch_size,
-                                                              mc_samples=0 if give_mean else 1)
+        config, encodings = self._model_state.config, self._model_state.encodings
+        if adata is not None:
+            validate_latent_query(adata, config.data.memory_mode, config, encodings)
+        loader = self._inference_loader(adata, inference_batch_size(batch_size, config))
+        latent = latent_representation(self._model_state.network, loader, config, mc_samples=0 if give_mean else 1)
         # All cells go through the model and indices select rows afterwards (possible optimization: embed only those)
         return latent if indices is None else latent[np.asarray(indices)]
+
+    def _inference_loader(self, adata, batch_size):
+        """
+        Return the loader for latents and counterfactuals.
+
+        The loader reads in the model's memory_mode setting, which is the inference memory mode here (see
+        piano.core.devices). With adata, it reads that query, which the caller has checked. With adata=None, it reads
+        the training cells, reusing the kept training dataset when the training memory mode is the same.
+        """
+        config, encodings = self._model_state.config, self._model_state.encodings
+        memory_mode = config.data.memory_mode
+        if adata is None:
+            dataset = self._training_data.inference_dataset(memory_mode, config, encodings)
+        else:
+            dataset = query_dataset(adata, memory_mode, config, encodings)
+        return inference_loader(dataset, batch_size, memory_mode, config.data.num_workers)
 
     def _check_has_adata(self, action, fix):
         """Raise a ValueError naming fix if the model has no AnnData (loaded without one), which action needs."""
@@ -441,27 +648,11 @@ class _ComposerModel:
         _files.check_prefix(prefix)
         if save_anndata:
             self._check_can_save_anndata()
-        dir_path = os.path.abspath(os.fspath(dir_path))
-        _files.check_is_not_a_file(dir_path)
         names = _files.get_save_file_names(prefix, save_anndata)
-        earlier_names = _files.get_saved_file_names(dir_path, prefix)
-        replaced_names = earlier_names if overwrite else []
-        blocking_names = _files.get_blocking_file_names(dir_path, names, replaced_names)
-        if blocking_names:
-            # overwrite=True would save in place only if every blocking file is an earlier save's
-            overwrite_would_replace = (not overwrite and
-                                       not _files.get_blocking_file_names(dir_path, names, earlier_names))
-            hint = ("Pass overwrite=True to replace the earlier save" if overwrite_would_replace else
-                    "overwrite=True replaces only files that an earlier save there wrote")
-            existing, dir_path = dir_path, _files.make_folder_beside(dir_path)
-            warn(f"{existing} already holds {', '.join(blocking_names)}: the model was saved to {dir_path} instead, "
-                 f"leaving those files unchanged. {hint}")
-        else:
-            os.makedirs(dir_path, exist_ok=True)
-            _files.remove_saved_files(dir_path, replaced_names)
+        dir_path = _files.prepare_save_folder(dir_path, prefix, names, overwrite)
 
-        with _discard_composer_prints():
-            self._composer.save(_files.get_save_path(dir_path, prefix, 'composer'))
+        # A CPU copy of the network, so the file loads without a GPU
+        write_pickle(_files.get_save_path(dir_path, prefix, 'state'), self._model_state.cpu_copy())
         if save_anndata:
             self._adata.write_h5ad(_files.get_save_path(dir_path, prefix, 'adata'))
         # Last, so that a folder holding it holds a whole save
@@ -490,8 +681,9 @@ class _ComposerModel:
     def load(cls, dir_path, adata=None, accelerator='auto', device='auto', prefix=None):
         """
         Load a model saved by save() to dir_path, as scvi-tools' load(). Folders saved by scvi-tools are not supported
-        yet (NotImplementedError), and a folder of another class raises a ValueError naming it. The model is unpickled
-        (Composer.load): only load folders you trust, as unpickling a file can run code.
+        yet (NotImplementedError). A folder of another class, or one without the model's state, raises a ValueError
+        naming it. The model's state is unpickled with piano's restricted unpickler, which refuses what a save does not
+        hold. Only load folders you trust, as unpickling a file can run code.
 
         :param adata: The model's AnnData (or list of AnnDatas): the model's genes in the same order (else a ValueError
             naming the difference; reorder or subset them first), with the layer and obs columns it reads. Nothing is
@@ -515,17 +707,30 @@ class _ComposerModel:
         # The model is restored from the save, not built again: no constructor, no new weights
         model = cls.__new__(cls)
         model._init_args = info['init_args']
+        # Set from the AnnData given or saved (_set_adata); a model without one cannot train
+        model._training_data, model._training_defaults = None, None
         for name in cls._saved_attributes:
             setattr(model, name, info['attributes'][name])
-        with _discard_composer_prints(), warnings.catch_warnings():
-            # train() picks the memory mode for the accelerator, as after construction, so the Composer's note that its
-            # GPU memory mode falls back to the CPU one is not the user's concern
-            warnings.filterwarnings('ignore', message=re.escape(LOAD_MEMORY_MODE_FALLBACK_WARNING.partition('{')[0]))
-            model._composer = Composer.load(_files.get_save_path(dir_path, prefix, 'composer'), device=device)
-        if adata is None and _files.saved_anndata(info, prefix):
+        # The tensors are unpickled straight to the device, so a model saved with its network on a GPU loads without one
+        model._model_state = _read_model_state(_files.get_save_path(dir_path, prefix, 'state'), device)
+        model._model_state.network.to(device).eval()
+        model._use_cpu_memory_mode_without_gpu()
+        if adata is None and _files.holds_saved_anndata(info, prefix):
             adata = model._read_saved_adata(dir_path, prefix)
         model._set_adata(adata)
         return model
+
+    def _use_cpu_memory_mode_without_gpu(self):
+        """
+        Use the CPU fallback of a GPU memory_mode setting when this machine has no CUDA GPU.
+
+        The setting is the training memory mode the model was saved with (see piano.core.devices). The change is silent:
+        train() picks the device memory mode for its accelerator, as after construction, so the fallback is not the
+        user's concern.
+        """
+        memory_mode = self._model_state.config.data.memory_mode
+        if not torch.cuda.is_available() and has_cpu_fallback(memory_mode):
+            self._model_state.config = self._model_state.config.replace(memory_mode=cpu_fallback(memory_mode))
 
     @classmethod
     def _check_saved_class(cls, saved_class, dir_path):
@@ -537,22 +742,32 @@ class _ComposerModel:
     def _read_saved_adata(self, dir_path, prefix):
         """The AnnData of the save with prefix in dir_path, read backed for a model in memory_mode 'backed'."""
         path = _files.get_save_path(dir_path, prefix, 'adata')
-        return ad.read_h5ad(path, backed='r' if self._composer.memory_mode == 'backed' else None)
+        return ad.read_h5ad(path, backed='r' if self._model_state.config.data.memory_mode == 'backed' else None)
 
     def _set_adata(self, adata):
         """
-        Set adata (an AnnData, a list of them, or None) as the model's AnnData and its Composer's training data, after
-        checking its genes (the same, in the same order) and the checks for a trained model
-        (check_adatas_for_trained_model); nothing is written into it.
+        Set adata as the model's AnnData and as its training data.
+
+        adata is an AnnData, a list of them, or None. Its genes must be the model's, in the same order, and it must pass
+        the checks for a trained model. Nothing is written into it. train()'s default max_epochs then follows the
+        class's default for adata's cells, as for a model built on them.
         """
         self._adata = adata
         if adata is None:
             return
-        adatas = list(adata) if isinstance(adata, (list, tuple)) else [adata]
+        adatas = checked_adata_list(adata)
+        config, var_names = self._model_state.config, pd.Index(self._model_state.encodings.var_names)
         for index, one_adata in enumerate(adatas):
-            check_same_genes_as_model(one_adata, self._composer.var_names, index)
-        check_adatas_for_trained_model(adatas, self._composer._config, self._composer.var_names)
-        self._composer._set_training_adatas(adatas)
+            check_same_genes_as_model(one_adata, var_names, index)
+        check_adatas_for_trained_model(adatas, config, var_names)
+        self._training_data = self._build_training_data(adatas, config)
+        n_cells = sum(one.n_obs for one in adatas)
+        self._training_defaults = _optional_training_defaults(config.model, self._default_max_epochs(n_cells))
+
+    @staticmethod
+    def _default_max_epochs(n_cells):
+        """Return train()'s default max_epochs for n_cells training cells."""
+        raise NotImplementedError
 
     @property
     def adata(self):
@@ -562,22 +777,22 @@ class _ComposerModel:
     @property
     def is_trained(self):
         """Whether train() has run."""
-        return self._composer.trained_model
+        return self._model_state.is_trained
 
     @property
     def device(self):
         """The device of the model's weights (the CPU until train() moves them)."""
-        return self._composer.device
+        return self._model_state.network.device
 
     @property
     def train_indices(self):
         """Rows of the training cells of the last train() (None before training)."""
-        return getattr(self._composer, 'train_indices', None)
+        return self._model_state.train_indices
 
     @property
     def validation_indices(self):
         """Rows of the validation cells of the last train() (None before training)."""
-        return getattr(self._composer, 'validation_indices', None)
+        return self._model_state.validation_indices
 
     @property
     def history(self):

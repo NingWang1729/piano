@@ -132,11 +132,28 @@ def _check_adata(adata, index, memory_mode, layer):
         _check_count_values(_get_counts_matrix(adata, layer), index, layer)
 
 
+def checked_adata_list(adata):
+    """
+    Return the AnnDatas passed to a model as a list.
+
+    A single AnnData becomes a one-element list. A list or tuple is copied into a new list.
+
+    :raises ValueError: if adata is an empty list or tuple.
+    :raises TypeError: if an item is not an AnnData.
+    """
+    adatas = list(adata) if isinstance(adata, (list, tuple)) else [adata]
+    if not adatas:
+        raise ValueError("adata is empty: pass an AnnData or a non-empty list of AnnDatas")
+    for index, one in enumerate(adatas):
+        check_is_anndata(one, index)
+    return adatas
+
+
 def check_is_anndata(adata, index):
-    """Raise a TypeError unless adata is an AnnData: the Composer reads no files."""
+    """Raise a TypeError unless adata is an AnnData, since piano reads no files."""
     if not isinstance(adata, ad.AnnData):
         raise TypeError(
-            f"adata {index} is a {type(adata).__name__}, but Composer takes AnnData objects: read the file first, "
+            f"adata {index} is a {type(adata).__name__}, but piano takes AnnData objects: read the file first, "
             "e.g. ad.read_h5ad(path), or ad.read_h5ad(path, backed='r') for memory_mode='backed'"
         )
 

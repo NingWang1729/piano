@@ -36,9 +36,11 @@ import torch
 from torch import nn
 from torch.cuda import nvtx
 
+from piano._warnings import warn
 from piano.core.config import Config
 from piano.core.devices import TORCH_COMPILE_MODES
-from piano.core.torch_settings import matmul_precision
+from piano.core.random_state import loader_generator, seed_everything, seed_worker
+from piano.core.torch_settings import matmul_precision, set_deterministic
 from piano.core.training_output import CheckpointFiles, epoch_label, minibatches, note, write_epoch_line
 
 
@@ -61,9 +63,10 @@ class TrainingRun:
     # torch's CPU generator state right after building the network (a numpy uint8 array), or None before a network
     # exists; exact scVI training starts from it
     build_rng_state: np.ndarray | None
-    # Called with no arguments to reseed the global random generators and set torch's determinism flags from the
-    # settings, as the front end does (the Composer's set_determinism, which also prints its cuBLAS note); the fast
-    # plans call it right before building their loaders, exact scVI training never does
+    # Called with no arguments to reseed the global random generators from the settings and return the loaders'
+    # (worker_init_fn, generator). The Composer's set_determinism also sets torch's determinism flags and prints its
+    # cuBLAS note. The model classes set those flags in train() instead. The fast plans call it right before building
+    # their loaders, and exact scVI training never does
     reseed: Callable[[], object]
     # Called with the plan's TrainingSetup once the loaders exist, so the front end can keep the training loader
     on_setup: Callable[[object], None]
@@ -86,6 +89,45 @@ class TrainingResult:
     validation_indices: np.ndarray | None
     # The folder of the training files, or None when the call wrote none (outdir=None)
     checkpoint_path: str | None
+
+
+def reseed_for_training(training):
+    """
+    Reseed the global random generators with training.random_seed, unless it is None.
+
+    A training call does this before it builds its loaders.
+    """
+    if training.random_seed is not None:
+        seed_everything(training.random_seed)
+
+
+def loader_seeding(training):
+    """
+    Return the (worker_init_fn, generator) pair of the training loaders.
+
+    With training.deterministic, both are seeded from training.random_seed. Without it, both are None.
+    """
+    if not training.deterministic:
+        return None, None
+    return seed_worker, loader_generator(training.random_seed)
+
+
+def set_determinism_flags(training, output):
+    """
+    Set torch's process-wide determinism flags from training.deterministic.
+
+    If this sets CUBLAS_WORKSPACE_CONFIG, a note says so (through output). If CUDA has already started, a warning says
+    that setting the variable may come too late.
+    """
+    # set_deterministic sets CUBLAS_WORKSPACE_CONFIG only if the user had not; torch reads it at the first GPU matrix
+    # product in the process, so warn if CUDA already started (it may be too late)
+    if set_deterministic(training.deterministic).set_cublas_workspace_config:
+        note(output, "Note: deterministic=True sets the environment variable CUBLAS_WORKSPACE_CONFIG=':4096:8', which "
+                     "deterministic GPU training needs (set it yourself to choose another value)")
+        if torch.cuda.is_initialized():
+            warn("CUDA is already in use in this process: if it already ran GPU matrix products, deterministic GPU "
+                 "training fails; set CUBLAS_WORKSPACE_CONFIG=':4096:8' before starting Python, or use "
+                 "deterministic=False")
 
 
 def prepared_train_step(run, training_metric, dynamic):

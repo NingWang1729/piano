@@ -65,13 +65,13 @@ GROUP_FIELDS = {
     ),
     'output': (
         'outdir', 'run_name', 'save_initial_weights', 'checkpoint_every_n_epochs', 'checkpoint_epochs',
-        'show_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'composer_notes', 'checkpoint_subfolder',
+        'print_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'print_notes', 'checkpoint_subfolder',
     ),
 }
 # The output settings each training call gives (the Composer its own defaults, the model classes theirs): fields of the
 # output group, but no Composer argument
 PER_CALL_OUTPUT_FIELDS = (
-    'show_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'composer_notes', 'checkpoint_subfolder',
+    'print_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'print_notes', 'checkpoint_subfolder',
 )
 
 # Composer settings readable as attributes today, compared after a pickle round trip and a deep copy

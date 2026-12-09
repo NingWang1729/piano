@@ -20,11 +20,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # caller's stdout, "Epoch n/N: " (n counted from 1 within each call, N = max_epochs) with the mode's losses and the
 # epoch's time, and nothing else of the Composer's notes; the minibatch progress bar (stderr) is off unless
 # show_minibatch_progress=True, and then labeled with the same "Epoch n/N"; enable_progress_bar=False turns off all
-# training output, so asking for the bar with it is a ValueError. None of this changes a training number, and train()
-# keeps none of its output on the model's Composer. The plain Composer prints as before.
+# training output, so asking for the bar with it is a ValueError. None of this changes a training number, and the model
+# still saves after train(), also after a train() that raised. What other libraries print during train() shows. The
+# plain Composer prints its own notes.
 
 import io
-import pickle
 import re
 import shutil
 import sys
@@ -33,6 +33,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 from scipy.sparse import csr_matrix
 
 import piano
@@ -53,6 +54,7 @@ SCVI_VALIDATION_FIELDS = ['Loss', 'Reconstruction', 'KL', 'KLD weight', 'Validat
 PIANO_FIELDS = ['Total', 'Elbo', 'Nll', 'Kld', 'Adv', 'Ref', 'KLD weight', 'ADV weight', 'Time']
 FIELDS = {'SCVI': SCVI_FIELDS, 'PIANO': PIANO_FIELDS}
 CLASS_NAMES = ['SCVI', 'PIANO']
+NEEDS_GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 # A tqdm progress bar's count and timing, e.g. "3/3 [00:00<00:00, 50.1batch/s]"
 PROGRESS_BAR = re.compile(r'\d+/\d+ \[')
 
@@ -82,6 +84,13 @@ def same_seed_for_every_model():
 def run_in_tmp_path(tmp_path, monkeypatch):
     # Any file training might write lands in tmp_path
     monkeypatch.chdir(tmp_path)
+
+
+def make_non_integer_adata():
+    """Return make_adata() with 0.5 added to every stored count, so the datasets store float32 counts with a note."""
+    adata = make_adata()
+    adata.X.data += 0.5
+    return adata
 
 
 def model_class(name):
@@ -132,14 +141,13 @@ def assert_no_progress_bar(stderr):
     assert not PROGRESS_BAR.search(stderr), stderr
 
 
-def assert_no_output_file_kept(composer):
+def assert_model_saves(model, dir_path):
     """
-    The model's Composer keeps no output file once train() returned or raised (the stream is an argument of the
-    call): the Composer still pickles (a captured or real stdout cannot be pickled, so a file left on it would break
-    save()), and none of its attributes is a file object (a StringIO would pickle).
+    Assert that the model saves to the new folder dir_path after train() returned or raised.
+
+    Nothing of the call may be left on the model, for example the stdout it wrote its lines to, which cannot be pickled.
     """
-    pickle.dumps(composer)
-    assert not [name for name, value in vars(composer).items() if isinstance(value, io.IOBase)]
+    assert model.save(str(dir_path)) == str(dir_path)
 
 
 # ---------------------------------------------------------------------------
@@ -255,6 +263,95 @@ def test_each_epoch_line_is_flushed(name, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# No call hides stdout, so nothing of piano's prints there but train()'s epoch lines
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('name', CLASS_NAMES)
+def test_only_train_prints_and_only_its_epoch_lines(name, tmp_path, capfd, restore_determinism_flags):
+    # Coverage (passes before the change, when every call hid the Composer's notes by replacing stdout): creation,
+    # latents, counterfactuals, save and load print nothing, and train() prints its epoch lines only, also with
+    # deterministic=True, which sets the cuBLAS variable the Composer prints a note about (unset here)
+    restore_determinism_flags.delenv('CUBLAS_WORKSPACE_CONFIG')
+    capfd.readouterr()
+    model = make_model(name, deterministic=True)
+    model.get_latent_representation()
+    if name == 'PIANO':
+        model.get_counterfactual()
+    model.save(str(tmp_path / 'model'))
+    loaded = model_class(name).load(str(tmp_path / 'model'), adata=make_adata(), accelerator='cpu')
+    loaded.get_latent_representation()
+    assert capfd.readouterr().out == ''
+
+    model.train(**TRAIN)
+
+    assert_epoch_lines(capfd.readouterr().out, TRAIN['max_epochs'], TRAIN['max_epochs'], FIELDS[name])
+
+
+# The datasets' note on non-integer counts; also printed when a dataset over the counts is built
+FLOAT32_NOTE = 'counts are stored as float32'
+
+
+@pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU'])
+@pytest.mark.parametrize('name', CLASS_NAMES)
+def test_non_integer_counts_print_no_note_in_any_call(name, memory_mode, tmp_path, capfd):
+    # The datasets note that non-integer counts are stored as float32 (the Composer prints it, see below); the model
+    # classes print no such note at creation, for latents before and after training, or in train(), only its epoch lines
+    capfd.readouterr()
+    model = model_class(name)(make_non_integer_adata(), **{**SMALL_SETUP, **SMALL_NETWORK, 'memory_mode': memory_mode})
+    model.get_latent_representation()
+    model.get_latent_representation(adata=make_non_integer_adata())
+    assert capfd.readouterr().out == ''
+
+    model.train(**TRAIN)
+    assert_epoch_lines(capfd.readouterr().out, TRAIN['max_epochs'], TRAIN['max_epochs'], FIELDS[name])
+    model.get_latent_representation(adata=make_non_integer_adata())
+    assert capfd.readouterr().out == ''
+
+
+def test_compiled_training_prints_only_its_epoch_lines(capfd):
+    # Coverage (passes before the change): with compile_model=True the Composer notes that it compiles the training
+    # step; the model classes print only their epoch lines. Compiling on the CPU needs a C++ compiler
+    from piano.core.devices import check_cpp_compiler
+    try:
+        check_cpp_compiler()
+    except RuntimeError:
+        pytest.skip('compiling on the CPU needs a C++ compiler')
+    model = make_model('PIANO', compile_model=True)
+    capfd.readouterr()
+
+    model.train(**TRAIN)
+
+    assert_epoch_lines(capfd.readouterr().out, TRAIN['max_epochs'], TRAIN['max_epochs'], FIELDS['PIANO'])
+
+
+# ---------------------------------------------------------------------------
+# What other libraries print during train() shows: the call leaves stdout alone
+# ---------------------------------------------------------------------------
+OTHER_LIBRARY_LINE = 'printed by another library (test)'
+
+
+@pytest.mark.parametrize('name', CLASS_NAMES)
+def test_prints_of_other_libraries_show_during_train(name, capfd, monkeypatch):
+    # train() does not redirect stdout, so a library's print inside it shows. Here torch's optimizer prints at each
+    # training step (uncompiled, so the step runs this Python code)
+    zero_grad = torch.optim.Optimizer.zero_grad
+
+    def printing_zero_grad(self, *args, **kwargs):
+        print(OTHER_LIBRARY_LINE)
+        return zero_grad(self, *args, **kwargs)
+
+    model = make_model(name)
+    monkeypatch.setattr(torch.optim.Optimizer, 'zero_grad', printing_zero_grad)
+    model.train(**TRAIN)
+    stdout = capfd.readouterr().out
+
+    assert OTHER_LIBRARY_LINE in stdout
+    # The model's own output is still the epoch lines only
+    assert len(epoch_lines(stdout)) == TRAIN['max_epochs']
+    assert {line for line in stdout.splitlines() if line.strip() and line not in epoch_lines(stdout)} == {
+        OTHER_LIBRARY_LINE}
+
+
+# ---------------------------------------------------------------------------
 # The output settings change no training number
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('name, model_kwargs', [('SCVI', {'exact': True}), ('PIANO', {})], ids=['SCVI_exact', 'PIANO'])
@@ -295,22 +392,22 @@ def test_early_stopping_prints_fewer_lines_counted_to_max_epochs(capfd):
 
 
 @pytest.mark.parametrize('name', CLASS_NAMES)
-def test_second_train_call_counts_its_epochs_from_one(name, capfd):
-    # "Epoch n/N" counts within each call (the history goes on counting, the lines do not), and no output file is
-    # left on the Composer after each call
+def test_second_train_call_counts_its_epochs_from_one(name, tmp_path, capfd):
+    # "Epoch n/N" counts within each call (the history goes on counting, the lines do not), and the model saves after
+    # each call
     model = make_model(name)
     model.train(**TRAIN)
-    assert_no_output_file_kept(model._composer)
+    assert_model_saves(model, tmp_path / 'after_first')
     capfd.readouterr()
     model.train(**{**TRAIN, 'max_epochs': 2})
 
     assert_epoch_lines(capfd.readouterr().out, 2, 2, FIELDS[name])
-    assert_no_output_file_kept(model._composer)
+    assert_model_saves(model, tmp_path / 'after_second')
 
 
 @pytest.mark.parametrize('name', CLASS_NAMES)
-def test_loaded_model_prints_epoch_lines_and_keeps_no_output_file(name, tmp_path, capfd):
-    # A saved and loaded model trains on with the same output, and its Composer keeps no output file afterwards
+def test_loaded_model_prints_epoch_lines_and_saves_again(name, tmp_path, capfd):
+    # A saved and loaded model trains on with the same output, and saves again afterwards
     model = make_model(name)
     model.train(**TRAIN)
     model.save(str(tmp_path / 'model'))
@@ -319,7 +416,7 @@ def test_loaded_model_prints_epoch_lines_and_keeps_no_output_file(name, tmp_path
     loaded.train(**{**TRAIN, 'max_epochs': 2})
 
     assert_epoch_lines(capfd.readouterr().out, 2, 2, FIELDS[name])
-    assert_no_output_file_kept(loaded._composer)
+    assert_model_saves(loaded, tmp_path / 'loaded_saved_again')
 
 
 @pytest.mark.parametrize('name', CLASS_NAMES)
@@ -341,48 +438,61 @@ def test_output_settings_of_a_call_do_not_carry_into_the_next(name, tmp_path, ca
 
 
 # ---------------------------------------------------------------------------
-# train() keeps no output file on the Composer, also when training raises
+# Nothing of a call is left on the model, also when training raises
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('name', CLASS_NAMES)
-def test_no_output_file_is_kept_after_train(name, tmp_path):
-    # After train() the Composer pickles as before, so save() works and its pickle loads as a plain Composer
+def test_model_saves_after_train(name, tmp_path):
     model = make_model(name)
     model.train(**TRAIN)
 
-    assert_no_output_file_kept(model._composer)
-    model.save(str(tmp_path / 'model'))
+    assert_model_saves(model, tmp_path / 'model')
 
 
-def fail_to_compile(*args, **kwargs):
+def fail_to_step(*args, **kwargs):
     raise RuntimeError('training failed (test)')
 
 
 @pytest.mark.parametrize('name', CLASS_NAMES)
-def test_no_output_file_is_kept_after_train_raises(name, tmp_path, capfd, monkeypatch):
-    # Training fails after it started (the training step cannot be built, patched in the training loop's module so
-    # that the Composer instance itself is unchanged): the model still saves, and a later train() prints its lines as
-    # usual
-    import piano.core.trainer  # Here, so this file is collected where the module does not exist
+def test_model_saves_after_train_raises(name, tmp_path, capfd, monkeypatch):
+    # Training fails after it started (the optimizer, torch's, fails in the first training step): the model still
+    # saves, and a later train() prints its lines as usual
     model = make_model(name)
     with monkeypatch.context() as patch, pytest.raises(RuntimeError, match='training failed'):
-        patch.setattr(piano.core.trainer, 'prepared_train_step', fail_to_compile)
+        patch.setattr(torch.optim.Optimizer, 'zero_grad', fail_to_step)
         model.train(**TRAIN)
 
-    assert_no_output_file_kept(model._composer)
-    model.save(str(tmp_path / 'model'))
+    assert_model_saves(model, tmp_path / 'model')
     capfd.readouterr()
     model.train(**TRAIN)
     assert_epoch_lines(capfd.readouterr().out, TRAIN['max_epochs'], TRAIN['max_epochs'], FIELDS[name])
 
 
+@NEEDS_GPU
+@pytest.mark.parametrize('name', CLASS_NAMES)
+def test_train_on_the_cpu_after_a_failed_one_trains(name, monkeypatch):
+    # memory_mode=None on a GPU machine: the model's memory_mode setting is 'GPU', and train(accelerator='cpu') builds
+    # the training data in the training memory mode 'CPU' (piano.core.devices). A first call that fails after building
+    # them (in the first training step) leaves the model's settings unchanged; a retry on the CPU reuses the data, with
+    # no ValueError that an earlier call built them in another training memory mode
+    model = make_model(name, memory_mode=None)
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError, match='training failed'):
+        patch.setattr(torch.optim.Optimizer, 'zero_grad', fail_to_step)
+        model.train(**TRAIN)
+
+    model.train(**TRAIN)
+
+    assert model.is_trained
+
+
 # ---------------------------------------------------------------------------
-# The plain Composer prints as before
+# The plain Composer prints its own notes
 # ---------------------------------------------------------------------------
-def make_composer(tmp_path, mode):
-    """A small Composer of the mode, writing its checkpoints to tmp_path."""
+def make_composer(tmp_path, mode, adata=None):
+    """Return a small Composer of the mode on adata or make_adata(), writing its checkpoints to tmp_path."""
     covariates = {'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
-    return Composer(make_adata(), mode=mode, **covariates, memory_mode='CPU', compile_model=False, n_hidden=16,
-                    n_layers=1, latent_size=4, max_epochs=2, batch_size=64, deterministic=False, outdir=str(tmp_path))
+    return Composer(make_adata() if adata is None else adata, mode=mode, **covariates, memory_mode='CPU',
+                    compile_model=False, n_hidden=16, n_layers=1, latent_size=4, max_epochs=2, batch_size=64,
+                    deterministic=False, outdir=str(tmp_path))
 
 
 # Coverage-only: passes before and after the change. Composer.train prints its settings line and today's epoch lines
@@ -407,3 +517,11 @@ def test_plain_composer_prints_as_before(tmp_path, capfd, mode, settings_line, e
         assert [line.split(' ', 2)[1] for line in lines] == ['0', '1']
     assert 'Epoch 0/2:' in captured.err
     assert 'Time:' not in captured.out
+
+
+@pytest.mark.parametrize('mode', ['piano', 'scvi'])
+def test_plain_composer_still_prints_the_data_note(tmp_path, capfd, mode):
+    # Coverage (passes before the change): the Composer prints the datasets' note on non-integer counts when training
+    composer = make_composer(tmp_path, mode, make_non_integer_adata())
+    composer.train()
+    assert FLOAT32_NOTE in capfd.readouterr().out

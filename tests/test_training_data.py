@@ -407,6 +407,18 @@ def test_make_dataset_reads_class_labels_of_the_given_stratify_column(stratify_c
     assert (dataset.labels is None) == (stratify_column is None)
 
 
+@pytest.mark.parametrize('print_notes', [True, False])
+@pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU'])
+def test_make_dataset_prints_its_count_notes_only_with_print_notes(memory_mode, print_notes, capsys):
+    # The output setting print_notes decides whether the in-memory datasets print their notes on the stored counts
+    adata = make_adata()
+    adata.X = adata.X.astype(np.float32)
+    adata.X.data += 0.5  # Non-integer counts, which the datasets store as float32, with a note
+    config = make_config(**PIANO, print_notes=print_notes)
+    make_dataset(adata, memory_mode, config, encode([make_adata()], **PIANO), None)
+    assert ('counts are stored as float32' in capsys.readouterr().out) == print_notes
+
+
 def test_backed_dataset_gives_the_training_rows(tmp_path):
     adata = write_backed(make_adata(), tmp_path)  # The .h5ad file goes to tmp_path
     data, config = prepared_training_data([adata], memory_mode='backed', **PIANO)

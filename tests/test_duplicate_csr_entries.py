@@ -99,6 +99,16 @@ def test_duplicate_entries_are_summed_before_conversion(to_format, capsys):
         assert np.array_equal(array, original_array)
 
 
+def test_notes_false_sums_duplicate_entries_without_a_note(capsys):
+    # notes=False (piano's model classes) leaves out the note on summed duplicate entries; the clipping warning stays
+    counts = make_counts()
+    with pytest.warns(UserWarning, match=CLIPPING_WARNING):
+        stored = to_stored_csr(make_unsummed_csr(counts, csr_matrix), notes=False)
+
+    assert np.array_equal(stored.toarray(), expected_counts(counts))
+    assert capsys.readouterr().out == ''
+
+
 def test_canonical_csr_is_used_without_note(capsys):
     # A CSR without duplicate entries (the usual case) prints no note
     counts = make_counts()

@@ -1,7 +1,6 @@
 import argparse
 import multiprocessing
 import os
-import shutil
 
 os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] = 'false'
 
@@ -13,7 +12,7 @@ import torch
 from piano import time_code, read_gene_set_genes, plot_umaps
 from piano._warnings import warn
 from piano.model import PIANO, SCVI
-from piano.model._files import get_save_path  # Private: the saved model's Composer pickle, copied to pianist.pkl
+from piano.model._base import save_composer_pickle  # Private: writes pianist.pkl from a model
 from piano.utils.io import read_adata
 from piano.core.config import MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
 from piano.core.devices import cpu_fallback, has_cpu_fallback
@@ -189,11 +188,12 @@ def get_usable_memory_mode(memory_mode):
 
 def save_model(model, outdir):
     """
-    Save the trained model to outdir/model (load it with piano.model.PIANO.load or SCVI.load) and, as before, its
-    Composer to outdir/pianist.pkl (Composer.load): a copy of the model folder's Composer pickle.
+    Save the trained model to outdir/model, and its Composer to outdir/pianist.pkl.
+
+    Load the model with piano.model.PIANO.load or SCVI.load, and the Composer with Composer.load.
     """
-    model_dir = model.save(f'{outdir}/model', overwrite=True)
-    shutil.copyfile(get_save_path(model_dir, '', 'composer'), f'{outdir}/pianist.pkl')
+    model.save(f'{outdir}/model', overwrite=True)
+    save_composer_pickle(model, f'{outdir}/pianist.pkl')
 
 
 def main(args):

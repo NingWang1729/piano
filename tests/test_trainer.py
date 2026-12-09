@@ -25,7 +25,6 @@ import copy
 import math
 import os
 import re
-import sys
 from contextlib import contextmanager
 
 import anndata as ad
@@ -200,7 +199,7 @@ def training_run(pianist):
     The prepared Composer's training run, with its own output settings and the epoch lines on stdout: the one place
     that names the Composer internals building it (other test files import it).
     """
-    return pianist._training_run(pianist._config.output, sys.stdout)
+    return pianist._training_run()
 
 
 def call_at_each_epoch_end(monkeypatch, plan_name, callback):

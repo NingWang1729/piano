@@ -23,8 +23,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # returns it; Class.load(dir_path, adata=None, accelerator='auto', device='auto', prefix=None) is a classmethod that
 # returns a model of that class.
 
+import collections
 import json
 import os
+import pickle
 import resource
 import subprocess
 import sys
@@ -272,8 +274,8 @@ def test_training_continues_after_load(tmp_path, class_name, kwargs):
 
 
 def test_loaded_model_writes_training_files_into_checkpoint_dir(tmp_path):
-    # The output settings the model class sets on its Composer survive the round trip: train(checkpoint_dir=...) writes
-    # its documented files into checkpoint_dir itself, not into a subfolder, as before saving
+    # The model classes' output settings hold after the round trip: train(checkpoint_dir=...) writes its documented
+    # files into checkpoint_dir itself, not into a subfolder, as the saved model does
     adata = make_adata()
     make_trained_model('SCVI', adata).save(str(tmp_path / 'model'))
     loaded = load('SCVI', tmp_path / 'model', adata=adata)
@@ -285,87 +287,129 @@ def test_loaded_model_writes_training_files_into_checkpoint_dir(tmp_path):
     assert all(os.path.isfile(tmp_path / 'checkpoints' / name) for name in files)
 
 
-@pytest.mark.parametrize('class_name', CLASSES)
-def test_saved_composer_pickle_loads_as_a_plain_composer(class_name, tmp_path, capfd):
-    # The output settings of the model class's train() calls (training files in checkpoint_dir itself, its own epoch
-    # lines, no notes, no minibatch bar) are not in the saved pickle: the Composer that Composer.load gives trains with
-    # the Composer's output (files in outdir/checkpoints, its notes and lines, the bar labeled from epoch 0), and the
-    # saved model keeps its own output
-    adata = make_adata()
-    model = make_model(class_name, adata)
-    model.train(**TRAIN, checkpoint_dir=str(tmp_path / 'model_checkpoints'))
+@pytest.mark.parametrize('save_anndata', [False, True], ids=['without-anndata', 'with-anndata'])
+def test_save_folder_holds_the_info_file_and_the_model_state(tmp_path, save_anndata):
+    # The folder holds the info file and the model's state, model_state.pkl (no Composer pickle), and with save_anndata
+    # the AnnData; the info file names the files the save wrote
+    model = make_trained_model('SCVI')
+    model.save(str(tmp_path / 'model'), save_anndata=save_anndata)
+
+    written = {'model_state.pkl'} | ({'adata.h5ad'} if save_anndata else set())
+    assert set(os.listdir(tmp_path / 'model')) == {'piano_model.json'} | written
+    assert written <= set(json.loads((tmp_path / 'model' / 'piano_model.json').read_text())['files'])
+
+
+@pytest.mark.parametrize('class_name, kwargs', MODELS)
+def test_untrained_model_on_fewer_cells_than_the_default_batch_size_saves_and_loads(tmp_path, class_name, kwargs):
+    # 100 cells are fewer than both default batch sizes: construction, save and load work (no batch check before
+    # train()), and the loaded model trains with an explicit batch size
+    adata = make_adata(n_cells=100)
+    model = make_model(class_name, adata, **kwargs)
     model.save(str(tmp_path / 'model'))
 
-    pianist = Composer.load(tmp_path / 'model' / 'composer.pkl', device='cpu')
-    # A loaded Composer holds no training AnnDatas and has no public way to take new ones; the model classes' load()
-    # attaches them with this private method, so the test does the same to train the loaded Composer
-    pianist._set_training_adatas([adata])
-    pianist.configure_training(outdir=str(tmp_path / 'composer'), max_epochs=1)
-    capfd.readouterr()
-    pianist.train()
-    captured = capfd.readouterr()
+    loaded = load(class_name, tmp_path / 'model', adata=adata)
 
-    assert 'model_last.pt' in os.listdir(tmp_path / 'composer' / 'checkpoints')
-    assert 'Training ' in captured.out and 'saved to' in captured.out
-    assert 'Epoch 1/1:' not in captured.out and 'Time:' not in captured.out
-    assert 'Epoch 0/1: ' in captured.err
-    model.train(**{**TRAIN, 'max_epochs': 1}, checkpoint_dir=str(tmp_path / 'checkpoints'))
-    assert 'model_last.pt' in os.listdir(tmp_path / 'checkpoints')
+    assert np.array_equal(loaded.get_latent_representation(), model.get_latent_representation())
+    loaded.train(**TRAIN)
+    assert loaded.is_trained
 
 
-# Each class's default train() batch size, which the Composer pickle of an untrained save holds
-DEFAULT_TRAIN_BATCH_SIZES = {'SCVI': 128, 'PIANO': 512}
+def test_loaded_untrained_piano_model_trains_with_the_default_batch_size(tmp_path):
+    # train() without batch_size takes PIANO's default, 512, after a round trip too: on 100 cells that leaves an epoch
+    # without minibatches (PIANO drops the last incomplete one), so it raises, naming batch_size
+    adata = make_adata(n_cells=100)
+    make_model('PIANO', adata).save(str(tmp_path / 'model'))
+    loaded = load('PIANO', tmp_path / 'model', adata=adata)
+
+    with pytest.raises(ValueError, match='batch_size'):
+        loaded.train(**{key: value for key, value in TRAIN.items() if key != 'batch_size'})
 
 
-def saved_composer_batch_size(model, dir_path):
-    """The batch size of the Composer pickle that saving model to dir_path writes, read back with Composer.load."""
-    model.save(str(dir_path))
-    return Composer.load(dir_path / 'composer.pkl', device='cpu').batch_size
+@pytest.mark.parametrize('kwargs', [{}, {'exact': True}], ids=['fast', 'exact'])
+def test_loaded_untrained_scvi_model_trains_with_the_default_batch_size(tmp_path, kwargs):
+    # train() without batch_size takes SCVI's default, 128, after a round trip too: it trains bit-identically to the
+    # same model trained with an explicit batch_size=128 (on 300 cells, 270 training cells give minibatches of 128, 128
+    # and 14, unlike TRAIN's 64)
+    adata = make_adata(n_cells=300)
+    make_model('SCVI', adata, **kwargs).save(str(tmp_path / 'model'))
+    loaded = load('SCVI', tmp_path / 'model', adata=adata)
+    one_epoch = {'max_epochs': 1, 'accelerator': 'cpu'}
+    loaded.train(**one_epoch)
+    explicit = make_model('SCVI', adata, **kwargs)
+    explicit.train(**one_epoch, batch_size=128)
+
+    assert np.array_equal(loaded.get_latent_representation(), explicit.get_latent_representation())
 
 
-@pytest.mark.parametrize('class_name, kwargs', MODELS)
-def test_untrained_save_holds_the_default_train_batch_size(tmp_path, class_name, kwargs):
-    # Composer.load on an untrained save, then train(), trains with the class's default batch size, not a placeholder
-    model = make_model(class_name, **kwargs)
-
-    assert saved_composer_batch_size(model, tmp_path / 'model') == DEFAULT_TRAIN_BATCH_SIZES[class_name]
-
-
-@pytest.mark.parametrize('class_name, kwargs', MODELS)
-def test_trained_save_holds_the_batch_size_train_used(tmp_path, class_name, kwargs):
-    # Coverage: a trained save keeps train()'s batch size (TRAIN's), not the class default
-    model = make_trained_model(class_name, **kwargs)
-
-    assert saved_composer_batch_size(model, tmp_path / 'model') == TRAIN['batch_size']
-
-
-@pytest.mark.parametrize('class_name, kwargs', MODELS)
-def test_untrained_save_on_fewer_cells_than_the_default_batch_size(tmp_path, class_name, kwargs):
-    # 100 cells are fewer than both default batch sizes: construction still works (no batch check before train()), and
-    # the save still holds the default
-    model = make_model(class_name, make_adata(n_cells=100), **kwargs)
-
-    assert saved_composer_batch_size(model, tmp_path / 'model') == DEFAULT_TRAIN_BATCH_SIZES[class_name]
+def test_loaded_model_keeps_its_seed_and_matmul_precision(tmp_path, monkeypatch):
+    # The settings fixed at creation that train() does not take (random_seed, matmul_precision) survive the round trip:
+    # the loaded model trains on bit-identically to the saved one (same seed), in the precision given at creation.
+    # 'high' differs from SCVI's default 'highest', which is what makes the precision check tell them apart
+    adata = make_adata()
+    model = make_model('SCVI', adata, random_seed=7, matmul_precision='high')
     model.train(**TRAIN)
+    model.save(str(tmp_path / 'model'))
+    loaded = load('SCVI', tmp_path / 'model', adata=adata)
+    # The precision in effect at each training step, read where torch's optimizer starts the step
+    precisions = set()
+    zero_grad = torch.optim.Optimizer.zero_grad
+
+    def zero_grad_recording_precision(self, *args, **kwargs):
+        precisions.add(torch.get_float32_matmul_precision())
+        return zero_grad(self, *args, **kwargs)
+
+    torch.set_float32_matmul_precision('medium')
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.optim.Optimizer, 'zero_grad', zero_grad_recording_precision)
+        loaded.train(**{**TRAIN, 'max_epochs': 1})
+
+    assert precisions == {'high'}
+    # The caller's precision is back after the call
+    assert torch.get_float32_matmul_precision() == 'medium'
+    model.train(**{**TRAIN, 'max_epochs': 1})
+    assert np.array_equal(loaded.get_latent_representation(), model.get_latent_representation())
+
+
+def test_load_refuses_a_model_state_pickle_with_other_classes(tmp_path):
+    # model_state.pkl is read by the restricted unpickler that Composer.load uses: a pickle holding anything a save
+    # does not hold raises before it is unpickled, naming the class
+    adata = make_adata()
+    make_model('SCVI', adata).save(str(tmp_path / 'model'))
+    with open(tmp_path / 'model' / 'model_state.pkl', 'wb') as file:
+        pickle.dump(collections.Counter({'a': 1}), file)
+
+    with pytest.raises(pickle.UnpicklingError, match=r'(?s)collections\.Counter.*Only load files you trust'):
+        load('SCVI', tmp_path / 'model', adata=adata)
+
+
+def test_load_of_a_state_file_holding_a_composer_raises_naming_the_file(tmp_path):
+    # A file the unpickler allows that is not a model's state (here a Composer pickle under the state file's name):
+    # a ValueError naming the file, not an error later from a missing attribute
+    adata = make_adata()
+    make_model('SCVI', adata).save(str(tmp_path / 'model'))
+    Composer(adata, memory_mode='CPU', compile_model=False, n_hidden=16, n_layers=1, latent_size=4,
+             outdir=str(tmp_path / 'composer')).save(str(tmp_path / 'model' / 'model_state.pkl'))
+
+    with pytest.raises(ValueError, match=r"model_state\.pkl holds a Composer, not a model's saved state"):
+        load('SCVI', tmp_path / 'model', adata=adata)
 
 
 # ---------------------------------------------------------------------------
-# SCVI's train_size: the Composer pickle keeps the last call's value, but train() is per call, as in scvi-tools, so a
-# loaded model splits by its own argument (200 cells: 180 training cells by default, 160 with train_size=0.8)
+# SCVI's train_size: train() is per call, as in scvi-tools, so a loaded model splits by its own argument, not by the
+# saved model's last one (200 cells: 180 training cells by default, 160 with train_size=0.8)
 # ---------------------------------------------------------------------------
 def split_sizes(model):
     """The numbers of training and validation cells of the model's last train() call."""
     return len(model.train_indices), len(model.validation_indices)
 
 
-def test_save_keeps_train_size_and_the_loaded_model_splits_by_its_own(tmp_path):
+def test_loaded_model_splits_by_its_own_train_size(tmp_path):
     adata = make_adata(n_cells=200)
     model = make_model('SCVI', adata)
     model.train(**TRAIN, train_size=0.8)
     assert split_sizes(model) == (160, 40)
     model.save(str(tmp_path / 'model'))
 
-    assert Composer.load(tmp_path / 'model' / 'composer.pkl', device='cpu').train_size == 0.8
     loaded = load('SCVI', tmp_path / 'model', adata=adata)
     loaded.train(**{**TRAIN, 'max_epochs': 1})
     assert split_sizes(loaded) == (180, 20)
@@ -510,7 +554,7 @@ def test_save_with_a_path_separator_in_the_prefix_raises(tmp_path):
 
 # The names of the files a save writes, which the tests below give to files of the user's: the file layout is not part
 # of the API, but files of the user's that happen to have these names must survive any save
-SAVE_FILE_NAMES = ('piano_model.json', 'composer.pkl', 'adata.h5ad')
+SAVE_FILE_NAMES = ('piano_model.json', 'model_state.pkl', 'adata.h5ad')
 
 
 @pytest.mark.parametrize('overwrite', [False, True])
@@ -607,6 +651,25 @@ def test_load_of_a_backed_model_with_an_in_memory_anndata_raises(tmp_path):
         load('SCVI', tmp_path / 'model', adata=make_adata())
 
 
+@pytest.mark.parametrize('class_name', CLASSES)
+@pytest.mark.parametrize('empty', [[], ()], ids=['list', 'tuple'])
+def test_load_with_no_anndata_raises_value_error(tmp_path, class_name, empty):
+    # load() checks its adata as creation does
+    make_model(class_name).save(str(tmp_path / 'model'))
+
+    with pytest.raises(ValueError, match='adata is empty: pass an AnnData or a non-empty list'):
+        load(class_name, tmp_path / 'model', adata=empty)
+
+
+@pytest.mark.parametrize('class_name', CLASSES)
+def test_load_with_a_file_path_raises_type_error(tmp_path, class_name):
+    # An entry that is not an AnnData is a TypeError naming how to read the file, as at creation
+    make_model(class_name).save(str(tmp_path / 'model'))
+
+    with pytest.raises(TypeError, match='piano takes AnnData objects: read the file first'):
+        load(class_name, tmp_path / 'model', adata=[str(tmp_path / 'adata.h5ad')])
+
+
 def test_load_ignores_a_user_file_with_the_anndata_file_name(tmp_path):
     # A save without its AnnData, then a file of the user's under the saved AnnData's name: load does not take it
     adata = make_adata()
@@ -642,7 +705,8 @@ def test_overwrite_that_fails_halfway_leaves_no_loadable_save(tmp_path, monkeypa
     def fail(*args, **kwargs):
         raise OSError('disk full')
 
-    monkeypatch.setattr(Composer, 'save', fail)
+    # The state's pickle cannot be written (as with a full disk)
+    monkeypatch.setattr(pickle, 'dump', fail)
     with pytest.raises(OSError, match='disk full'):
         model.save(str(tmp_path / 'model'), overwrite=True)
 
@@ -932,6 +996,35 @@ def test_load_of_a_missing_folder_raises(tmp_path, class_name):
     # scvi-tools raises a ValueError; PIANO raises Python's FileNotFoundError, naming the folder
     with pytest.raises(FileNotFoundError, match='no_such_model'):
         load(class_name, tmp_path / 'no_such_model', adata=make_adata())
+
+
+@pytest.mark.parametrize('class_name', CLASSES)
+def test_load_of_an_empty_folder_raises_naming_the_missing_info_file(tmp_path, class_name):
+    (tmp_path / 'empty').mkdir()
+    with pytest.raises(FileNotFoundError, match=r'empty holds no model saved by piano \(piano_model\.json is '
+                                                r'missing\): check dir_path and prefix'):
+        load(class_name, tmp_path / 'empty', adata=make_adata())
+
+
+@pytest.mark.parametrize('class_name', CLASSES)
+def test_load_of_a_folder_without_the_model_state_raises_value_error(tmp_path, class_name):
+    # A folder in another save format (as saved before the model state file): the info file but only composer.pkl
+    adata = make_adata()
+    make_model(class_name, adata).save(str(tmp_path / 'model'))
+    os.rename(tmp_path / 'model' / 'model_state.pkl', tmp_path / 'model' / 'composer.pkl')
+
+    with pytest.raises(ValueError, match=r"model holds no piano model \(no model_state\.pkl\): pass the folder that "
+                                         r"save\(\) wrote"):
+        load(class_name, tmp_path / 'model', adata=adata)
+
+
+@pytest.mark.parametrize('class_name', CLASSES)
+@pytest.mark.parametrize('memory_mode', [None, 'CPU'])
+def test_round_trip_keeps_the_requested_memory_mode(tmp_path, class_name, memory_mode):
+    # The constructor's memory_mode (None: train() picks one for its accelerator) is saved and loaded as given
+    adata = make_adata()
+    make_model(class_name, adata, memory_mode=memory_mode).save(str(tmp_path / 'model'))
+    assert load(class_name, tmp_path / 'model', adata=adata)._requested_memory_mode == memory_mode
 
 
 @pytest.mark.parametrize('class_name', CLASSES)

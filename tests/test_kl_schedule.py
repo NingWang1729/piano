@@ -16,11 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import json
 import re
 import subprocess
-import sys
-import textwrap
 
 import anndata as ad
 import numpy as np
@@ -31,7 +28,9 @@ from scipy.sparse import csr_matrix
 
 from piano import Composer
 from piano.utils.composer import PIANO_DEFAULTS
-from test_cli_scvi_mode import CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, write_adata
+from test_cli_scvi_mode import (
+    CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, cli_args, run_cli, training_settings, write_adata,
+)
 
 N_CELLS = 64
 N_GENES = 20
@@ -241,7 +240,7 @@ def test_saved_composer_keeps_its_n_adv_annealing_epochs(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Command line: both scripts show the defaults and pass --n_adv_annealing_epochs to the Composer
+# Command line: both scripts show the defaults and train with --n_adv_annealing_epochs
 # ---------------------------------------------------------------------------
 def help_default(entry_point, option):
     """The 'Default = <value>' of option in the script's --help."""
@@ -255,36 +254,6 @@ def help_default(entry_point, option):
     return re.search(r'Default = ([^\s.]+(?:\.\d+)?)', match.group(1)).group(1)
 
 
-def composer_n_adv_annealing_epochs(entry_point, args):
-    """
-    The n_adv_annealing_epochs of the Composer the script trains: Composer._train, which the script's model class calls,
-    prints it (to the real stdout, as the model classes discard the Composer's prints) and stops the script there, so
-    nothing is trained.
-    """
-    code = f'''
-        import json, runpy, sys
-        import piano
-
-        class TrainingStarted(Exception):
-            pass
-
-        def record_composer(pianist, *args, **kwargs):
-            print(json.dumps(pianist.n_adv_annealing_epochs), file=sys.__stdout__, flush=True)
-            raise TrainingStarted
-
-        piano.Composer._train = record_composer
-        sys.argv = {['entry_point', *args]!r}
-        try:
-            {RUN_ENTRY_POINTS[entry_point]}
-        except TrainingStarted:
-            pass
-    '''
-    result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,
-                            timeout=600, env=CPU_ENV)
-    assert result.returncode == 0, result.stderr[-3000:]
-    return json.loads(result.stdout.strip().splitlines()[-1])
-
-
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_cli_help_shows_the_kl_and_adversary_schedule_defaults(entry_point):
     # Previously --max_kld_weight 0.5 and --n_annealing_epochs 200, and no --n_adv_annealing_epochs
@@ -296,10 +265,10 @@ def test_cli_help_shows_the_kl_and_adversary_schedule_defaults(entry_point):
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 @pytest.mark.parametrize('extra, expected', [([], 200), (['--n_adv_annealing_epochs', '3'], 3)], ids=['default', 'given'])
-def test_cli_passes_n_adv_annealing_epochs_to_the_composer(tmp_path, entry_point, extra, expected):
+def test_cli_trains_with_n_adv_annealing_epochs(tmp_path, entry_point, extra, expected):
     args = cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU', '--n_top_genes', '-1',
                     '--categorical_covariate_keys', 'batch', '--batch_size', '64', '--compile_model', 'False', *extra)
-    assert composer_n_adv_annealing_epochs(entry_point, args) == expected
+    assert training_settings(entry_point, args)['n_adv_annealing_epochs'] == expected
 
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)

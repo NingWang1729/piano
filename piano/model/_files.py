@@ -27,10 +27,12 @@ import os
 import numpy as np
 import pandas as pd
 
+from piano._warnings import warn
+
 # The files of a save, each name after save()'s prefix: the info file (class, constructor arguments, the model class's
-# own state and the files the save wrote; JSON, written last), the wrapped Composer (Composer.save's pickle) and, with
-# save_anndata, the AnnData
-SAVE_FILES = {'info': 'piano_model.json', 'composer': 'composer.pkl', 'adata': 'adata.h5ad'}
+# own state and the files the save wrote; JSON, written last), the model's state (a pickled ModelState: settings,
+# encodings, network and training results) and, with save_anndata, the AnnData
+SAVE_FILES = {'info': 'piano_model.json', 'state': 'model_state.pkl', 'adata': 'adata.h5ad'}
 # The file scvi-tools' save() writes its model to (seen in folders it saved), by which load() recognizes such folders
 SCVI_TOOLS_MODEL_FILE = 'model.pt'
 
@@ -49,7 +51,7 @@ def get_save_path(dir_path, prefix, key):
 
 def get_save_file_names(prefix, save_anndata):
     """The names of the files a save with prefix writes (the AnnData only with save_anndata)."""
-    keys = ['info', 'composer', 'adata'] if save_anndata else ['info', 'composer']
+    keys = ['info', 'state', 'adata'] if save_anndata else ['info', 'state']
     return [prefix + SAVE_FILES[key] for key in keys]
 
 
@@ -73,8 +75,12 @@ def get_saved_file_names(dir_path, prefix):
     return [name for name in get_save_file_names(prefix, save_anndata=True) if name in recorded]
 
 
-def saved_anndata(info, prefix):
-    """Return True if the save of info (with prefix) wrote an AnnData, as its recorded files say."""
+def holds_saved_anndata(info, prefix):
+    """
+    Return True if the save that info describes holds an AnnData.
+
+    prefix is the save's file name prefix.
+    """
     return prefix + SAVE_FILES['adata'] in info['files']
 
 
@@ -134,6 +140,41 @@ def check_holds_save(dir_path, prefix):
                                   "with scvi-tools, or train it again with piano.model")
     raise FileNotFoundError(f"{dir_path} holds no model saved by piano ({prefix + SAVE_FILES['info']} is missing): "
                             "check dir_path and prefix")
+
+
+def prepare_save_folder(dir_path, prefix, names, overwrite):
+    """
+    Make the folder for a save and return its absolute path.
+
+    The folder is dir_path, created if missing. With overwrite, the files of the earlier save there are removed first.
+    If dir_path already holds one of these files and this save may not replace it, the save goes to a new folder beside
+    dir_path instead, with a warning that names it.
+
+    :param prefix: The save's file name prefix.
+    :param names: The names of the files the save writes.
+    :raises ValueError: if dir_path is a file.
+    """
+    dir_path = os.path.abspath(os.fspath(dir_path))
+    check_is_not_a_file(dir_path)
+    earlier_names = get_saved_file_names(dir_path, prefix)
+    replaced_names = earlier_names if overwrite else []
+    blocking_names = get_blocking_file_names(dir_path, names, replaced_names)
+
+    # Nothing in the way: save in dir_path, after removing the save this one replaces
+    if not blocking_names:
+        os.makedirs(dir_path, exist_ok=True)
+        remove_saved_files(dir_path, replaced_names)
+        return dir_path
+
+    # Files in the way: save beside dir_path. overwrite=True would have saved in place only if every blocking file is
+    # an earlier save's, so the hint says so only then
+    overwrite_would_replace = not overwrite and not get_blocking_file_names(dir_path, names, earlier_names)
+    hint = ("Pass overwrite=True to replace the earlier save" if overwrite_would_replace else
+            "overwrite=True replaces only files that an earlier save there wrote")
+    beside = make_folder_beside(dir_path)
+    warn(f"{dir_path} already holds {', '.join(blocking_names)}: the model was saved to {beside} instead, leaving "
+         f"those files unchanged. {hint}")
+    return beside
 
 
 # The entries of an info file, with their types

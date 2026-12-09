@@ -150,7 +150,7 @@ def n_obs(adatas):
 # (case, training AnnDatas, settings, error type, today's message)
 TRAINING_ERRORS = [
     ('not_an_anndata', lambda: [make_adata(), 'data.h5ad'], {}, TypeError,
-     "adata 1 is a str, but Composer takes AnnData objects: read the file first, e.g. ad.read_h5ad(path), or "
+     "adata 1 is a str, but piano takes AnnData objects: read the file first, e.g. ad.read_h5ad(path), or "
      "ad.read_h5ad(path, backed='r') for memory_mode='backed'"),
     ('no_cells', lambda: [make_adata(n_cells=0)], {}, ValueError,
      "adata 0 has no cells (n_obs is 0): remove it, or pass AnnDatas with at least one cell (e.g. check the filter or "

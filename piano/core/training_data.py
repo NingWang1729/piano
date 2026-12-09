@@ -170,10 +170,15 @@ def _training_adata(adata, layer, copy_counts):
 
 def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     """
-    The dataset over adata in memory_mode, encoded with encodings: the dataset class of the memory mode, with the class
-    labels of the obs column stratify_column (None: no class labels; queries pass None, as a query may lack the column,
-    or hold NaN in it). A backed dataset reads only the training genes, in their order.
+    Return the dataset over adata in memory_mode, encoded with encodings.
+
+    The dataset class is the memory mode's. stratify_column names the obs column of the class labels. None gives no
+    class labels, which queries pass, since a query may lack the column or hold NaN in it. A backed dataset reads only
+    the training genes, in their order. The in-memory datasets print their notes on the stored counts only if
+    config.output.print_notes is True.
     """
+    # The in-memory datasets' notes on how they store the counts (to_stored_csr); backed datasets store none
+    notes = config.output.print_notes
     dataset_kwargs = dict(
         memory_mode=memory_mode,
         unlabeled=config.data.unlabeled,  # The datasets otherwise default to 'Unknown'
@@ -185,13 +190,13 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     )
     match memory_mode:
         case 'GPU' | 'CPU':
-            return AnnDataset(adata, **dataset_kwargs)
+            return AnnDataset(adata, notes=notes, **dataset_kwargs)
         case 'SparseGPU':
-            return SparseGPUAnnDataset(adata, **dataset_kwargs)
+            return SparseGPUAnnDataset(adata, notes=notes, **dataset_kwargs)
         case 'SparseCPU':
             return SparseCPUAnnDataset(
                 adata, sparse_continuous_covariate_keys=list(config.data.sparse_continuous_covariate_keys),
-                sparse_continuous_covariates_dict=encodings.sparse, **dataset_kwargs,
+                sparse_continuous_covariates_dict=encodings.sparse, notes=notes, **dataset_kwargs,
             )
         case 'backed':
             dataset = BackedAnnDataset(adata, **dataset_kwargs)
@@ -275,6 +280,15 @@ class TrainingData:
         # Only the memory mode is checked: the counts were checked when the AnnDatas were given
         for index, adata in enumerate(self.adatas):
             check_adata_memory_mode(adata, index, memory_mode)
+
+    @property
+    def training_memory_mode(self):
+        """
+        Return the training memory mode (see piano.core.devices), or None before it is set.
+
+        The kept training dataset is built in this memory mode.
+        """
+        return self._training_memory_mode
 
     def has_dataset(self):
         """Whether the training dataset was built and kept (dataset() in the training memory mode)."""

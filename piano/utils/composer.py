@@ -18,10 +18,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import copy
 import inspect
-import io
-import pickle
 import sys
-from dataclasses import fields, replace
+from dataclasses import fields
 from typing import Literal, Union, List
 
 import anndata as ad
@@ -29,13 +27,11 @@ import pandas as pd
 import torch
 
 from piano._warnings import warn
-from piano.models.base_models import Etude
 from piano.core.adata_checks import (
-    check_is_anndata, check_query_adata, check_settings_fit_cells, check_training_adatas, query_obs,
-    unseen_categorical_values, unseen_sparse_categories, warn_unseen_categorical_values, warn_unseen_sparse_categories,
+    checked_adata_list, check_settings_fit_cells, check_training_adatas,
 )
 from piano.core.config import (
-    LOSS_KEYS, PER_CALL_OUTPUT_SETTINGS, Config, build_config, canonical_memory_mode,
+    COMPOSER_OUTPUT, LOSS_KEYS, PER_CALL_OUTPUT_SETTINGS, Config, build_config, canonical_memory_mode,
     check_sparse_continuous_covariate_keys, warn_creation_notes,
 )
 # Re-exported for users, who import these from here (public names of piano.utils.composer in piano 0.2)
@@ -45,126 +41,22 @@ from piano.core.devices import (
     canonical_device, check_cpp_compiler, check_cuda_device_exists, default_device, has_cpu_fallback,
 )
 from piano.core.inference import (
-    check_counterfactual_covariates, check_mc_samples, check_unseen_values_not_used, counterfactual_counts,
-    counterfactual_mask_and_values, inference_loader, inference_memory_mode, latent_representation,
-    canonical_counterfactual_covariates, query_dataset,
+    canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
+    counterfactual_mask_and_values, inference_batch_size, inference_loader, inference_memory_mode,
+    latent_representation, query_dataset, validate_counterfactual_query, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
+from piano.core.model_state import read_restricted_pickle, write_pickle
 # Re-exported for users, who import it from here (a public name of piano.utils.composer in piano 0.2)
 from piano.core.model_factory import DEFAULT_INFERENCE_BATCH_SIZE  # noqa: F401
-from piano.core.random_state import loader_generator, seed_everything, seed_worker
 # Re-exported for users, as the signature comment below cites it here (its own module is package-private)
 from piano.core.scvi_mode import SCVI_DEFAULTS  # noqa: F401
-from piano.core.torch_settings import set_deterministic
-from piano.core.trainer import Trainer, TrainingRun
+from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
 from piano.core.training_data import TrainingData, encode_covariates
 
 # Gene selection arguments the Composer had until piano 0.2: it now trains on all genes given, and passing any of them
 # raises a ValueError (_check_no_removed_gene_arguments)
 REMOVED_GENE_ARGUMENTS = ('n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor')
-
-# Error of Composer.load for pickled tensor bytes that hold more than tensor data
-TENSOR_BYTES_REFUSED_MESSAGE = (
-    "Composer.load refuses to load the tensors in this file: their bytes hold objects other than tensor data, which a "
-    "Composer saved by Composer.save does not hold, so this file was changed or written by another program. Only load "
-    "files you trust: unpickling a file can run code."
-)
-
-# Every global (module, name) a Composer pickle holds, so the only ones Composer.load unpickles. Recorded from Composers
-# saved on master in every memory mode and model configuration, by both CLI entry points, and before #89 (tensors on a
-# GPU), and for scVI mode (EtudeSCVI) in every memory mode and distribution. A new type stored in a Composer (or a new layer class of its model) must be added here, else load refuses it
-_COMPOSER_PICKLE_GLOBALS = frozenset({
-    # Python: getattr rebuilds the model's bound methods (see _get_pickled_model_method)
-    ('builtins', 'getattr'), ('collections', 'OrderedDict'),
-    # numpy arrays and scalars
-    ('numpy', 'dtype'), ('numpy', 'ndarray'), ('numpy._core.multiarray', '_reconstruct'),
-    ('numpy._core.multiarray', 'scalar'),
-    # pandas indexes
-    ('pandas.core.indexes.base', 'Index'), ('pandas.core.indexes.base', '_new_Index'),
-    # piano
-    ('piano.models.base_models', 'Etude'), ('piano.models.base_models', 'EtudeMuTheta'),
-    ('piano.models.scvi_models', 'EtudeSCVI'), ('piano.models.scvi_models', 'ExactEtudeSCVI'),
-    ('piano.utils.composer', 'Composer'),
-    # The Composer's settings (Composer._config)
-    ('piano.core.config', 'Config'), ('piano.core.config', 'ModelConfig'), ('piano.core.config', 'DataConfig'),
-    ('piano.core.config', 'TrainingConfig'), ('piano.core.config', 'OutputConfig'),
-    # The Composer's encodings (Composer._encodings); its training data (Composer._data) is never pickled
-    ('piano.core.training_data', 'Encodings'),
-    # torch tensors (torch.storage._load_from_bytes is replaced by _ComposerUnpickler._load_tensor_bytes)
-    ('torch._utils', '_rebuild_tensor_v2'), ('torch._utils', '_rebuild_parameter'),
-    ('torch.storage', '_load_from_bytes'),
-    # torch layer classes of the model (any number of each)
-    ('torch.nn.modules.linear', 'Linear'), ('torch.nn.modules.batchnorm', 'BatchNorm1d'),
-    ('torch.nn.modules.dropout', 'Dropout'), ('torch.nn.modules.activation', 'ReLU'),
-    ('torch.nn.modules.activation', 'Softmax'), ('torch.nn.modules.container', 'Sequential'),
-    ('torch.nn.modules.container', 'ModuleList'),  # EtudeSCVI's encoder and decoder layers
-    # The device a Composer without a model will build it on (Composer._requested_device, a torch.device)
-    ('torch', 'device'),
-})
-# The methods an Etude stores as bound-method attributes (_decode_latent, _nll_loss and forward, set in Etude.__init__
-# by distribution and adversarial), which a pickle rebuilds as getattr(model, name)
-_PICKLED_MODEL_METHODS = frozenset({
-    '_decode_latent_nb', '_decode_latent_zinb', '_nll_loss_nb', '_nll_loss_zinb', '_forward_adv', '_forward_no_adv',
-})
-# Error of Composer.load for a global outside _COMPOSER_PICKLE_GLOBALS, filled in with its module and name
-GLOBAL_REFUSED_MESSAGE = (
-    "Composer.load refuses to unpickle {module}.{name}: a Composer saved by Composer.save holds only piano, torch, "
-    "numpy and pandas objects, so this file was changed or written by another program. Only load files you trust: "
-    "unpickling a file can run code."
-)
-# Error of Composer.load for a pickled getattr other than a model method, filled in with the type and attribute name
-GETATTR_REFUSED_MESSAGE = (
-    "Composer.load refuses to unpickle getattr({type_name}, {name!r}): a Composer saved by Composer.save only gets "
-    "the methods {methods} of its model, so this file was changed or written by another program. Only load files you "
-    "trust: unpickling a file can run code."
-)
-
-
-def _get_pickled_model_method(obj, name):
-    """
-    The getattr of Composer.load's unpickler: returns the bound method name of an Etude if it is one the model stores
-    (_PICKLED_MODEL_METHODS), else raises pickle.UnpicklingError. Plain getattr would let a pickle reach any object,
-    e.g. os.system through Composer.__init__.__globals__.
-    """
-    if isinstance(obj, Etude) and name in _PICKLED_MODEL_METHODS:
-        return getattr(obj, name)
-    raise pickle.UnpicklingError(GETATTR_REFUSED_MESSAGE.format(
-        type_name=type(obj).__name__, name=name, methods=', '.join(sorted(_PICKLED_MODEL_METHODS)),
-    ))
-
-
-class _ComposerUnpickler(pickle.Unpickler):
-    """
-    Unpickler of Composer.load. It only unpickles the globals a Composer pickle holds (_COMPOSER_PICKLE_GLOBALS) and
-    raises pickle.UnpicklingError for any other, before the pickle can call it; pickled getattr only gets the model's
-    methods (_get_pickled_model_method). It loads the pickled torch tensors to a given device: a pickled tensor is
-    rebuilt by torch.storage._load_from_bytes, which calls torch.load without map_location, so a model pickled on a GPU
-    fails to unpickle on a machine without one ("Attempting to deserialize object on a CUDA device"). This unpickler
-    swaps that function for _load_tensor_bytes, which passes map_location=device and loads the tensor bytes
-    weights-only, so they cannot run code.
-    """
-    def __init__(self, file, device):
-        super().__init__(file)
-        self.device = device
-
-    def find_class(self, module, name):
-        if (module, name) not in _COMPOSER_PICKLE_GLOBALS:
-            raise pickle.UnpicklingError(GLOBAL_REFUSED_MESSAGE.format(module=module, name=name))
-        if (module, name) == ('torch.storage', '_load_from_bytes'):
-            return self._load_tensor_bytes
-        if (module, name) == ('builtins', 'getattr'):
-            return _get_pickled_model_method
-        return super().find_class(module, name)
-
-    def _load_tensor_bytes(self, data):
-        # The bytes of a pickled tensor hold only tensor data, so torch.load unpickles them weights-only: other objects
-        # raise instead of running code (weights_only=False would let these bytes run any code)
-        try:
-            return torch.load(io.BytesIO(data), map_location=self.device, weights_only=True)
-        except pickle.UnpicklingError as err:
-            # torch's message suggests weights_only=False, which Composer.load does not take and which is unsafe
-            raise pickle.UnpicklingError(TENSOR_BYTES_REFUSED_MESSAGE) from err
-
 
 def _join_as_prose_list(names):
     """Return names as English prose for a message: 'a', 'a and b', 'a, b and c'."""
@@ -396,7 +288,7 @@ class Composer():
         # arguments here. The removed gene arguments are taken out and checked first
         settings = {name: value for name, value in locals().items() if name not in ('self', 'adata')}
         _check_no_removed_gene_arguments({name: settings.pop(name) for name in REMOVED_GENE_ARGUMENTS})
-        adatas = self._get_adata_list(adata)
+        adatas = checked_adata_list(adata)
         # The training memory mode (piano.core.devices), one this machine can use: without a CUDA GPU, a GPU memory mode
         # falls back with a warning, before the settings are checked (num_workers is checked against the memory mode
         # used)
@@ -417,15 +309,6 @@ class Composer():
         warn_creation_notes(notes)
         self._check_settings_fit_cells(self._config)
         self.set_determinism()
-
-    @staticmethod
-    def _get_adata_list(adata):
-        """The training AnnDatas as a list, raising unless adata is an AnnData or a non-empty list (or tuple) of them."""
-        adatas = list(adata) if isinstance(adata, (list, tuple)) else [adata]
-        assert len(adatas) > 0, 'adata must be an AnnData or non-empty list of AnnDatas'
-        for index, one in enumerate(adatas):
-            check_is_anndata(one, index)
-        return adatas
 
     def _init_pipeline_flags(self):
         self.initialized_features = False
@@ -457,6 +340,32 @@ class Composer():
         # Set by training in scVI mode: each epoch's metrics as scvi-tools' model.history_ names them, {name: [value per
         # epoch]} (Python floats holding float32 values); the validation metrics only when the validation set was scored
         self.history = None
+
+    @classmethod
+    def _from_state(cls, state):
+        """
+        Return a Composer that holds a model class's state, for the command line's pianist.pkl.
+
+        The Composer is like one that Composer.load gives for a Composer saved after prepare_model. It shares the
+        network (no copy) and holds the settings, encodings and training results, but no training AnnDatas. It uses the
+        Composer's own output settings in place of the model class's.
+
+        :param state: The model class's ModelState.
+        """
+        pianist = cls.__new__(cls)
+        pianist._config = state.config.replace(**COMPOSER_OUTPUT)
+        pianist._init_pipeline_flags()
+        pianist.initialized_features = pianist.prepared_model = True
+        pianist.trained_model = state.is_trained
+        pianist._data, pianist._encodings, pianist.train_adata_loader = None, state.encodings, None
+        pianist._init_results()
+        pianist.model, pianist._build_rng_state = state.network, state.build_rng_state
+        pianist._requested_device = None  # The network holds the device
+        # Copied field by field, not through _keep_training_result: a state may be untrained (no TrainingResult)
+        pianist.best_epoch, pianist.history = state.best_epoch, state.history
+        pianist.train_indices, pianist.validation_indices = state.train_indices, state.validation_indices
+        pianist.checkpoint_path = state.checkpoint_path
+        return pianist
 
     def _check_settings_fit_cells(self, config):
         """
@@ -541,8 +450,7 @@ class Composer():
             Pickles the Composer without its training AnnDatas and their dataset and loader. The pickle holds a CPU
             copy of the model, so it loads without a GPU; the Composer's own model stays on its device.
         """
-        with open(path, 'wb') as f:
-            pickle.dump(self, f)
+        write_pickle(path, self)
 
     @staticmethod
     def load(path, model_checkpoint_path=None, device=None):
@@ -564,8 +472,7 @@ class Composer():
         """
         device = available_device(default_device() if device is None else device)
         # Unpickle the tensors straight to the device, so a Composer pickled with its model on a GPU loads without one
-        with open(path, 'rb') as f:
-            pianist = _ComposerUnpickler(f, device).load()
+        pianist = read_restricted_pickle(path, device)
         if not torch.cuda.is_available() and has_cpu_fallback(pianist.memory_mode):
             # Without a CUDA GPU, the CPU memory mode with the same data layout, with a warning; compile_model is kept
             memory_mode = available_memory_mode(pianist.memory_mode, LOAD_MEMORY_MODE_FALLBACK_WARNING)
@@ -708,26 +615,12 @@ class Composer():
         TF32 on Ampere and newer GPUs, in both modes; 'highest' in exact scVI mode), then restores the caller's setting.
         """
         self._check_model_is_ready()  # First: nothing below can succeed without a model
-        if batch_size is None:
-            batch_size = model_implementation(self._config.model).inference_batch_size
+        batch_size = inference_batch_size(batch_size, self._config)
         self._warn_untrained_model()
         check_mc_samples(mc_samples)
         memory_mode = inference_memory_mode(memory_mode, self._config)
         if adata is not None:
-            # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
-            check_query_adata(adata, self._config, self.var_names, memory_mode)
-            warn_unseen_sparse_categories(
-                unseen_sparse_categories(adata, self._config, self._encodings),
-                "their cells are encoded as zeros in every column of this covariate, i.e. as untreated; the latent "
-                "representation does not use covariates, so it is not affected",
-            )
-            # E.g. the batch of a new dataset mapped onto a trained reference: the encoder sees the counts alone
-            warn_unseen_categorical_values(
-                unseen_categorical_values(query_obs(adata, memory_mode), self._config, self._encodings),
-                self._config,
-                f"their cells are encoded as unlabeled ('{self.unlabeled}': zeros in every column of this covariate); the "
-                "latent representation does not use covariates, so it is not affected",
-            )
+            validate_latent_query(adata, memory_mode, self._config, self._encodings)
 
         dataset = self._inference_dataset(adata, memory_mode)
         loader = inference_loader(dataset, batch_size, memory_mode, self.num_workers)
@@ -859,20 +752,7 @@ class Composer():
         memory_mode = inference_memory_mode(memory_mode, self._config)
         check_sparse_continuous_covariate_keys(self.sparse_continuous_covariate_keys, memory_mode)  # The decoder needs the covariates the model was trained with
         if adata is not None:
-            # The query checks (type, genes, covariate columns) first, so a query that raises does not also warn below
-            check_query_adata(adata, self._config, self.var_names, memory_mode)
-            unseen_sparse = unseen_sparse_categories(adata, self._config, self._encodings)
-            unseen_categorical = unseen_categorical_values(query_obs(adata, memory_mode), self._config, self._encodings)
-            # Raise before any warning, and before the query dataset is built (e.g. copied to the GPU)
-            check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, self._config)
-            warn_unseen_sparse_categories(
-                unseen_sparse,
-                "their original category is replaced by the counterfactual values in covariates, so it is not used",
-            )
-            warn_unseen_categorical_values(
-                unseen_categorical, self._config,
-                "their original value is replaced by the counterfactual values in covariates, so it is not used",
-            )
+            validate_counterfactual_query(adata, covariates, memory_mode, self._config, self._encodings)
 
         dataset = self._inference_dataset(adata, memory_mode)
         loader = inference_loader(dataset, batch_size, memory_mode, self.num_workers)
@@ -891,36 +771,23 @@ class Composer():
         setting; given: stored as the setting). Returns the DataLoader's (worker_init_fn, generator): (None, None)
         without determinism.
         """
-        if random_seed is None:
-            random_seed = self.random_seed
-        else:
-            self.random_seed = random_seed
         if random_seed is not None:
-            seed_everything(random_seed)
-
-        if deterministic is None:
-            deterministic = self.deterministic
-        else:
+            self.random_seed = random_seed
+        if deterministic is not None:
             self.deterministic = deterministic
-
-        # set_deterministic sets CUBLAS_WORKSPACE_CONFIG only if the user had not; torch reads it at the first GPU
-        # matrix product in the process, so warn if CUDA already started (it may be too late)
-        if set_deterministic(deterministic).set_cublas_workspace_config:
-            print("Note: deterministic=True sets the environment variable CUBLAS_WORKSPACE_CONFIG=':4096:8', which deterministic GPU training needs (set it yourself to choose another value)", flush=True)
-            if torch.cuda.is_initialized():
-                warn("CUDA is already in use in this process: if it already ran GPU matrix products, deterministic GPU training fails; set CUBLAS_WORKSPACE_CONFIG=':4096:8' before starting Python, or use deterministic=False")
-
-        if not deterministic:
-            return None, None
-        return seed_worker, loader_generator(random_seed)
+        reseed_for_training(self._config.training)
+        set_determinism_flags(self._config.training, self._config.output)
+        return loader_seeding(self._config.training)
 
     # ======================
     # Plumbing: Internal API
     # ======================
     def _set_training_adatas(self, adatas):
         """
-        Set new training AnnDatas (the model classes' load()): a TrainingData over adatas, prepared for training
-        (_prepare_training_adatas), so train() prepares the data again.
+        Set new training AnnDatas, for example on a loaded Composer, which has none.
+
+        There is no public method for this yet. The AnnDatas are prepared as at construction, and train() builds its
+        training dataset from them again.
         """
         self._data = TrainingData(adatas)
         self._prepare_training_adatas()
@@ -997,7 +864,8 @@ class Composer():
         device = self._target_device()
         # Built on the CPU from the CPU generator (a fork seeded with random_seed, or the caller's generator with
         # random_seed=None). The state after building is kept in every mode as a numpy copy, which a Composer pickle
-        # may hold (see _COMPOSER_PICKLE_GLOBALS): exact scVI mode's training starts from it (exact_training_rng_state)
+        # may hold (see piano.core.model_state.ALLOWED_PICKLE_GLOBALS): exact scVI mode's training starts from it
+        # (exact_training_rng_state)
         self.model, self._build_rng_state = build_network(self._config, self._encodings, self.random_seed, model_kwargs)
         # The weights are built on the CPU above and moved afterwards, so they do not depend on the device
         self._move_model_to_device(device)
@@ -1165,15 +1033,6 @@ class Composer():
         the training loss that early stopping monitors; scVI mode monitors the validation ELBO, as scVI does, so it must
         keep the default there.
         """
-        # The Composer's own output settings (its Config's), with the epoch lines on stdout as its notes
-        return self._train(self._config.output, sys.stdout, early_stopping_metric)
-
-    def _train(self, output, stream, early_stopping_metric='ref'):
-        """
-        Train the model (train()) with output, the output settings of this call (a Config's output group, the
-        Composer's own or a model class's), writing the epoch lines to stream (a runtime argument, not a setting). The
-        model classes call it with their output; nothing of it stays on the Composer.
-        """
         # The settings may have changed where the cells were not checked (e.g. while no training AnnData was attached)
         if self._data is not None:
             self._check_settings_fit_cells(self._config)
@@ -1182,7 +1041,7 @@ class Composer():
         plan_class.check_early_stopping_metric(early_stopping_metric)
         self._prepare_for_training()
         # The Trainer runs at the settings' matmul precision; preparing builds the model, which multiplies no matrices
-        result = Trainer(self._training_run(output, stream), plan_class, early_stopping_metric).fit()
+        result = Trainer(self._training_run(), plan_class, early_stopping_metric).fit()
         self._keep_training_result(result)
         return self.model
 
@@ -1198,14 +1057,16 @@ class Composer():
             print("Warning: Model not initialized. Calling self.prepare_model(**self.model_kwargs)")
             self.prepare_model(**self.model_kwargs)
 
-    def _training_run(self, output, stream):
+    def _training_run(self):
         """
-        The training call the Trainer runs (TrainingRun): the prepared model and training dataset, with the Composer's
-        settings but the call's output settings (output), and the epoch lines on stream.
+        Return the TrainingRun the Trainer runs for this Composer.
+
+        It holds the prepared model and training dataset and the Composer's settings, its own output settings among
+        them. The epoch lines go to stdout, as do its notes.
         """
         return TrainingRun(
             network=self.model, dataset=self.train_adataset, var_names=self.var_names,
-            config=replace(self._config, output=output), stream=stream, build_rng_state=self.exact_training_rng_state,
+            config=self._config, stream=sys.stdout, build_rng_state=self.exact_training_rng_state,
             reseed=self.set_determinism, on_setup=self._keep_train_loader,
         )
 

@@ -31,7 +31,11 @@ import pandas as pd
 from torch.utils.data import DataLoader
 
 from piano._warnings import warn
-from piano.core.adata_checks import categorical_argument, format_unseen_values, warn_missing_categorical_values
+from piano.core.adata_checks import (
+    categorical_argument, check_query_adata, format_unseen_values, query_obs, unseen_categorical_values,
+    unseen_sparse_categories, warn_missing_categorical_values, warn_unseen_categorical_values,
+    warn_unseen_sparse_categories,
+)
 from piano.core.config import canonical_memory_mode
 from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mode
 from piano.core.model_factory import model_implementation
@@ -116,6 +120,18 @@ def query_dataset(adata, memory_mode, config, encodings):
             warn(GENE_SUBSET_WARNING)
             adata = adata[:, var_names]
     return make_dataset(adata, memory_mode, config, encodings, stratify_column=None)
+
+
+def inference_batch_size(batch_size, config):
+    """
+    Return the number of cells per minibatch for latents and counterfactuals.
+
+    A given batch_size is used as is. None gives the mode's default. Exact scVI mode uses scvi-tools' own 128, because
+    the minibatch size can change the float bits of the results.
+    """
+    if batch_size is None:
+        return model_implementation(config.model).inference_batch_size
+    return batch_size
 
 
 def _inference_num_workers(num_workers, memory_mode):
@@ -329,6 +345,53 @@ def _replaced_columns(covariates, marginal_columns):
     if _is_marginal(covariates):
         return set(marginal_columns)
     return set(covariates) if isinstance(covariates, dict) else set()
+
+
+# ---------------------------------------------------------------------------
+# Checks of a query AnnData, before its dataset is built
+# ---------------------------------------------------------------------------
+def validate_latent_query(adata, memory_mode, config, encodings):
+    """
+    Raise if query adata cannot be embedded in memory_mode, then warn about its new covariate values.
+
+    The checks cover the type, the genes and the covariate columns. All of them run before any warning, so a query that
+    raises does not also warn. The latent representation does not use covariates, so new values are fine. For example,
+    the batch of a new dataset can be mapped onto a trained reference. Each column warns once.
+    """
+    check_query_adata(adata, config, pd.Index(encodings.var_names), memory_mode)
+    warn_unseen_sparse_categories(
+        unseen_sparse_categories(adata, config, encodings),
+        "their cells are encoded as zeros in every column of this covariate, i.e. as untreated; the latent "
+        "representation does not use covariates, so it is not affected",
+    )
+    warn_unseen_categorical_values(
+        unseen_categorical_values(query_obs(adata, memory_mode), config, encodings), config,
+        f"their cells are encoded as unlabeled ('{config.data.unlabeled}': zeros in every column of this covariate); "
+        "the latent representation does not use covariates, so it is not affected",
+    )
+
+
+def validate_counterfactual_query(adata, covariates, memory_mode, config, encodings):
+    """
+    Raise if query adata cannot be decoded in memory_mode with covariates, then warn about values covariates replaces.
+
+    The checks cover the type, the genes and the covariate columns. A covariate value not seen in training also raises
+    if covariates leaves it in place, since the decoder has no encoding for it. A value not seen in training that
+    covariates replaces is not used, and gets a warning instead. Each column warns once. All checks run before any
+    warning, and before the query dataset is built (for example, copied to the GPU).
+    """
+    check_query_adata(adata, config, pd.Index(encodings.var_names), memory_mode)
+    unseen_sparse = unseen_sparse_categories(adata, config, encodings)
+    unseen_categorical = unseen_categorical_values(query_obs(adata, memory_mode), config, encodings)
+    check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, config)
+    warn_unseen_sparse_categories(
+        unseen_sparse,
+        "their original category is replaced by the counterfactual values in covariates, so it is not used",
+    )
+    warn_unseen_categorical_values(
+        unseen_categorical, config,
+        "their original value is replaced by the counterfactual values in covariates, so it is not used",
+    )
 
 
 # ---------------------------------------------------------------------------

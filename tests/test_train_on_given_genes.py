@@ -189,28 +189,30 @@ def test_no_mask_warning_without_a_boolean_column_with_false(mask, tmp_path):
 # ---------------------------------------------------------------------------
 # The command-line scripts select genes themselves and pass none of the gene arguments
 # ---------------------------------------------------------------------------
-def composer_arguments(entry_point, args):
+def model_class_arguments(entry_point, args):
     """
-    The keyword arguments the Composer the script builds (through its model class) gets, recorded in a fresh
-    interpreter where Composer.__init__ is replaced by a function that prints their names as JSON (to the real stdout,
-    as the model classes discard the Composer's prints) and stops the script.
+    Return the names of the keyword arguments the script passes to the model class it builds.
+
+    A fresh interpreter replaces the constructors of piano.model.SCVI and PIANO with a function that prints the names as
+    JSON to the real stdout and stops the script.
     """
     code = f'''
         import json, runpy, sys
-        import piano
+        import piano.model
 
-        class ComposerCalled(Exception):
+        class ModelCreated(Exception):
             pass
 
         def record_arguments(self, *args, **kwargs):
             print(json.dumps(sorted(kwargs)), file=sys.__stdout__, flush=True)
-            raise ComposerCalled
+            raise ModelCreated
 
-        piano.Composer.__init__ = record_arguments
+        piano.model.SCVI.__init__ = record_arguments
+        piano.model.PIANO.__init__ = record_arguments
         sys.argv = {['entry_point', *args]!r}
         try:
             {RUN_ENTRY_POINTS[entry_point]}
-        except ComposerCalled:
+        except ModelCreated:
             pass
     '''
     result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,
@@ -222,7 +224,7 @@ def composer_arguments(entry_point, args):
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_cli_passes_no_gene_arguments(tmp_path, entry_point):
     # Previously the scripts passed n_top_genes=-1 and hvg_batch_key
-    arguments = composer_arguments(entry_point, cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU'))
+    arguments = model_class_arguments(entry_point, cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU'))
     assert not {'n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor'} & set(arguments)
 
 
