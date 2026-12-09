@@ -394,6 +394,8 @@ leads with the model classes. In short (the detailed entries follow):
 
 - The command-line scripts no longer write `pianist.pkl`: load the run folder's `model/` with the mode's class, e.g.
   `piano.model.PIANO.load(path, adata=adata)`.
+- The example notebook `run_piano_integration.ipynb`, which used the Composer: see the README's quick start and
+  `run_piano_integration.py`.
 - `piano.streaming_hvg_indices` (also `piano.utils.streaming_hvg_indices`), which selected genes from log-normalized
   backed counts and so differed from Seurat v3: use `piano.highly_variable_genes`, which reads backed AnnDatas in
   chunks. statsmodels, used only by it, is no longer a dependency.
