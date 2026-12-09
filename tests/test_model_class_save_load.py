@@ -776,7 +776,7 @@ def training_result_with_split(train_indices, validation_indices, n_obs):
     """Return a TrainingResult of one epoch with the given split, as a training call would leave it."""
     return trainer.TrainingResult(
         best_epoch=1, history=None, train_indices=np.asarray(train_indices),
-        validation_indices=np.asarray(validation_indices), n_obs=n_obs, checkpoint_path=None,
+        validation_indices=np.asarray(validation_indices), n_obs=n_obs,
     )
 
 

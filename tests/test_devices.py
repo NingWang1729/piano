@@ -162,7 +162,7 @@ def test_available_memory_mode_keeps_every_memory_mode_with_a_gpu(memory_mode, d
 
 
 # ---------------------------------------------------------------------------
-# The Composer's device policy: default_device, available_device, canonical_device, check_cuda_device_exists
+# The default device and CUDA device indices: default_device, check_cuda_device_exists
 # ---------------------------------------------------------------------------
 def test_default_device_is_the_cpu_without_a_gpu(device_rules, no_gpu):
     assert device_rules.default_device() == 'cpu'
@@ -171,51 +171,6 @@ def test_default_device_is_the_cpu_without_a_gpu(device_rules, no_gpu):
 @GPU
 def test_default_device_is_cuda_with_a_gpu(device_rules):
     assert device_rules.default_device() == 'cuda'
-
-
-@pytest.mark.parametrize('device', ['cpu', torch.device('cpu')])
-def test_available_device_gives_the_cpu_without_a_gpu_and_without_warning(device, device_rules, no_gpu):
-    result, messages = recorded_messages(lambda: device_rules.available_device(device))
-    assert (result, messages) == (torch.device('cpu'), [])
-
-
-@pytest.mark.parametrize('device', ['cuda', 'cuda:1', torch.device('cuda', 0)])
-def test_available_device_falls_back_from_cuda_to_the_cpu_with_a_warning(device, device_rules, no_gpu):
-    result, messages = recorded_messages(lambda: device_rules.available_device(device))
-    assert result == torch.device('cpu')
-    assert messages == [(UserWarning, f"device='{torch.device(device)}' needs a CUDA GPU, but none is available: "
-                                      "using device='cpu' instead.")]
-
-
-@GPU
-@pytest.mark.parametrize('device', ['cuda', torch.device('cuda')])
-def test_available_device_keeps_cuda_without_an_index_with_a_gpu(device, device_rules):
-    # 'cuda' stays as given (canonical_device would ask torch for the current GPU, which initializes CUDA)
-    result, messages = recorded_messages(lambda: device_rules.available_device(device))
-    assert (result, messages) == (torch.device('cuda'), [])
-
-
-@GPU
-@pytest.mark.parametrize('device, expected', [('cuda:0', torch.device('cuda', 0)),
-                                              (torch.device('cuda', 0), torch.device('cuda', 0)),
-                                              ('cpu', torch.device('cpu'))])
-def test_available_device_keeps_the_device_with_a_gpu(device, expected, device_rules):
-    result, messages = recorded_messages(lambda: device_rules.available_device(device))
-    assert (result, messages) == (expected, [])
-
-
-@pytest.mark.parametrize('device, expected', [('cpu', torch.device('cpu')), ('cuda', torch.device('cuda')),
-                                              ('cuda:1', torch.device('cuda', 1))])
-def test_canonical_device_without_a_gpu(device, expected, device_rules, no_gpu):
-    # Without a GPU there is no current CUDA device, so 'cuda' keeps no index
-    assert device_rules.canonical_device(device) == expected
-
-
-@GPU
-def test_canonical_device_gives_cuda_the_current_index(device_rules):
-    current = torch.device('cuda', torch.cuda.current_device())
-    assert device_rules.canonical_device('cuda') == current
-    assert device_rules.canonical_device(f'cuda:{current.index}') == current
 
 
 @pytest.mark.parametrize('device', ['cpu', 'cuda', 'cuda:0'])

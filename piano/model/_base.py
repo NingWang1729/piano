@@ -321,10 +321,6 @@ def _reseed_run(training):
     return loader_seeding(training)
 
 
-def _ignore_training_setup(setup):
-    """Ignore a training run's setup, since the model classes do not hold the training loader."""
-
-
 def _check_holds_state_file(path, saved_version):
     """
     Raise a ValueError if the state file path is missing, as in a folder of an earlier save format.
@@ -742,7 +738,7 @@ class _VAEModel:
             network=state.network, dataset=self._training_data.dataset(config, state.encodings),
             var_names=pd.Index(state.encodings.var_names), config=config, stream=sys.stdout,
             build_rng_state=state.build_rng_state,
-            reseed=lambda: _reseed_run(config.training), on_setup=_ignore_training_setup,
+            reseed=lambda: _reseed_run(config.training),
         )
         metric = self._early_stopping_metric(config.training.early_stopping_monitor)
         return Trainer(run, row.plan, metric).fit()

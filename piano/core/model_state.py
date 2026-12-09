@@ -130,15 +130,10 @@ class ModelState:
     build_rng_state: np.ndarray
     # Whether a training call finished
     is_trained: bool = False
-    # The results of the last training call (TrainingResult): best epoch (1-based), each epoch's metrics, scVI's split
-    # and the folder of its training files. A save holds neither this history (the last call's; the state file's
-    # history is the model class's, over all calls) nor checkpoint_path: only a Composer made from this state reads
-    # them, so a loaded state has none
+    # The results of the last training call (TrainingResult): best epoch (1-based) and scVI's split
     best_epoch: int | None = None
-    history: dict | None = None
     train_indices: np.ndarray | None = None
     validation_indices: np.ndarray | None = None
-    checkpoint_path: str | None = None
     # The total number of cells in the training data of the last training call (AnnData's n_obs), or None without a
     # split (PIANO, or an untrained model). scVI's split draws train_indices and validation_indices from these cells,
     # so every index is a cell from 0 to n_obs - 1. A save stores the split as two bit masks with one bit per
@@ -172,10 +167,8 @@ class ModelState:
         _check_split_fits(result)
         self.config = config
         self.best_epoch = result.best_epoch
-        self.history = result.history
         self.train_indices = result.train_indices
         self.validation_indices = result.validation_indices
-        self.checkpoint_path = result.checkpoint_path
         self.n_obs = result.n_obs
         self.is_trained = True
 
@@ -184,7 +177,7 @@ class ModelState:
         Record that the network holds weights loaded from a weights file, which the caller has copied into it.
 
         The model counts as trained. The best epoch and scVI's split belonged to the last training call, whose weights
-        are gone, so they are cleared. history and checkpoint_path are kept: they record past training calls.
+        are gone, so they are cleared.
         """
         self.is_trained = True
         self.best_epoch = None
@@ -198,8 +191,7 @@ class ModelState:
 
         They are plain Python values and tensors, which read_weights_only reads back: the encodings, the network's
         weights, torch's CPU random state right after building the network, the training results, and scVI's split as
-        the number of cells and one bit per cell for each set. history and checkpoint_path are left out. This state is
-        left unchanged.
+        the number of cells and one bit per cell for each set. This state is left unchanged.
         """
         has_split = self.validation_indices is not None
         return {

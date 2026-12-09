@@ -17,12 +17,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Devices and memory modes, that is, where training runs: turns accelerator, device and memory-mode requests into what
 this machine can run, with each policy written once, as plain functions of plain values, plus the compiler rule
-that depends on the device. Two policies live side by side, as their callers differ:
-
-- the Composer's (available_memory_mode, available_device): a request this machine cannot run falls back to the CPU,
-  with a warning;
-- the model classes' (train_device, load_device): a request this machine cannot run raises; only accelerator='auto'
-  takes the CPU without a GPU, with a warning.
+that depends on the device. A device request this machine cannot run raises (train_device, load_device); only
+accelerator='auto' takes the CPU without a GPU, with a warning. A GPU memory mode falls back to its CPU one without a
+CUDA GPU, with a warning (available_memory_mode).
 
 Memory modes come in their canonical spelling (piano.core.config.canonical_memory_mode).
 
@@ -59,15 +56,10 @@ from piano.core.config import is_integer
 
 # Memory mode used instead of each GPU memory mode when no CUDA GPU is available: the CPU mode with the same data layout
 CPU_FALLBACK_MEMORY_MODES = {'GPU': 'CPU', 'SparseGPU': 'SparseCPU'}
-# Warnings for that fallback, filled in with the memory mode asked for and the one used instead: the default one, for a
-# memory_mode argument, and the one of Composer.load, which has no memory_mode argument
+# The warning for that fallback, filled in with the memory mode asked for and the one used instead
 MEMORY_MODE_FALLBACK_WARNING = (
     "memory_mode='{memory_mode}' needs a CUDA GPU, but none is available: using memory_mode='{fallback_memory_mode}' "
     "on the CPU instead. Pass memory_mode='{fallback_memory_mode}' to use the CPU without this warning."
-)
-LOAD_MEMORY_MODE_FALLBACK_WARNING = (
-    "This Composer was saved with memory_mode='{memory_mode}', which needs a CUDA GPU, but none is available: using "
-    "memory_mode='{fallback_memory_mode}' on the CPU instead."
 )
 # torch.compile mode of the training step, by device type: 'max-autotune' benchmarks GPU kernels to pick the fastest;
 # on the CPU it was measured to give no faster epochs than 'default', only a longer compilation. A Composer only uses
@@ -102,7 +94,7 @@ def available_memory_mode(memory_mode, warning_text):
 
 
 # ---------------------------------------------------------------------------
-# The Composer's devices: a CUDA device without a GPU falls back to the CPU
+# The default device and CUDA device indices
 # ---------------------------------------------------------------------------
 def is_auto(value):
     """
@@ -116,30 +108,6 @@ def is_auto(value):
 def default_device():
     """Return the device used when none is given: 'cuda' when a CUDA GPU is available, else 'cpu'."""
     return 'cuda' if torch.cuda.is_available() else 'cpu'
-
-
-def available_device(device):
-    """
-    Return device as a torch.device, as given ('cuda' stays without an index, so this does not initialize CUDA;
-    canonical_device gives the comparable form), or, for a CUDA device without a CUDA GPU, torch.device('cpu'), with a
-    warning (the Composer's policy). Callers without a device pass default_device().
-    """
-    device = torch.device(device)
-    if device.type == 'cuda' and not torch.cuda.is_available():
-        warn(f"device='{device}' needs a CUDA GPU, but none is available: using device='cpu' instead.")
-        return torch.device('cpu')
-    return device
-
-
-def canonical_device(device):
-    """
-    Return the device as a torch.device that compares equal to the same device given another way: a CUDA device
-    without an index ('cuda') is the current CUDA device, so 'cuda' and 'cuda:0' are the same device on most machines.
-    """
-    device = torch.device(device)
-    if device.type == 'cuda' and device.index is None and torch.cuda.is_available():
-        return torch.device('cuda', torch.cuda.current_device())
-    return device
 
 
 def check_cuda_device_exists(device):

@@ -68,8 +68,6 @@ class TrainingRun:
     # cuBLAS note. The model classes set those flags in train() instead. The fast plans call it right before building
     # their loaders, and exact scVI training never does
     reseed: Callable[[], object]
-    # Called with the plan's TrainingSetup once the loaders exist, so the front end can keep the training loader
-    on_setup: Callable[[object], None]
 
     @property
     def device(self):
@@ -93,8 +91,6 @@ class TrainingResult:
     # (see ModelState.n_obs). A save sizes and unpacks the split's bit masks with it, and
     # ModelState.keep_training_result raises if an index lies outside it.
     n_obs: int | None
-    # The folder of the training files, or None when the call wrote none (outdir=None)
-    checkpoint_path: str | None
 
 
 def reseed_for_training(training):
@@ -198,13 +194,11 @@ class Trainer:
         return TrainingResult(
             best_epoch=self.plan.best_epoch, history=self.plan.history, train_indices=self.plan.train_indices,
             validation_indices=self.plan.validation_indices, n_obs=self.plan.n_obs,
-            checkpoint_path=self.checkpoints.folder,
         )
 
     def _start(self):
         """Set up the plan (loaders, optimizer, its note), then make the files' folder."""
         setup = self.plan.setup()
-        self.run.on_setup(setup)
         self.checkpoints.make_folder()
         return setup
 

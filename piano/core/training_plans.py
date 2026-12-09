@@ -88,7 +88,6 @@ class TrainingPlan(ABC):
     """
     The hooks of one training call, called by the Trainer in this order:
 
-        check_early_stopping_metric (class method; front ends call it before preparing anything)
         training_context: entered for the whole call
         setup: loaders and optimizer (and the plan's note of the training settings)
         for each epoch:
@@ -118,11 +117,6 @@ class TrainingPlan(ABC):
         self.train_indices = None
         self.validation_indices = None
         self.n_obs = None
-
-    @classmethod
-    @abstractmethod
-    def check_early_stopping_metric(cls, early_stopping_metric):
-        """Raise if this mode cannot monitor early_stopping_metric."""
 
     def training_context(self):
         """The context the whole training call runs in: none by default."""
@@ -216,11 +210,6 @@ class PianoTrainingPlan(TrainingPlan):
         # Batches and cells of each epoch, as the sampler draws them (set by setup)
         self.n_batches = None
         self.n_cells = None
-
-    @classmethod
-    def check_early_stopping_metric(cls, early_stopping_metric):
-        """Raise unless early_stopping_metric is one of the training losses (in any case)."""
-        canonical_early_stopping_metric(early_stopping_metric)
 
     def setup(self):
         """
@@ -369,15 +358,6 @@ class ScviTrainingPlan(TrainingPlan):
         self._lowest_validation_elbo, self._best_weights = math.inf, None
         self._validation_loader = None
         self.history = {}
-
-    @classmethod
-    def check_early_stopping_metric(cls, early_stopping_metric):
-        """Raise unless early_stopping_metric is the default: scVI's early stopping monitors the validation ELBO."""
-        if early_stopping_metric != 'ref':
-            raise ValueError(
-                "early_stopping_metric cannot be chosen in scVI mode, whose early stopping monitors the validation ELBO, "
-                "as scVI's: leave it at its default"
-            )
 
     def setup(self):
         """

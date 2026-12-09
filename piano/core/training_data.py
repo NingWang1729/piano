@@ -251,14 +251,6 @@ class TrainingData:
             self.adatas = [_training_adata(adata, layer, _must_copy_counts(adata, copy_adata)) for adata in self.adatas]
         self._adatas_prepared = True
 
-    def has_prepared_adatas(self):
-        """Whether prepare_adatas made the AnnDatas training reads (its settings then hold for this TrainingData)."""
-        return self._adatas_prepared
-
-    def drop_dataset(self):
-        """Drop the kept training dataset (stale, e.g. after the encodings changed), so the next dataset() builds it."""
-        self._dataset = None
-
     def set_training_memory_mode(self, memory_mode):
         """
         Make memory_mode the training memory mode (piano.core.devices). Raises RuntimeError if a training dataset of

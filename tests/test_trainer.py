@@ -110,10 +110,6 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
             self.loader = None
             self.last_epoch_idx = None
 
-        @classmethod
-        def check_early_stopping_metric(cls, early_stopping_metric):
-            pass
-
         @contextmanager
         def training_context(self):
             self.calls.append('enter training_context')
