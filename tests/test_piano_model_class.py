@@ -410,16 +410,16 @@ def test_stratified_epoch_below_the_default_batch_size_builds_and_trains():
 # ---------------------------------------------------------------------------
 # Early stopping monitors PIANO's training loss
 # ---------------------------------------------------------------------------
-def test_early_stopping_monitor_ref_trains():
+def test_early_stopping_monitor_default_name_trains():
     model = make_model()
-    model.train(**SMALL_TRAINING, early_stopping=True, early_stopping_monitor='ref')
+    model.train(**SMALL_TRAINING, early_stopping=True, early_stopping_monitor='unweighted_loss_train')
     assert model.is_trained
 
 
 def test_early_stopping_monitor_of_scvi_raises():
     # PIANO holds no validation cells, so scvi-tools' default monitor cannot be honored
     model = make_model()
-    with pytest.raises(NotImplementedError, match='early_stopping_monitor'):
+    with pytest.raises(ValueError, match='early_stopping_monitor'):
         model.train(**SMALL_TRAINING, early_stopping=True, early_stopping_monitor='elbo_validation')
     assert not model.is_trained
 

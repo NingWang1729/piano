@@ -17,6 +17,7 @@ leads with the model classes. In short (the detailed entries follow):
   without `batch_key`; `Composer(outdir=None)` and `Composer.configure_training()`; `n_adv_annealing_epochs`;
   scvi-tools' `train_size` in `piano.model.SCVI.train()` and scVI mode. The model classes also have:
   - PIANO's `decoder_dropout_rate`, the dropout of the decoder's hidden layers
+  - `PIANO.train(early_stopping_monitor=...)`, which picks one of five of PIANO's training losses
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
   200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
@@ -30,6 +31,12 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Added
 
+- `piano.model.PIANO.train(early_stopping_monitor=...)` monitors one of five of PIANO's epoch losses, named as
+  scvi-tools' history keys where the quantity is the same: 'train_loss', 'reconstruction_loss_train', 'kl_local_train',
+  'weighted_elbo_train' and 'unweighted_loss_train' (the default, the unweighted sum that early stopping watched
+  before). The monitored loss also picks the final weights and `model_best.pt`; other names raise a `ValueError` before
+  training. `early_stopping_min_delta` is in the monitored loss's units. The model's settings and saves keep the
+  monitor. The command-line scripts take it as `--early_stopping_monitor` (PIANO mode only).
 - `piano.model.PIANO(decoder_dropout_rate=0.0)` sets the dropout of the decoder's hidden layers, as `dropout_rate`
   does for the encoder: a number in [0, 1) (others, None included, raise a `ValueError`); the default 0.0 trains as
   before. The command-line scripts take it as `--decoder_dropout_rate` (PIANO mode only).

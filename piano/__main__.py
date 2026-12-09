@@ -14,7 +14,7 @@ from piano._warnings import warn
 from piano.model import PIANO, SCVI
 from piano.model._base import save_composer_pickle  # Private: writes pianist.pkl from a model
 from piano.utils.io import read_adata
-from piano.core.config import MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
+from piano.core.config import EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
 from piano.core.devices import cpu_fallback, has_cpu_fallback
 from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
@@ -37,7 +37,7 @@ sc.settings.n_jobs = -1
 
 # Flags that only piano.model.PIANO takes (PIANO mode); piano.model.SCVI has no such keywords, so scVI mode refuses them
 PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
-                    'stratify_column', 'samples_per_class', 'decoder_dropout_rate']
+                    'stratify_column', 'samples_per_class', 'decoder_dropout_rate', 'early_stopping_monitor']
 
 
 def optional_bool(value):
@@ -157,6 +157,7 @@ def get_train_kwargs(args):
         early_stopping=given_or_default(optional_bool(args.early_stopping), 'early_stopping', defaults),
         early_stopping_patience=given_or_default(args.patience, 'patience', defaults),
         early_stopping_min_delta=given_or_default(args.min_delta, 'min_delta', defaults),
+        **early_stopping_monitor_keyword(args),
         checkpoint_epochs=args.checkpoint_epochs,
         show_minibatch_progress=args.show_minibatch_progress == 'True',
         plan_kwargs={
@@ -178,6 +179,11 @@ def adversary_plan_kwargs(args):
     if args.n_adv_annealing_epochs is not None:
         plan_kwargs['n_epochs_adv_warmup'] = args.n_adv_annealing_epochs
     return plan_kwargs
+
+
+def early_stopping_monitor_keyword(args):
+    """Return train()'s keywords for --early_stopping_monitor: none when not given, for the class's default."""
+    return {} if args.early_stopping_monitor is None else {'early_stopping_monitor': args.early_stopping_monitor}
 
 
 def get_usable_memory_mode(memory_mode):
@@ -397,6 +403,7 @@ if __name__ == '__main__':
     parser.add_argument("--early_stopping", type=str, default=None, help=f"Use early stopping (True/False). Default = {PIANO_DEFAULTS['early_stopping']} (scVI mode: {SCVI_DEFAULTS['early_stopping']})")
     parser.add_argument("--min_delta", type=float, default=None, help=f"Minimum improvement over previous early stopping improvement. Default = {PIANO_DEFAULTS['min_delta']} (scVI mode: {SCVI_DEFAULTS['min_delta']})")
     parser.add_argument("--patience", type=int, default=None, help=f"Max number of epochs before improvement over min_delta. Default = {PIANO_DEFAULTS['patience']} (scVI mode: {SCVI_DEFAULTS['patience']})")
+    parser.add_argument("--early_stopping_monitor", type=str, choices=list(EARLY_STOPPING_MONITORS), default=None, help="The training loss early stopping monitors, which also picks the final weights (PIANO mode only); --min_delta is in its units. Default = unweighted_loss_train")
     parser.add_argument("--checkpoint_epochs", type=int, nargs='+', default=None, help="Save the weights after exactly these numbers of trained epochs (e.g. 50 100) to checkpoints/model_epochs=<N>.pt, and the best epoch's to checkpoints/model_best.pt. The last epoch's weights are always saved to checkpoints/model_last.pt. Default = None")
     parser.add_argument("--show_minibatch_progress", type=str, choices=['True', 'False'], default='False', help="Show a progress bar over each epoch's minibatches, on stderr (True/False); each epoch's losses are printed on one line either way. Default = False")
 

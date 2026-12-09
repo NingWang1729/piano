@@ -252,7 +252,8 @@ class _VAEModel:
     _mode = None
     # train()'s default batch size, also the batch size an untrained model's settings hold
     _DEFAULT_BATCH_SIZE = 128
-    # The one early_stopping_monitor value the subclass's early stopping can honor (scvi-tools' name of its metric)
+    # The subclass's default early_stopping_monitor, which each train() call starts from (scvi-tools' name of its
+    # metric where it has one)
     _early_stopping_monitor = None
     # Whether the mode splits the cells into training and validation cells, so that train() takes a train_size other
     # than None (checked with the settings)
@@ -332,7 +333,8 @@ class _VAEModel:
         n_cells = sum(one.n_obs for one in adatas)
         return build_config(n_cells, **_settings_for_build_config({
             **model_settings, 'mode': self._mode, 'memory_mode': memory_mode, 'random_seed': random_seed,
-            'batch_size': self._DEFAULT_BATCH_SIZE, 'outdir': None, **MODEL_CLASS_OUTPUT,
+            'batch_size': self._DEFAULT_BATCH_SIZE, 'early_stopping_monitor': self._early_stopping_monitor,
+            'outdir': None, **MODEL_CLASS_OUTPUT,
         }))
 
     @staticmethod
@@ -505,7 +507,8 @@ class _VAEModel:
         and was not given.
         """
         changes = {
-            **self._training_defaults, 'batch_size': batch_size, 'early_stopping': early_stopping,
+            **self._training_defaults, 'early_stopping_monitor': self._early_stopping_monitor,
+            'batch_size': batch_size, 'early_stopping': early_stopping,
             **self._get_plan_settings(plan_kwargs), **self._get_trainer_settings(trainer_kwargs),
         }
         if max_epochs is not None:
@@ -548,9 +551,17 @@ class _VAEModel:
             build_rng_state=state.build_rng_state,
             reseed=lambda: _reseed_run(config.training), on_setup=_ignore_training_setup,
         )
-        # 'ref', the Composer's default: PIANO's early stopping monitors it (the class's 'ref'), and scVI mode's the
-        # validation ELBO whatever it is given
-        return Trainer(run, row.plan, 'ref').fit()
+        metric = self._early_stopping_metric(config.training.early_stopping_monitor)
+        return Trainer(run, row.plan, metric).fit()
+
+    def _early_stopping_metric(self, early_stopping_monitor):
+        """
+        Return the training plan's name of the metric early_stopping_monitor names.
+
+        This is 'ref', the Composer's default, which scVI mode takes: its early stopping monitors the validation ELBO.
+        PIANO names one of its training losses.
+        """
+        return 'ref'
 
     def _check_device_memory_mode_matches_training(self, device_memory_mode):
         """
@@ -605,20 +616,28 @@ class _VAEModel:
         """
         Return the settings that trainer_kwargs set.
 
-        :raises NotImplementedError: for keys other than TRAINER_KWARGS_SETTINGS, and for an early_stopping_monitor that
-            the mode's early stopping cannot honor.
+        :raises NotImplementedError: for keys other than early_stopping_monitor and TRAINER_KWARGS_SETTINGS.
+        :raises ValueError or NotImplementedError: for an early_stopping_monitor the class cannot monitor.
         """
         for key, value in trainer_kwargs.items():
             if key == 'early_stopping_monitor':
-                if value != self._early_stopping_monitor:
-                    raise NotImplementedError(f"early_stopping_monitor={value!r} is not supported: early stopping "
-                                              f"monitors {self._early_stopping_monitor!r}")
+                self._check_early_stopping_monitor(value)
             elif key not in TRAINER_KWARGS_SETTINGS:
                 raise NotImplementedError(f"The trainer keyword {key!r} is not supported yet: the supported ones are "
                                           "enable_progress_bar, early_stopping_monitor, "
                                           f"{', '.join(TRAINER_KWARGS_SETTINGS)}")
-        return {TRAINER_KWARGS_SETTINGS[key]: value for key, value in trainer_kwargs.items()
-                if key in TRAINER_KWARGS_SETTINGS}
+        settings_by_key = {**TRAINER_KWARGS_SETTINGS, 'early_stopping_monitor': 'early_stopping_monitor'}
+        return {settings_by_key[key]: value for key, value in trainer_kwargs.items()}
+
+    def _check_early_stopping_monitor(self, early_stopping_monitor):
+        """
+        Raise NotImplementedError unless early_stopping_monitor is the class's default, the one metric it monitors.
+
+        PIANO overrides this with its training losses.
+        """
+        if early_stopping_monitor != self._early_stopping_monitor:
+            raise NotImplementedError(f"early_stopping_monitor={early_stopping_monitor!r} is not supported: early "
+                                      f"stopping monitors {self._early_stopping_monitor!r}")
 
     @staticmethod
     def _check_progress_settings_agree(show_minibatch_progress, show_training_output):

@@ -55,6 +55,15 @@ MATMUL_PRECISIONS = ('highest', 'high')
 PARAMETERIZATIONS = ('ksi-psi', 'mu-theta')
 # The losses of PIANO mode's training epochs, which early stopping can monitor (Composer.train(early_stopping_metric))
 LOSS_KEYS = ('total', 'elbo', 'nll', 'kld', 'adv', 'ref')
+# The losses the model classes' PIANO early stopping can monitor, by early_stopping_monitor's name, mapped to the
+# training plan's loss (LOSS_KEYS). scvi-tools' history names where the quantity is the same: the loss trained on, the
+# reconstruction loss and the unweighted KL divergence. PIANO's own names for the KL-weighted ELBO without the adversary
+# and the unweighted sum of the reconstruction, KL and adversary losses. The adversary's loss is left out: its lowest
+# epoch is the one whose latent predicts the covariates best, the least integrated
+EARLY_STOPPING_MONITORS = {
+    'train_loss': 'total', 'reconstruction_loss_train': 'nll', 'kl_local_train': 'kld',
+    'weighted_elbo_train': 'elbo', 'unweighted_loss_train': 'ref',
+}
 # The forms of a training call's epoch lines (piano.core.training_output): the Composer's, and the model classes'
 # ("Epoch n/N: <losses>, Time: <seconds> s", n counted from 1)
 EPOCH_LINE_FORMATS = ('composer', 'model class')
@@ -517,6 +526,9 @@ class TrainingConfig:
     # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): their defaults are the Composer's, which scVI mode requires
     min_adv_weight: float = 0.50
     max_adv_weight: float = 0.50
+    # The model classes' early stopping monitor (their public name), which in PIANO mode also picks the best epoch. The
+    # model classes check and translate it; None for the Composer, which gives the Trainer its own early_stopping_metric
+    early_stopping_monitor: str | None = None
 
     def __post_init__(self):
         # None means not requested, the same as False, and is stored as False

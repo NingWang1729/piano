@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import numbers
 
 from piano._warnings import warn
-from piano.core.config import PIANO_DEFAULTS, check_sparse_continuous_covariate_keys
+from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS, check_sparse_continuous_covariate_keys
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
     counterfactual_mask_and_values, validate_counterfactual_query,
@@ -129,9 +129,9 @@ class PIANO(_VAEModel):
     _mode = 'piano'
     _plan_kwargs_settings = {**PLAN_KWARGS_SETTINGS, **ADVERSARY_PLAN_KWARGS_SETTINGS}
     _DEFAULT_BATCH_SIZE = 512
-    # PIANO's early stopping monitors its training loss 'ref' (the unweighted sum of the reconstruction, KL and
-    # adversary losses); there are no validation cells
-    _early_stopping_monitor = 'ref'
+    # By default PIANO's early stopping monitors the unweighted sum of its reconstruction, KL and adversary losses on
+    # the training cells; there are no validation cells
+    _early_stopping_monitor = 'unweighted_loss_train'
 
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
@@ -195,9 +195,19 @@ class PIANO(_VAEModel):
         :param max_epochs: None: PIANO's 50 epochs.
         :param batch_size: Cells per training minibatch (PIANO's 512); PIANO drops the last incomplete minibatch of an
             epoch, so an epoch with fewer cells than batch_size raises a ValueError: lower batch_size.
-        :param early_stopping: Stop early on the training loss (early_stopping_monitor may only be 'ref', the
-            unweighted sum of the reconstruction, KL and adversary losses), with early_stopping_patience and
-            early_stopping_min_delta (PIANO's 5 and 1.0 by default).
+        :param early_stopping: Stop early when the training loss that early_stopping_monitor names has not improved by
+            early_stopping_min_delta for early_stopping_patience epochs (PIANO's 1.0 and 5 by default).
+            early_stopping_min_delta is in the monitored loss's units, so set it for the loss chosen.
+        :param trainer_kwargs: As in piano.model.SCVI.train, with early_stopping_monitor naming one of PIANO's epoch
+            losses on the training cells (no cells are held out, so scvi-tools' validation metrics are not available).
+            The names follow scvi-tools' history keys where the quantity is the same; each epoch line shows the loss
+            under its label in brackets: 'train_loss' (Total: reconstruction + KL weight x KL + adversary weight x
+            adversary loss, the loss trained on), 'reconstruction_loss_train' (Nll), 'kl_local_train' (Kld, the
+            unweighted KL divergence), 'weighted_elbo_train' (Elbo: reconstruction + KL weight x KL, not scvi-tools'
+            unweighted ELBO) and 'unweighted_loss_train' (Ref: reconstruction + KL + adversary loss, the default).
+            Exact names only; others raise a ValueError. The monitored loss also picks the final
+            weights, with or without early stopping: the epoch with its lowest value. Losses that rise with the KL
+            warm-up ('train_loss', 'weighted_elbo_train') tend to pick early epochs.
         :param plan_kwargs: lr, weight_decay, the KL weight (min_kl_weight, max_kl_weight, warmed up over
             n_epochs_kl_warmup epochs) and the adversary's weight (min_adv_weight, max_adv_weight, warmed up over
             n_epochs_adv_warmup epochs), PIANO's by default. The adversary's weight is 0.5 throughout by default, and
@@ -210,6 +220,16 @@ class PIANO(_VAEModel):
         arguments = {name: value for name, value in locals().items()
                      if name not in ('self', 'trainer_kwargs', '__class__')}
         super().train(**arguments, **trainer_kwargs)
+
+    def _check_early_stopping_monitor(self, early_stopping_monitor):
+        """Raise a ValueError unless early_stopping_monitor names a training loss PIANO's early stopping can monitor."""
+        if not isinstance(early_stopping_monitor, str) or early_stopping_monitor not in EARLY_STOPPING_MONITORS:
+            raise ValueError(f"early_stopping_monitor={early_stopping_monitor!r} is not one of PIANO's training "
+                             f"losses: use one of {', '.join(map(repr, EARLY_STOPPING_MONITORS))}")
+
+    def _early_stopping_metric(self, early_stopping_monitor):
+        """Return the training plan's name (LOSS_KEYS) of the loss early_stopping_monitor names."""
+        return EARLY_STOPPING_MONITORS[early_stopping_monitor]
 
     def get_counterfactual(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0):
         """

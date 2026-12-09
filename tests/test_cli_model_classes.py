@@ -219,15 +219,15 @@ PIANO_FLAGS_RUN = Configuration(
     flags=['--batch_key', 'batch', '--categorical_covariate_keys', 'donor', '--umap_labels', 'cell_type', *SHARED_FLAGS,
            '--parameterization', 'mu-theta', '--min_adv_weight', '0.0', '--max_adv_weight', '5.0', '--lr', '0.001',
            '--stratify_column', 'cell_type', '--samples_per_class', '150', '--decoder_dropout_rate', '0.2',
-           '--plot_counterfactual'],
+           '--early_stopping_monitor', 'train_loss', '--plot_counterfactual'],
     model_class='PIANO',
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['donor'], **SHARED_MODEL,
                   'parameterization': 'mu-theta', 'adversarial': True,
                   'stratify_column': 'cell_type', 'samples_per_class': 150, 'decoder_dropout_rate': 0.2,
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision']},
-    train_kwargs={**SHARED_TRAIN, 'plan_kwargs': {'lr': 1e-3, 'weight_decay': 0.01, 'max_kl_weight': 2.0,
-                                                  'n_epochs_kl_warmup': 1, 'min_adv_weight': 0.0,
-                                                  'max_adv_weight': 5.0}},
+    train_kwargs={**SHARED_TRAIN, 'early_stopping_monitor': 'train_loss',
+                  'plan_kwargs': {'lr': 1e-3, 'weight_decay': 0.01, 'max_kl_weight': 2.0, 'n_epochs_kl_warmup': 1,
+                                  'min_adv_weight': 0.0, 'max_adv_weight': 5.0}},
     # ['batch', 'donor']: the PIANO class prepends batch_key to the categorical covariate keys it gives the Composer
     composer_settings={'mode': 'piano', 'exact': False, 'categorical_covariate_keys': ['batch', 'donor'],
                        **SHARED_COMPOSER_SETTINGS, 'lr': 1e-3, 'parameterization': 'mu-theta', 'min_adv_weight': 0.0,
@@ -556,7 +556,7 @@ def same_latent(first, second):
 @pytest.mark.parametrize('flag, value', [
     ('n_adv_annealing_epochs', '5'), ('adversarial', 'True'), ('parameterization', 'mu-theta'),
     ('min_adv_weight', '0.0'), ('max_adv_weight', '1.0'), ('stratify_column', 'cell_type'), ('samples_per_class', '10'),
-    ('decoder_dropout_rate', '0.1'),
+    ('decoder_dropout_rate', '0.1'), ('early_stopping_monitor', 'train_loss'),
 ])
 def test_piano_only_flag_in_scvi_mode_is_an_error(tmp_path, data_paths, script_env, flag, value):
     # piano.model.SCVI takes none of the PIANO-only flags: the run stops before training with an error naming the flag
@@ -843,7 +843,7 @@ def recorded_train_output_kwargs(entry_point, args, env):
             # carry only the last class's signature
             @functools.wraps(train)
             def record_train(self, **kwargs):
-                names = ['show_minibatch_progress', 'enable_progress_bar']
+                names = ['show_minibatch_progress', 'enable_progress_bar', 'early_stopping_monitor']
                 print(json.dumps({{name: kwargs.get(name, 'not passed') for name in names}}), file=sys.__stdout__,
                       flush=True)
                 raise TrainingStarted
@@ -879,6 +879,16 @@ def test_show_minibatch_progress_reaches_train(tmp_path, data_paths, script_env,
 
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+@pytest.mark.parametrize('configuration, expected', [('piano_flags', 'train_loss'), ('piano_defaults', 'not passed')])
+def test_early_stopping_monitor_reaches_train(tmp_path, data_paths, script_env, entry_point, configuration, expected):
+    # --early_stopping_monitor reaches PIANO.train() as given, and is not passed without the flag. Checked here rather
+    # than by a changed latent: in the flags run every loss falls from the first to the second (last) epoch, so each
+    # monitor keeps the same final weights
+    args = script_args(CONFIGURATIONS[configuration], data_paths, tmp_path / 'outdir')
+    assert recorded_train_output_kwargs(entry_point, args, script_env)['early_stopping_monitor'] == expected
+
+
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_bad_show_minibatch_progress_value_is_a_usage_error(tmp_path, data_paths, script_env, entry_point):
     # Only True and False: anything else is argparse's usage error naming the flag (exit code 2, before any data is
     # read), not an unrecognized argument
@@ -891,3 +901,19 @@ def test_bad_show_minibatch_progress_value_is_a_usage_error(tmp_path, data_paths
     assert 'unrecognized arguments' not in result.stderr
     assert '--show_minibatch_progress' in result.stderr
     assert 'invalid choice' in result.stderr
+
+
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+@pytest.mark.parametrize('value', ['adversary_loss_train', 'ref', 'TRAIN_LOSS'])
+def test_bad_early_stopping_monitor_is_a_usage_error(tmp_path, data_paths, script_env, entry_point, value):
+    # Only the monitors PIANO takes: anything else (the adversary's loss included) is argparse's usage error naming the
+    # flag, before any data is read
+    args = script_args(PIANO_DEFAULTS_RUN, data_paths, tmp_path / 'outdir') + ['--early_stopping_monitor', value]
+    result = subprocess.run(CLI_ENTRY_POINTS[entry_point] + args, cwd=REPO_ROOT, capture_output=True, text=True,
+                            timeout=600, env=script_env)
+
+    assert result.returncode == 2, result.stderr[-2000:]
+    assert 'usage:' in result.stderr
+    assert '--early_stopping_monitor' in result.stderr
+    assert 'invalid choice' in result.stderr
+    assert not (tmp_path / 'outdir').exists()

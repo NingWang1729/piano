@@ -61,7 +61,7 @@ GROUP_FIELDS = {
     'training': (
         'max_epochs', 'batch_size', 'train_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight',
         'n_annealing_epochs', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs', 'early_stopping', 'patience',
-        'min_delta', 'compile_model', 'matmul_precision', 'deterministic', 'random_seed',
+        'min_delta', 'compile_model', 'matmul_precision', 'deterministic', 'random_seed', 'early_stopping_monitor',
     ),
     'output': (
         'outdir', 'run_name', 'save_initial_weights', 'checkpoint_every_n_epochs', 'checkpoint_epochs',
@@ -73,6 +73,8 @@ GROUP_FIELDS = {
 PER_CALL_OUTPUT_FIELDS = (
     'print_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'print_notes', 'checkpoint_subfolder',
 )
+# The training fields only the model classes set (the Composer passes its early stopping metric to training itself)
+MODEL_CLASS_ONLY_FIELDS = ('early_stopping_monitor',)
 
 # Composer settings readable as attributes today, compared after a pickle round trip and a deep copy
 SETTING_ATTRIBUTES = (
@@ -149,7 +151,8 @@ def test_config_groups_hold_every_composer_setting_once():
     for group, cls in classes.items():
         assert {field.name for field in dataclasses.fields(cls)} == set(GROUP_FIELDS[group]), group
     # Each Composer argument is one field, in one group; the per-call output fields are no Composer argument
-    all_fields = [name for names in GROUP_FIELDS.values() for name in names if name not in PER_CALL_OUTPUT_FIELDS]
+    all_fields = [name for names in GROUP_FIELDS.values() for name in names
+                  if name not in PER_CALL_OUTPUT_FIELDS + MODEL_CLASS_ONLY_FIELDS]
     assert sorted(all_fields) == sorted(composer_defaults())
 
 
