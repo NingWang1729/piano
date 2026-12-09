@@ -22,7 +22,34 @@ from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
     counterfactual_mask_and_values, validate_counterfactual_query,
 )
-from piano.model._base import _VAEModel, _settings_from_constructor_arguments
+from piano.model._base import PLAN_KWARGS_SETTINGS, _VAEModel, _settings_from_constructor_arguments
+
+# The adversary's schedule in train()'s plan_kwargs, named like scvi-tools' KL schedule keys, mapped to its settings
+ADVERSARY_PLAN_KWARGS_SETTINGS = {
+    'min_adv_weight': 'min_adv_weight', 'max_adv_weight': 'max_adv_weight',
+    'n_epochs_adv_warmup': 'n_adv_annealing_epochs',
+}
+
+
+def _check_constructor_keywords(keywords):
+    """
+    Raise a TypeError for the first keyword PIANO's constructor does not take.
+
+    For a setting of the adversary's schedule, the message names its train(plan_kwargs=...) key. For None, it says to
+    leave the setting out, since plan_kwargs takes no None.
+    """
+    if not keywords:
+        return
+    name, value = next(iter(keywords.items()))
+    plan_kwargs_keys = {setting: key for key, setting in ADVERSARY_PLAN_KWARGS_SETTINGS.items()}
+    if name not in plan_kwargs_keys:
+        raise TypeError(f"piano.model.PIANO got an unexpected keyword argument {name!r}")
+    key = plan_kwargs_keys[name]
+    if value is None:
+        fix = f"leave it out for PIANO's default, or give a number as train(plan_kwargs={{{key!r}: ...}})"
+    else:
+        fix = f"pass train(plan_kwargs={{{key!r}: {value!r}}}) instead"
+    raise TypeError(f"{name} is a training setting, which the constructor does not take: {fix}")
 
 
 class PIANO(_VAEModel):
@@ -65,10 +92,8 @@ class PIANO(_VAEModel):
     :param gene_likelihood: 'nb' or 'zinb'.
     :param parameterization: 'ksi-psi' or 'mu-theta', the parameterization of the likelihood.
     :param adversarial: Train the adversary on the categorical covariates (without batch_key or
-        categorical_covariate_keys it has nothing to predict, so it is turned off, with a warning).
-    :param min_adv_weight: The adversary's weight at the start of its warm-up (equal to max_adv_weight: constant).
-    :param max_adv_weight: The adversary's weight after its warm-up.
-    :param n_adv_annealing_epochs: Epochs of the adversary's warm-up; None: PIANO's default.
+        categorical_covariate_keys it has nothing to predict, so it is turned off, with a warning). The adversary's
+        weight and warm-up are training settings, given in train(plan_kwargs=...).
     :param stratify_column: The obs column of the classes for stratified sampling; needs samples_per_class.
     :param samples_per_class: Cells drawn per class of stratify_column in each epoch; None: no stratified sampling.
     :param dispersion: scVI's inverse dispersion setting, which PIANO's model does not have: any value but None raises a
@@ -80,8 +105,11 @@ class PIANO(_VAEModel):
     :param matmul_precision: 'high' (TF32 on Ampere and newer GPUs, faster) or 'highest' (FP32).
     :param deterministic: Use torch's deterministic algorithms. train() sets torch's flags, process-wide.
     :param random_seed: The seed of this model; None: piano.settings.seed.
+    :param other_keywords: Any other keyword raises a TypeError. For min_adv_weight, max_adv_weight or
+        n_adv_annealing_epochs, the message names the train(plan_kwargs=...) key to use.
     """
     _mode = 'piano'
+    _plan_kwargs_settings = {**PLAN_KWARGS_SETTINGS, **ADVERSARY_PLAN_KWARGS_SETTINGS}
     _DEFAULT_BATCH_SIZE = 512
     # PIANO's early stopping monitors its training loss 'ref' (the unweighted sum of the reconstruction, KL and
     # adversary losses); there are no validation cells
@@ -90,12 +118,13 @@ class PIANO(_VAEModel):
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
                  n_hidden=256, n_latent=32, n_layers=3, dropout_rate=0.1, gene_likelihood='nb',
-                 parameterization='ksi-psi', adversarial=True, min_adv_weight=0.5, max_adv_weight=0.5,
-                 n_adv_annealing_epochs=None, stratify_column=None, samples_per_class=None, dispersion=None,
-                 memory_mode=None, num_workers=0, compile_model=None, matmul_precision='high',
-                 deterministic=False, random_seed=None):
-        # First, so that locals() holds only the arguments
+                 parameterization='ksi-psi', adversarial=True, stratify_column=None, samples_per_class=None,
+                 dispersion=None, memory_mode=None, num_workers=0, compile_model=None, matmul_precision='high',
+                 deterministic=False, random_seed=None, **other_keywords):
+        # First, so that locals() holds only the arguments; other_keywords are only refused, never recorded
         init_args = self._get_init_args(locals())
+        del init_args['other_keywords']
+        _check_constructor_keywords(other_keywords)
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")
@@ -150,8 +179,10 @@ class PIANO(_VAEModel):
         :param early_stopping: Stop early on the training loss (early_stopping_monitor may only be 'ref', the
             unweighted sum of the reconstruction, KL and adversary losses), with early_stopping_patience and
             early_stopping_min_delta (PIANO's 5 and 1.0 by default).
-        :param plan_kwargs: lr, weight_decay and the KL weight (min_kl_weight, max_kl_weight, warmed up over
-            n_epochs_kl_warmup epochs), PIANO's by default; other keys raise NotImplementedError.
+        :param plan_kwargs: lr, weight_decay, the KL weight (min_kl_weight, max_kl_weight, warmed up over
+            n_epochs_kl_warmup epochs) and the adversary's weight (min_adv_weight, max_adv_weight, warmed up over
+            n_epochs_adv_warmup epochs), PIANO's by default. The adversary's weight is 0.5 throughout by default, and
+            warms up over 200 epochs when min_adv_weight is below max_adv_weight. Other keys raise NotImplementedError.
         :param train_size: Only None: all cells train, none are held out for validation, so train_indices and
             validation_indices stay None.
         """

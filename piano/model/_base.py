@@ -64,9 +64,6 @@ PLAN_KWARGS_SETTINGS = {
 }
 # scvi-tools' trainer keywords (train(**trainer_kwargs)) that set a setting
 TRAINER_KWARGS_SETTINGS = {'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta'}
-# The settings train() takes only optionally (max_epochs, plan_kwargs, trainer keywords): each call starts from their
-# defaults (_optional_training_defaults), so settings given to one call never carry into the next
-OPTIONAL_TRAINING_SETTINGS = ('max_epochs', *PLAN_KWARGS_SETTINGS.values(), *TRAINER_KWARGS_SETTINGS.values())
 # The output settings every train() call gives (with print_epoch_lines and show_minibatch_progress, from the call's
 # arguments): epoch lines in the model classes' form, numbered from 1, training files in checkpoint_dir itself, and
 # none of the Composer's notes
@@ -112,15 +109,24 @@ def _settings_for_build_config(model_settings):
     return {**dict.fromkeys(names), **UNEXPOSED_SETTING_DEFAULTS, **model_settings}
 
 
-def _optional_training_defaults(model_config, max_epochs):
+def _optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
     """
     Return train()'s defaults for the settings it takes only optionally.
 
-    max_epochs is the value given, the class's default for the training cells. The other settings take the defaults of
-    the model's mode, as a model built with model_config gets them.
+    These are max_epochs, the settings of plan_kwargs and those of the trainer keywords. Each call starts from these
+    defaults, so settings given to one call never carry into the next. max_epochs is the value given, the class's
+    default for the training cells. The other settings take the defaults of the model's mode, as a model built with
+    model_config gets them. A setting without a mode default takes the default of its field.
+
+    :param plan_kwargs_settings: The class's plan_kwargs keys, mapped to the settings they set.
     """
-    mode_defaults = {**UNEXPOSED_SETTING_DEFAULTS, **DEFAULTS_BY_IMPLEMENTATION[implementation_name(model_config)]}
-    return {name: max_epochs if name == 'max_epochs' else mode_defaults[name] for name in OPTIONAL_TRAINING_SETTINGS}
+    # Merged by name over the groups; no two groups share a field name, so no group's default overrides another's
+    field_defaults = {field.name: field.default for group in GROUPS.values() for field in dataclasses.fields(group)
+                      if field.default is not dataclasses.MISSING}
+    mode_defaults = {**field_defaults, **UNEXPOSED_SETTING_DEFAULTS,
+                     **DEFAULTS_BY_IMPLEMENTATION[implementation_name(model_config)]}
+    names = (*plan_kwargs_settings.values(), *TRAINER_KWARGS_SETTINGS.values())
+    return {'max_epochs': max_epochs, **{name: mode_defaults[name] for name in names}}
 
 
 def _is_default(value, default):
@@ -236,6 +242,8 @@ class _VAEModel:
     # Whether the mode splits the cells into training and validation cells, so that train() takes a train_size other
     # than None (checked with the settings)
     _has_validation_split = False
+    # The keys train()'s plan_kwargs takes, mapped to the settings they set
+    _plan_kwargs_settings = PLAN_KWARGS_SETTINGS
     # The model class's own attributes (its state is in the state file) that save() keeps; subclasses add theirs
     _saved_attributes = ('_history', '_requested_memory_mode')
 
@@ -284,7 +292,8 @@ class _VAEModel:
         with keep_global_random_state(cuda_devices_to_restore(uses_cuda=False)):
             network, build_rng_state = build_network(config, encodings, config.training.random_seed)
         self._model_state = ModelState(config, encodings, network, build_rng_state)
-        self._training_defaults = _optional_training_defaults(config.model, config.training.max_epochs)
+        self._training_defaults = _optional_training_defaults(config.model, config.training.max_epochs,
+                                                              self._plan_kwargs_settings)
 
     def _creation_config(self, adatas, model_settings):
         """
@@ -561,22 +570,21 @@ class _VAEModel:
         for name, values in self._history.items():
             values.extend(result.history.get(name, []))
 
-    @staticmethod
-    def _get_plan_settings(plan_kwargs):
+    def _get_plan_settings(self, plan_kwargs):
         """
         Return the settings that plan_kwargs set.
 
-        :raises NotImplementedError: for keys other than PLAN_KWARGS_SETTINGS.
+        :raises NotImplementedError: for keys the class's plan_kwargs does not take.
         """
         plan_kwargs = plan_kwargs or {}
         for key, value in plan_kwargs.items():
-            if key not in PLAN_KWARGS_SETTINGS:
+            if key not in self._plan_kwargs_settings:
                 raise NotImplementedError(f"plan_kwargs {key!r} is not supported yet: the supported keys are "
-                                          f"{', '.join(PLAN_KWARGS_SETTINGS)}")
+                                          f"{', '.join(self._plan_kwargs_settings)}")
             # scvi-tools takes None for some keys (e.g. n_epochs_kl_warmup), which have no setting here
             if value is None:
                 raise NotImplementedError(f"plan_kwargs {key!r}=None is not supported yet: give a number")
-        return {PLAN_KWARGS_SETTINGS[key]: value for key, value in plan_kwargs.items()}
+        return {self._plan_kwargs_settings[key]: value for key, value in plan_kwargs.items()}
 
     def _get_trainer_settings(self, trainer_kwargs):
         """
@@ -827,7 +835,8 @@ class _VAEModel:
         check_adatas_for_trained_model(adatas, config, var_names)
         self._training_data = self._build_training_data(adatas, config)
         n_cells = sum(one.n_obs for one in adatas)
-        self._training_defaults = _optional_training_defaults(config.model, self._default_max_epochs(n_cells))
+        self._training_defaults = _optional_training_defaults(config.model, self._default_max_epochs(n_cells),
+                                                              self._plan_kwargs_settings)
 
     @staticmethod
     def _default_max_epochs(n_cells):

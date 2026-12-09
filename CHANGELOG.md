@@ -113,9 +113,13 @@ leads with the model classes. In short (the detailed entries follow):
   name (scVI-only arguments such as `labels_key`, `exact`, `dispersion` or a `train_size` are not
   accepted), with PIANO's defaults
   (`train()`: 512 cells per minibatch, 50 epochs). `batch_key` is the first categorical covariate (used once, with a
-  warning, if also in `categorical_covariate_keys`); PIANO's options keep the Composer's names; the KL weight is set in
-  `train(plan_kwargs=...)`; `dispersion` raises a `ValueError`; `history` is None; `get_counterfactual()` is exposed and
-  `get_normalized_expression()` raises `NotImplementedError` pointing to it.
+  warning, if also in `categorical_covariate_keys`); PIANO's options keep the Composer's names; `dispersion` raises a
+  `ValueError`; `history` is None; `get_counterfactual()` is exposed and `get_normalized_expression()` raises
+  `NotImplementedError` pointing to it. The KL and adversary weights are training settings, set in
+  `train(plan_kwargs=...)`: the KL keys of scvi-tools and the adversary keys `min_adv_weight`, `max_adv_weight` and
+  `n_epochs_adv_warmup`, named like them. Each `train()` call starts from PIANO's defaults. The Composer's names
+  `min_adv_weight`, `max_adv_weight` and `n_adv_annealing_epochs` given to the constructor raise a `TypeError` naming
+  the `plan_kwargs` key.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1
   within each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction
   and KL parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;

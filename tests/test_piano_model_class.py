@@ -23,6 +23,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import copy
 import inspect
+import re
 import warnings
 
 import anndata as ad
@@ -187,10 +188,10 @@ def test_constructor_defaults_are_piano_mode_defaults():
     assert defaults['adversarial'] == PIANO_DEFAULTS['adversarial']
     assert defaults['gene_likelihood'] == composer_parameters['distribution'].default
     assert defaults['matmul_precision'] == PIANO_DEFAULTS['matmul_precision']
-    for key in ['dropout_rate', 'parameterization', 'min_adv_weight', 'max_adv_weight']:
+    for key in ['dropout_rate', 'parameterization']:
         assert defaults[key] == composer_parameters[key].default, key
     for key in ['layer', 'batch_key', 'categorical_covariate_keys', 'continuous_covariate_keys',
-                'sparse_continuous_covariate_keys', 'stratify_column', 'samples_per_class', 'n_adv_annealing_epochs']:
+                'sparse_continuous_covariate_keys', 'stratify_column', 'samples_per_class']:
         assert defaults[key] is None, key
 
 
@@ -230,13 +231,19 @@ def test_train_max_epochs_defaults_to_piano_mode():
 
 
 # Each training setting of plan_kwargs, the value a PIANO-mode Composer uses by default, and another valid value. The KL
-# defaults are read from PIANO_DEFAULTS, not pinned: one-epoch runs only see the KL schedule's slope
+# defaults are read from PIANO_DEFAULTS, not pinned: one-epoch runs only see the KL schedule's slope. The adversary's
+# warm-up has no effect while its weight is constant (the default), so test_adversary_warm_up_changes_the_trained_model
+# tests its other value
+COMPOSER_PARAMETERS = inspect.signature(Composer).parameters
 PLAN_DEFAULTS = {
     'lr': (PIANO_DEFAULTS['lr'], 10 * PIANO_DEFAULTS['lr']),
     'weight_decay': (PIANO_DEFAULTS['weight_decay'], 0.5),
-    'min_kl_weight': (inspect.signature(Composer).parameters['min_kld_weight'].default, 0.25),
+    'min_kl_weight': (COMPOSER_PARAMETERS['min_kld_weight'].default, 0.25),
     'max_kl_weight': (PIANO_DEFAULTS['max_kld_weight'], 50.0),
     'n_epochs_kl_warmup': (PIANO_DEFAULTS['n_annealing_epochs'], 1),
+    'min_adv_weight': (COMPOSER_PARAMETERS['min_adv_weight'].default, 0.0),
+    'max_adv_weight': (COMPOSER_PARAMETERS['max_adv_weight'].default, 5.0),
+    'n_epochs_adv_warmup': (PIANO_DEFAULTS['n_adv_annealing_epochs'], None),
 }
 
 
@@ -248,7 +255,8 @@ def test_plan_kwargs_default_to_piano_mode_and_reach_training(key, default_laten
     default_value, other_value = PLAN_DEFAULTS[key]
 
     np.testing.assert_array_equal(trained_latent(plan_kwargs={key: default_value}), default_latent)
-    assert not np.array_equal(trained_latent(plan_kwargs={key: other_value}), default_latent)
+    if other_value is not None:
+        assert not np.array_equal(trained_latent(plan_kwargs={key: other_value}), default_latent)
 
 
 # ---------------------------------------------------------------------------
@@ -259,10 +267,11 @@ def test_same_seed_trains_the_same(default_latent):
     np.testing.assert_array_equal(trained_latent(), default_latent)
 
 
-# Each option against the default, with the same seed: constructor arguments, and train's plan_kwargs for the KL weight
+# Each option against the default, with the same seed: constructor arguments, and train's plan_kwargs for the KL and
+# adversary weights
 OPTIONS = {
     'no_adversary': ({'adversarial': False}, None),
-    'adversary_weight': ({'min_adv_weight': 5.0, 'max_adv_weight': 5.0}, None),
+    'adversary_weight': ({}, {'min_adv_weight': 5.0, 'max_adv_weight': 5.0}),
     'mu_theta': ({'parameterization': 'mu-theta'}, None),
     'zinb': ({'gene_likelihood': 'zinb'}, None),
     'kl_weight': ({}, {'min_kl_weight': 0.5, 'max_kl_weight': 0.5}),
@@ -285,8 +294,8 @@ def test_explicit_default_option_trains_as_the_default(kwargs, default_latent):
 
 def test_adversary_warm_up_changes_the_trained_model():
     # A one-epoch warm-up to a larger adversary weight trains otherwise than the default warm-up
-    latent = trained_latent(min_adv_weight=0.0, max_adv_weight=5.0, n_adv_annealing_epochs=1)
-    slow = trained_latent(min_adv_weight=0.0, max_adv_weight=5.0)
+    latent = trained_latent(plan_kwargs={'min_adv_weight': 0.0, 'max_adv_weight': 5.0, 'n_epochs_adv_warmup': 1})
+    slow = trained_latent(plan_kwargs={'min_adv_weight': 0.0, 'max_adv_weight': 5.0})
 
     assert not np.array_equal(latent, slow)
 
@@ -416,6 +425,74 @@ def test_gpu_memory_mode_with_cpu_accelerator_raises(model_class, memory_mode):
     with pytest.raises(ValueError, match="memory_mode=.*accelerator='cpu'"):
         model.train(**SMALL_TRAINING)
     assert not model.is_trained
+
+
+# The adversary's schedule is a training setting, given in train(plan_kwargs=...) under names like scvi-tools' KL
+# schedule keys; its former constructor arguments, by the key that replaces each
+ADVERSARY_SCHEDULE_ARGUMENTS = {'min_adv_weight': 'min_adv_weight', 'max_adv_weight': 'max_adv_weight',
+                                'n_adv_annealing_epochs': 'n_epochs_adv_warmup'}
+ADVERSARY_SCHEDULE_PLAN_KWARGS = {'min_adv_weight': 0.1, 'max_adv_weight': 0.9, 'n_epochs_adv_warmup': 1}
+
+
+@pytest.mark.parametrize('name', ADVERSARY_SCHEDULE_ARGUMENTS)
+def test_adversary_schedule_in_the_constructor_names_its_plan_kwargs_key(name):
+    key = ADVERSARY_SCHEDULE_ARGUMENTS[name]
+    with pytest.raises(TypeError, match=rf"{name} .*train\(plan_kwargs=\{{'{key}': 1\}}\)"):
+        make_model(**{name: 1})
+
+
+@pytest.mark.parametrize('name', ADVERSARY_SCHEDULE_ARGUMENTS)
+def test_adversary_schedule_of_none_in_the_constructor_says_to_leave_it_out(name):
+    # plan_kwargs takes no None, so the message does not suggest passing it there
+    with pytest.raises(TypeError, match=rf"{name} .*leave it out") as error:
+        make_model(**{name: None})
+    assert 'None}' not in str(error.value)
+
+
+def test_unknown_constructor_keyword_raises_a_type_error():
+    # Coverage: as for any Python function
+    with pytest.raises(TypeError, match='unexpected keyword argument .n_epochs.'):
+        make_model(n_epochs=1)
+
+
+def test_constructor_keeps_the_stratified_sampling_settings():
+    # Coverage: the stratified sampling settings stay constructor arguments
+    model = make_model(stratify_column='cell_type', samples_per_class=100)
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained
+
+
+def test_train_takes_the_adversary_schedule_in_plan_kwargs(default_latent):
+    # Bitwise on the CPU: the adversary schedule in plan_kwargs trains another model than the default
+    assert not np.array_equal(trained_latent(plan_kwargs=ADVERSARY_SCHEDULE_PLAN_KWARGS), default_latent)
+
+
+def printed_adversary_weights(model, capsys, **train_kwargs):
+    """Return the adversary weights that the epoch lines of one train() call print, as text."""
+    capsys.readouterr()
+    model.train(**SMALL_TRAINING, **train_kwargs)
+    return re.findall(r'ADV weight: ([0-9.]+)', capsys.readouterr().out)
+
+
+def test_plain_call_after_an_adversary_schedule_uses_the_default_weight(capsys, tmp_path):
+    # Each train() call starts from PIANO's adversary weight 0.5, also on a model loaded after a call with another one
+    # (its saved settings hold that call's weight)
+    model = make_model()
+    schedule = {'plan_kwargs': {'min_adv_weight': 5.0, 'max_adv_weight': 5.0}}
+    assert printed_adversary_weights(model, capsys, **schedule) == ['5.000000']
+    assert printed_adversary_weights(model, capsys) == ['0.500000']
+    printed_adversary_weights(model, capsys, **schedule)
+    model.save(tmp_path / 'model')
+    loaded = piano.model.PIANO.load(tmp_path / 'model', adata=make_adata())
+    assert printed_adversary_weights(loaded, capsys) == ['0.500000']
+
+
+@pytest.mark.parametrize('key', ['min_adv_weight', 'max_adv_weight', 'n_epochs_adv_warmup'])
+def test_scvi_refuses_the_adversary_schedule_in_plan_kwargs(key):
+    # Coverage: scVI's model has no adversary
+    model = piano.model.SCVI(make_adata(), batch_key='batch', **SMALL_SETUP, **SMALL_NETWORK)
+    with pytest.raises(NotImplementedError, match=key):
+        model.train(**SMALL_TRAINING, plan_kwargs={key: 1})
 
 
 def test_get_normalized_expression_points_to_get_counterfactual():
