@@ -20,6 +20,7 @@ leads with the model classes. In short (the detailed entries follow):
   - `PIANO.train(early_stopping_monitor=...)`, which picks one of five of PIANO's training losses
   - `var_names`, the model's genes in order
   - `module`, the model's torch network, as in scvi-tools
+  - `best_epoch`, the epoch of the best weights of the last `train()` call
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
   200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
@@ -33,6 +34,9 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Added
 
+- `best_epoch` of `piano.model.SCVI` and `PIANO`: the best epoch of the last finished `train()` call, counted from 1
+  (PIANO: the epoch of the final weights; SCVI: the epoch of `model_best.pt`, scored with `checkpoint_epochs`, None
+  without); None before training. Saves keep it.
 - `module` of `piano.model.SCVI` and `PIANO`, as in scvi-tools: the model's torch network itself (not a copy), on the
   model's device, e.g. for `torch.save(model.module.state_dict(), path)`.
 - `var_names` of `piano.model.SCVI` and `PIANO`: the model's genes (those it was built with), in order, as a pandas

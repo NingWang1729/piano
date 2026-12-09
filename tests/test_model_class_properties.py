@@ -16,8 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of the model classes' read-only properties for inspecting a model: its genes (var_names) and its network
-# (module).
+# Tests of the model classes' read-only properties for inspecting a model: its genes (var_names), its network (module)
+# and the best epoch of its last training call (best_epoch).
 
 import anndata as ad
 import numpy as np
@@ -135,3 +135,76 @@ def test_module_cannot_be_set(model_class):
     model = make_model(model_class)
     with pytest.raises(AttributeError):
         model.module = torch.nn.Linear(1, 1)
+
+
+# ---------------------------------------------------------------------------
+# best_epoch: the best epoch of the last train() call, from 1
+# ---------------------------------------------------------------------------
+def weights_epoch(folder, n_epochs, name):
+    """The epoch (1-based) whose model_epochs=N.pt holds the same weights as the file name in folder."""
+    weights = torch.load(folder / name, weights_only=True)
+    return [epoch for epoch in range(1, n_epochs + 1)
+            if all(torch.equal(weights[key], value)
+                   for key, value in torch.load(folder / f'model_epochs={epoch}.pt', weights_only=True).items())]
+
+
+def test_best_epoch_is_none_before_training(model_class):
+    assert make_model(model_class).best_epoch is None
+
+
+def test_piano_best_epoch_is_the_epoch_of_the_final_weights(tmp_path):
+    # A fast KL warm-up to a large weight, so that the monitors pick different epochs: the weighted total rises with
+    # the KL weight, so it picks an epoch before the last
+    n_epochs = 4
+    best_epochs = {}
+    for monitor in ('unweighted_loss_train', 'train_loss'):
+        model = make_model(piano.model.PIANO)
+        model.train(**{**TRAINING, 'max_epochs': n_epochs}, checkpoint_dir=str(tmp_path / monitor),
+                    checkpoint_epochs=list(range(1, n_epochs + 1)), early_stopping_monitor=monitor,
+                    plan_kwargs={'n_epochs_kl_warmup': 3, 'max_kl_weight': 20.0})
+        assert weights_epoch(tmp_path / monitor, n_epochs, 'model_checkpoint.pt') == [model.best_epoch]
+        best_epochs[monitor] = model.best_epoch
+
+    assert best_epochs['train_loss'] < n_epochs
+    assert best_epochs['train_loss'] != best_epochs['unweighted_loss_train']
+
+
+def test_scvi_best_epoch_is_the_epoch_of_model_best(tmp_path):
+    n_epochs = 4
+    model = make_model(piano.model.SCVI)
+    model.train(**{**TRAINING, 'max_epochs': n_epochs}, checkpoint_dir=str(tmp_path),
+                checkpoint_epochs=list(range(1, n_epochs + 1)))
+
+    assert weights_epoch(tmp_path, n_epochs, 'model_best.pt') == [model.best_epoch]
+
+
+def test_scvi_best_epoch_is_none_without_checkpoint_epochs():
+    # Without checkpoint_epochs no epoch is scored on the validation cells
+    model = make_model(piano.model.SCVI)
+    model.train(**TRAINING)
+    assert model.best_epoch is None
+
+
+def test_best_epoch_counts_within_the_last_call():
+    model = make_model(piano.model.PIANO)
+    model.train(**{**TRAINING, 'max_epochs': 3})
+    # Every loss falls over these 3 epochs, so the first call's best epoch is its last
+    assert model.best_epoch == 3
+
+    model.train(**{**TRAINING, 'max_epochs': 1})
+    assert model.best_epoch == 1
+
+
+def test_best_epoch_is_kept_by_save_and_load(model_class, tmp_path):
+    model = make_model(model_class)
+    model.train(**TRAINING, checkpoint_dir=str(tmp_path / 'files'), checkpoint_epochs=[1, 2])
+    model.save(tmp_path / 'model')
+
+    assert model.best_epoch in (1, 2)
+    assert model_class.load(tmp_path / 'model', accelerator='cpu').best_epoch == model.best_epoch
+
+
+def test_best_epoch_cannot_be_set(model_class):
+    model = make_model(model_class)
+    with pytest.raises(AttributeError):
+        model.best_epoch = 1

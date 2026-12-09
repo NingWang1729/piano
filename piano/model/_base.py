@@ -943,6 +943,18 @@ class _VAEModel:
         return self._model_state.network
 
     @property
+    def best_epoch(self):
+        """
+        The best epoch of the last train() call that finished, counted from 1 within that call; None before training.
+
+        PIANO's final weights are this epoch's, the one with the lowest monitored training loss
+        (early_stopping_monitor). SCVI keeps the last epoch's weights; its best epoch, the one with the lowest
+        validation ELBO, is the epoch saved to model_best.pt, and is scored only with checkpoint_epochs (None without).
+        SCVI's is None also when no epoch's validation ELBO was finite. Saves keep it.
+        """
+        return self._model_state.best_epoch
+
+    @property
     def is_trained(self):
         """Whether train() has run."""
         return self._model_state.is_trained
