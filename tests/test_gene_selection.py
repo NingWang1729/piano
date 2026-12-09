@@ -26,8 +26,11 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+import piano.model
 from piano import Composer
 from piano.core.config import EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS
+from piano.core.training_data import TrainingData
+from test_count_storage import accelerator, training_dataset
 
 N_CELLS = 200
 N_GENES = 60
@@ -135,20 +138,21 @@ def test_composer_keeps_no_removed_gene_argument(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Training AnnDatas in memory share their counts (copy_adata=False, the default), without a warning (documented
-# instead); the Composer trains on all their genes, so nothing is subset
+# Training AnnDatas in memory share their counts (copy_adata=False, the model classes' setting), without a warning
+# (documented instead); the model trains on all their genes, so nothing is subset. TrainingData.prepare_adatas makes
+# the AnnDatas training reads, as a model's train() does
 # ---------------------------------------------------------------------------
 # Backed mode reads the counts from disk and never copies them: test_backed_adata_shares_nothing checks it does not warn
 SHARED_COUNTS_WARNING = 'copy_adata=True'  # The sharing warning, removed, said how to get a full copy
 
 
 def add_other_fields(adata):
-    # Fields the Composer never reads, which its own AnnData drops (the counts may be large, and so may these)
+    # Fields training never reads, which its own AnnData drops (the counts may be large, and so may these)
     adata.layers['counts'] = adata.X.copy()
     adata.obsm['X_pca'] = np.zeros((adata.n_obs, 2), dtype=np.float32)
     adata.obsp['distances'] = csr_matrix((adata.n_obs, adata.n_obs), dtype=np.float32)
     adata.varm['PCs'] = np.zeros((adata.n_vars, 2), dtype=np.float32)
-    adata.uns['note'] = 'not used by the Composer'
+    adata.uns['note'] = 'not used in training'
     return adata
 
 
@@ -161,19 +165,25 @@ def shared_counts_warnings(record):
     return [str(warning.message) for warning in record if SHARED_COUNTS_WARNING in str(warning.message)]
 
 
-def create_and_initialize(adata, tmp_path, memory_mode, **kwargs):
-    # Return the Composer after initialize_features, with the sharing warnings raised at creation and at initialize_features
-    with warnings.catch_warnings(record=True) as at_creation:
+def training_adata(adata, memory_mode, copy_adata=False):
+    """Return the AnnData training reads for adata in memory_mode, from TrainingData.prepare_adatas."""
+    data = TrainingData([adata])
+    data.prepare_adatas(None, copy_adata, memory_mode)
+    return data.adatas[0]
+
+
+def train_recording_warnings(adata, memory_mode):
+    """Return a small PIANO model on adata trained for one epoch, and the sharing warnings given meanwhile."""
+    with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
-        pianist = make_composer(adata, tmp_path, memory_mode, **kwargs)
-    with warnings.catch_warnings(record=True) as at_initialization:
-        warnings.simplefilter('always')
-        pianist.initialize_features()
-    return pianist, shared_counts_warnings(at_creation), shared_counts_warnings(at_initialization)
+        model = piano.model.PIANO(adata, memory_mode=memory_mode, compile_model=False,
+                                  categorical_covariate_keys=['batch'], n_hidden=16, n_layers=1, n_latent=8)
+        model.train(max_epochs=1, batch_size=64, accelerator=accelerator(memory_mode))
+    return model, shared_counts_warnings(record)
 
 
 def assert_only_counts_and_annotations(adata):
-    # The Composer's own AnnData keeps only X, obs and var
+    # The AnnData training reads keeps only X, obs and var
     assert len(adata.layers) == 0
     assert len(adata.obsm) == 0
     assert len(adata.obsp) == 0
@@ -182,96 +192,97 @@ def assert_only_counts_and_annotations(adata):
 
 
 @pytest.mark.parametrize('memory_mode', IN_MEMORY_MODES)
-def test_adata_shares_its_counts(memory_mode, tmp_path):
-    # Previously the counts were copied, an extra copy of all training counts for the Composer's lifetime. By default
-    # the Composer trains on all genes, so they are shared, with no warning (a warning used to say so at creation)
+def test_adata_shares_its_counts(memory_mode):
+    # Previously the counts were copied, an extra copy of all training counts for the model's lifetime. The model trains
+    # on all genes, so they are shared, with no warning (a warning used to say so at creation)
     adata = add_other_fields(make_adata())
     original = adata.copy()
-    pianist, at_creation, at_initialization = create_and_initialize(adata, tmp_path, memory_mode)
-    assert at_creation == [] and at_initialization == []
+    trained_on = training_adata(adata, memory_mode)
 
-    # The counts are shared; obs and var are the Composer's own, and the other fields are dropped
-    assert shares_counts(pianist.adata[0], adata)
-    assert_only_counts_and_annotations(pianist.adata[0])
+    # The counts are shared; obs and var are training's own, and the other fields are dropped
+    assert shares_counts(trained_on, adata)
+    assert_only_counts_and_annotations(trained_on)
     adata.obs['batch'] = pd.Categorical(['a'] * N_CELLS)
     adata.var['note'] = 'added by the caller'
-    assert pianist.adata[0].obs['batch'].equals(original.obs['batch'])
-    assert 'note' not in pianist.adata[0].var
+    assert trained_on.obs['batch'].equals(original.obs['batch'])
+    assert 'note' not in trained_on.var
 
-    # Training leaves the caller's counts and other fields unchanged
-    pianist.prepare_data()
-    pianist.prepare_model(**pianist.model_kwargs)
-    pianist.train()
+    # End to end: a model trains without a sharing warning and leaves the caller's counts and other fields unchanged
+    adata = add_other_fields(make_adata())
+    model, at_call = train_recording_warnings(adata, memory_mode)
+    assert at_call == []
     assert (adata.X != original.X).nnz == 0
     assert (adata.layers['counts'] != original.layers['counts']).nnz == 0
     assert adata.uns['note'] == original.uns['note']
-    assert pianist.get_latent_representation().shape == (N_CELLS, SMALL_MODEL['latent_size'])
+    assert model.get_latent_representation().shape == (N_CELLS, 8)
 
 
 @pytest.mark.parametrize('memory_mode', IN_MEMORY_MODES)
-def test_copy_adata_shares_nothing(memory_mode, tmp_path):
-    # copy_adata=True asks for a full copy, as all training AnnDatas were copied before (previously not an argument)
+def test_copy_adata_shares_nothing(memory_mode):
+    # copy_adata=True asks for a full copy, as all training AnnDatas were copied before
     adata = add_other_fields(make_adata())
-    pianist, at_creation, at_initialization = create_and_initialize(adata, tmp_path, memory_mode, copy_adata=True)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        trained_on = training_adata(adata, memory_mode, copy_adata=True)
 
-    assert at_creation == [] and at_initialization == []
-    assert not shares_counts(pianist.adata[0], adata)
-    assert_only_counts_and_annotations(pianist.adata[0])
-    np.testing.assert_array_equal(pianist.adata[0].X.toarray(), adata.X.toarray())
+    assert shared_counts_warnings(record) == []
+    assert not shares_counts(trained_on, adata)
+    assert_only_counts_and_annotations(trained_on)
+    np.testing.assert_array_equal(trained_on.X.toarray(), adata.X.toarray())
 
-    # An in-place edit to the caller's counts does not reach the Composer
+    # An in-place edit to the caller's counts does not reach the copy
     adata.X.data[:] = 0
-    assert pianist.adata[0].X.sum() > 0
+    assert trained_on.X.sum() > 0
 
 
 @pytest.mark.parametrize('memory_mode', IN_MEMORY_MODES)
-def test_view_is_copied(memory_mode, tmp_path):
+def test_view_is_copied(memory_mode):
     # Coverage (unchanged behaviour): a view re-slices its parent on every read, so it is still copied
     parent = make_adata()
     view = parent[:N_CELLS // 2]
-    pianist, at_creation, at_initialization = create_and_initialize(view, tmp_path, memory_mode)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        trained_on = training_adata(view, memory_mode)
 
-    assert at_creation == [] and at_initialization == []
-    assert not pianist.adata[0].is_view
-    assert not shares_counts(pianist.adata[0], parent)  # A weak check: slicing the rows of a CSR matrix already copies its values
-    np.testing.assert_array_equal(pianist.adata[0].X.toarray(), view.X.toarray())
+    assert shared_counts_warnings(record) == []
+    assert not trained_on.is_view
+    # A weak check: slicing the rows of a CSR matrix already copies its values
+    assert not shares_counts(trained_on, parent)
+    np.testing.assert_array_equal(trained_on.X.toarray(), view.X.toarray())
 
 
 def test_backed_adata_shares_nothing(tmp_path):
     # Coverage (unchanged behaviour): a backed AnnData with all its genes selected meets the other conditions for sharing,
     # but backed mode reads the counts from disk, so there is nothing to share and no warning
     adata = make_data('backed', tmp_path)
-    pianist, at_creation, at_initialization = create_and_initialize(adata, tmp_path, 'backed')
-
-    assert at_creation == [] and at_initialization == []
-    assert pianist.adata[0] is adata
+    assert training_adata(adata, 'backed') is adata
+    _, at_call = train_recording_warnings(adata, 'backed')
+    assert at_call == []
 
 
 @pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU'])
-def test_shared_counts_give_the_same_latents_as_a_copy(memory_mode, tmp_path):
-    # Sharing the counts changes no numbers: the same seed gives the same latents as a full copy. CPU only, where
-    # training with deterministic=False is still reproducible
-    latents = []
-    for copy_adata in (False, True):
-        pianist = make_composer(make_adata(), tmp_path / str(copy_adata), memory_mode, copy_adata=copy_adata, random_seed=0)
-        pianist.run_pipeline()
-        latents.append(pianist.get_latent_representation())
-    np.testing.assert_array_equal(latents[0], latents[1])
+def test_shared_counts_give_the_same_batches_as_a_copy(memory_mode):
+    # Sharing the counts changes no numbers: the training dataset holds the same rows as with a full copy
+    batches = [training_dataset([make_adata()], memory_mode, copy_adata=copy_adata)[torch.arange(N_CELLS)]
+               for copy_adata in (False, True)]
+    assert torch.equal(batches[0], batches[1])
 
 
-def test_editing_callers_obs_after_training_leaves_training_data_unchanged(tmp_path):
-    # Coverage guard: SparseCPU datasets read sparse continuous covariates from obs on every batch, so the Composer
-    # keeps its own obs even when the counts are shared (keeping the caller's AnnData would change this counterfactual)
+def test_editing_callers_obs_after_training_leaves_training_data_unchanged():
+    # Coverage guard: SparseCPU datasets read sparse continuous covariates from obs on every batch, so training keeps
+    # its own obs even when the counts are shared (keeping the caller's AnnData would change this counterfactual)
     rng = np.random.default_rng(0)
     adata = make_adata()
     adata.obs['drug'] = rng.choice(['A', 'B'], N_CELLS)
     adata.obs['dose'] = rng.uniform(size=N_CELLS)
-    pianist = make_composer(adata, tmp_path, 'SparseCPU', sparse_continuous_covariate_keys=[('drug', 'dose')])
-    pianist.run_pipeline()
+    model = piano.model.PIANO(adata, memory_mode='SparseCPU', compile_model=False, categorical_covariate_keys=['batch'],
+                              sparse_continuous_covariate_keys=[('drug', 'dose')], n_hidden=16, n_layers=1, n_latent=8)
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
 
-    before = pianist.get_counterfactual()  # Expected counts (mc_samples=0), so the same for the same inputs
+    # Each cell's own covariates, decoded from the posterior mean, so the same for the same inputs
+    before = model.get_counterfactual(covariates=None)
     adata.obs['dose'] *= 100
-    np.testing.assert_array_equal(pianist.get_counterfactual(), before)
+    np.testing.assert_array_equal(model.get_counterfactual(covariates=None), before)
 
 
 # ---------------------------------------------------------------------------

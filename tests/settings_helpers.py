@@ -20,6 +20,7 @@ Settings shared by the test files that build a Config directly with build_config
 
 import dataclasses
 
+import piano
 from piano.core.config import GROUPS
 from piano.model._base import UNEXPOSED_SETTING_DEFAULTS
 
@@ -45,3 +46,13 @@ def config_arguments(**overrides):
         for field in fields
     }
     return {**defaults, **PIANO_ON_THE_CPU, **overrides}
+
+
+def turn_notes_on(monkeypatch):
+    """
+    Make the model classes print piano's notes (compilation, training start, saved files, early stopping) in this test.
+
+    monkeypatch turns them off again after the test. The tests of notes call this, so the private switch is named in
+    one place.
+    """
+    monkeypatch.setattr(piano._settings, '_print_notes', True)

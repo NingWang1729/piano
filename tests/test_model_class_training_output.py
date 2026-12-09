@@ -38,6 +38,7 @@ from scipy.sparse import csr_matrix
 
 import piano
 from piano import Composer
+from settings_helpers import turn_notes_on
 
 N_CELLS = 200
 N_GENES = 30
@@ -293,7 +294,7 @@ FLOAT32_NOTE = 'counts are stored as float32'
 @pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU'])
 @pytest.mark.parametrize('name', CLASS_NAMES)
 def test_non_integer_counts_print_no_note_in_any_call(name, memory_mode, tmp_path, capfd):
-    # The datasets note that non-integer counts are stored as float32 (the Composer prints it, see below); the model
+    # The datasets note that non-integer counts are stored as float32 (printed with notes on, see below); the model
     # classes print no such note at creation, for latents before and after training, or in train(), only its epoch lines
     capfd.readouterr()
     model = model_class(name)(make_non_integer_adata(), **{**SMALL_SETUP, **SMALL_NETWORK, 'memory_mode': memory_mode})
@@ -305,6 +306,17 @@ def test_non_integer_counts_print_no_note_in_any_call(name, memory_mode, tmp_pat
     assert_epoch_lines(capfd.readouterr().out, TRAIN['max_epochs'], TRAIN['max_epochs'], FIELDS[name])
     model.get_latent_representation(adata=make_non_integer_adata())
     assert capfd.readouterr().out == ''
+
+
+@pytest.mark.parametrize('name', CLASS_NAMES)
+def test_training_prints_the_data_note_when_notes_are_on(name, monkeypatch, capfd):
+    # With notes on (as the command-line scripts turn them on), building the training dataset prints the datasets'
+    # note on non-integer counts
+    turn_notes_on(monkeypatch)
+    model = model_class(name)(make_non_integer_adata(), **{**SMALL_SETUP, **SMALL_NETWORK})
+    capfd.readouterr()
+    model.train(**TRAIN)
+    assert FLOAT32_NOTE in capfd.readouterr().out
 
 
 def test_compiled_training_prints_only_its_epoch_lines(capfd):
@@ -517,11 +529,3 @@ def test_plain_composer_prints_as_before(tmp_path, capfd, mode, settings_line, e
         assert [line.split(' ', 2)[1] for line in lines] == ['0', '1']
     assert 'Epoch 0/2:' in captured.err
     assert 'Time:' not in captured.out
-
-
-@pytest.mark.parametrize('mode', ['piano', 'scvi'])
-def test_plain_composer_still_prints_the_data_note(tmp_path, capfd, mode):
-    # Coverage (passes before the change): the Composer prints the datasets' note on non-integer counts when training
-    composer = make_composer(tmp_path, mode, make_non_integer_adata())
-    composer.train()
-    assert FLOAT32_NOTE in capfd.readouterr().out

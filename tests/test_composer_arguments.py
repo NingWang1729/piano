@@ -22,7 +22,6 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
-import torch
 from scipy.sparse import csr_matrix
 
 from piano import Composer
@@ -54,56 +53,6 @@ def make_composer(outdir, memory_mode='CPU', **kwargs):
         make_adata(), memory_mode=memory_mode, compile_model=False,
         batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir), **kwargs,
     )
-
-
-# ---------------------------------------------------------------------------
-# sparse_continuous_covariate_keys: only SparseCPU supplies them
-# ---------------------------------------------------------------------------
-@pytest.mark.parametrize('memory_mode', ['GPU', 'SparseGPU', 'CPU'])
-def test_sparse_continuous_covariates_raise_outside_sparse_cpu(memory_mode, tmp_path, monkeypatch):
-    # Without a GPU, GPU modes fall back to CPU modes (SparseGPU to SparseCPU, which supports these covariates), so pretend a
-    # GPU is present to test the GPU-mode rule on any node; creating the Composer does not use CUDA
-    if memory_mode in ('GPU', 'SparseGPU'):
-        monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
-
-    # Previously failed at the first batch: "mat1 and mat2 shapes cannot be multiplied"
-    with pytest.raises(ValueError, match='only supported in SparseCPU memory mode'):
-        make_composer(tmp_path, memory_mode, sparse_continuous_covariate_keys=[('cell_type', 'score')])
-
-
-def test_sparse_continuous_covariates_accepted_in_sparse_cpu(tmp_path):
-    pianist = make_composer(tmp_path, 'SparseCPU', sparse_continuous_covariate_keys=[('cell_type', 'score')])
-    assert pianist.sparse_continuous_covariate_keys == [('cell_type', 'score')]
-
-
-def test_counterfactual_in_another_memory_mode_raises_with_sparse_continuous_covariates(tmp_path):
-    pianist = make_composer(tmp_path, 'SparseCPU', sparse_continuous_covariate_keys=[('cell_type', 'score')])
-    pianist.run_pipeline()
-
-    # The encoder uses the genes only, so latents work in other memory modes
-    assert pianist.get_latent_representation(memory_mode='CPU').shape == (N_CELLS, pianist.model_kwargs['latent_size'])
-
-    # The decoder needs the sparse continuous covariates, which only the training memory mode supplies
-    assert pianist.get_counterfactual().shape == (N_CELLS, N_GENES)
-    # Previously failed with "RuntimeError: The size of tensor a (2) must match the size of tensor b (5)"
-    with pytest.raises(ValueError, match='only supported in SparseCPU memory mode, not in CPU mode'):
-        pianist.get_counterfactual(memory_mode='CPU')
-
-
-# ---------------------------------------------------------------------------
-# parameterization: unknown values raise instead of training the default model
-# ---------------------------------------------------------------------------
-@pytest.mark.parametrize('parameterization', ['mu_theta', 'MU_THETA', None])
-def test_unknown_parameterization_raises_when_composer_is_created(parameterization, tmp_path):
-    # Previously only warned in prepare_model and trained the ksi-psi model (None failed in .lower() with an AttributeError)
-    with pytest.raises(ValueError, match=rf"parameterization must be one of \('ksi-psi', 'mu-theta'\) \(in any case\), not '{parameterization}'"):
-        make_composer(tmp_path, parameterization=parameterization)
-
-
-@pytest.mark.parametrize('parameterization', ['ksi-psi', 'mu-theta', 'Mu-Theta', 'KSI-PSI'])
-def test_known_parameterizations_are_accepted(parameterization, tmp_path):
-    pianist = make_composer(tmp_path, parameterization=parameterization)
-    assert pianist.parameterization == parameterization.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -160,32 +109,6 @@ def test_prepare_model_arguments_override_composer_settings(tmp_path):
 # ---------------------------------------------------------------------------
 # Arguments that previously failed late: checked at Composer creation
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('memory_mode', ['disk', 'sparse_cpu', None])
-def test_unknown_memory_mode_raises_when_composer_is_created(memory_mode, tmp_path):
-    # Previously accepted until prepare_data: "Only GPU, SparseGPU, SparseCPU, CPU, and backed modes are supported"
-    with pytest.raises(ValueError, match=f"memory_mode must be one of .* not '{memory_mode}'"):
-        make_composer(tmp_path, memory_mode)
-
-
-@pytest.mark.parametrize('memory_mode, canonical', [('cpu', 'CPU'), ('Cpu', 'CPU'), ('sparsecpu', 'SparseCPU'), ('SPARSECPU', 'SparseCPU')])
-def test_memory_mode_in_any_case_is_accepted(memory_mode, canonical, tmp_path):
-    # Previously 'cpu' was accepted at creation and failed in prepare_data
-    pianist = make_composer(tmp_path, memory_mode)
-    assert pianist.memory_mode == canonical
-
-    # Training and inference work, and inference also takes a memory mode in any case
-    pianist.run_pipeline()
-    assert pianist.get_latent_representation(memory_mode=memory_mode.lower()).shape == (N_CELLS, pianist.model_kwargs['latent_size'])
-    assert pianist.get_counterfactual(memory_mode=memory_mode.upper()).shape == (N_CELLS, N_GENES)
-
-
-def test_unknown_memory_mode_raises_in_inference(tmp_path):
-    pianist = make_composer(tmp_path)
-    pianist.run_pipeline()
-    with pytest.raises(ValueError, match="memory_mode must be one of .* not 'disk'"):
-        pianist.get_latent_representation(memory_mode='disk')
-
-
 def test_zero_max_epochs_raise_when_composer_is_created(tmp_path):
     # Previously failed after training with "TypeError: Expected state_dict to be dict-like, got <class 'NoneType'>"
     with pytest.raises(ValueError, match='max_epochs must be at least 1, not 0'):

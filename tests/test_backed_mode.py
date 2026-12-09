@@ -245,14 +245,6 @@ def test_in_memory_modes_refuse_backed_anndata(files):
         Composer(ad.read_h5ad(paths['csr'], backed='r'), memory_mode='CPU', compile_model=False, deterministic=False)
 
 
-@pytest.mark.parametrize('memory_mode', ['backed', 'CPU'])
-def test_composer_refuses_file_paths(files, memory_mode):
-    # Composer takes AnnData objects; reading files is the caller's job
-    _, paths = files
-    with pytest.raises(TypeError, match='piano takes AnnData objects'):
-        Composer(paths['csr'], memory_mode=memory_mode, compile_model=False, deterministic=False)
-
-
 def test_backed_composer_refuses_sparse_continuous_covariates(files):
     _, paths = files
     with pytest.raises(ValueError, match='sparse_continuous_covariate_keys'):

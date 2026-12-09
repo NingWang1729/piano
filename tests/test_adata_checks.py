@@ -26,24 +26,31 @@ import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
 from piano.core import adata_checks
 from piano.core.config import build_config
 from piano.core.model_factory import model_implementation
 from piano.utils.covariates import encode_categorical_covariates, encode_sparse_continuous_covariates
 from settings_helpers import config_arguments
 
-# The expected messages are the Composer's, copied as text; the Composer cases pin that the Composer raises and warns
-# the same messages as the functions of piano.core.adata_checks.
+# The expected messages are copied as text; the model class cases pin that creating (and training) a model raises and
+# warns the same messages as the functions of piano.core.adata_checks.
 
 N_CELLS = 12
 N_GENES = 5
 
-# Small explicit settings on the CPU, so the Composer cases are cheap and the default network is not built
+# Small explicit settings on the CPU, so the model class cases are cheap and the default network is not built
 SMALL = {
     'n_hidden': 8, 'n_layers': 1, 'latent_size': 2, 'batch_size': 4, 'max_epochs': 1, 'memory_mode': 'CPU',
     'compile_model': False, 'deterministic': False, 'outdir': None, 'categorical_covariate_keys': ['batch'],
 }
+# SMALL's settings that the model classes' constructors take, under their names
+MODEL_CLASS_SMALL = {'n_hidden': 8, 'n_layers': 1, 'n_latent': 2, 'memory_mode': 'CPU', 'compile_model': False,
+                     'categorical_covariate_keys': ['batch']}
+# The settings of the cases that the model classes take in train(), not in their constructors
+TRAIN_SETTINGS = ('batch_size', 'train_size', 'early_stopping', 'checkpoint_epochs', 'drop_last')
+# The front ends of the training checks: the check functions themselves, and creating a model of a model class
+FRONT_ENDS = ['adata_checks', 'model class']
 # scVI mode with its batch column, and exact scVI mode, which needs a seed
 SCVI = {'mode': 'scvi', 'batch_key': 'batch', 'categorical_covariate_keys': None}
 EXACT = {**SCVI, 'exact': True, 'random_seed': 3}
@@ -134,7 +141,7 @@ def n_obs(adatas):
 
 
 # ---------------------------------------------------------------------------
-# check_training_adatas: the training AnnDatas' contents and their fit with the settings, as at Composer creation
+# check_training_adatas: the training AnnDatas' contents and their fit with the settings, as at model creation
 # ---------------------------------------------------------------------------
 # (case, training AnnDatas, settings, error type, today's message)
 TRAINING_ERRORS = [
@@ -211,16 +218,27 @@ TRAINING_WARNINGS = [
 ]
 
 
+def make_model(adatas, settings):
+    """
+    Return a small model on adatas with the cases' settings: SCVI for settings in scVI mode, else PIANO.
+
+    The cases' settings that the model classes take have the same names in their constructors.
+    """
+    arguments = {**MODEL_CLASS_SMALL, **settings}
+    model_class = piano.model.SCVI if arguments.pop('mode', 'piano') == 'scvi' else piano.model.PIANO
+    return model_class(adatas, **arguments)
+
+
 def check_with_front_end(front_end, adatas, settings):
-    """Run the training checks on adatas with settings: through check_training_adatas, or by creating a Composer."""
-    if front_end == 'composer':
-        Composer(adatas, **{**SMALL, **settings})
+    """Run the training checks on adatas with settings: through check_training_adatas, or by creating a model."""
+    if front_end == 'model class':
+        make_model(adatas, settings)
         return
     config = make_config(n_obs(adatas), **settings)
     adata_checks.check_training_adatas(adatas, config, exact_checks(config))
 
 
-@pytest.mark.parametrize('front_end', ['adata_checks', 'composer'])
+@pytest.mark.parametrize('front_end', FRONT_ENDS)
 @pytest.mark.parametrize('case, make_adatas, settings, error, message', TRAINING_ERRORS,
                          ids=[case[0] for case in TRAINING_ERRORS])
 def test_check_training_adatas_raises_todays_errors(case, make_adatas, settings, error, message, front_end):
@@ -228,7 +246,7 @@ def test_check_training_adatas_raises_todays_errors(case, make_adatas, settings,
         check_with_front_end(front_end, make_adatas(), settings)
 
 
-@pytest.mark.parametrize('front_end', ['adata_checks', 'composer'])
+@pytest.mark.parametrize('front_end', FRONT_ENDS)
 @pytest.mark.parametrize('case, make_adatas, settings, message', TRAINING_WARNINGS,
                          ids=[case[0] for case in TRAINING_WARNINGS])
 def test_check_training_adatas_gives_todays_warnings(case, make_adatas, settings, message, front_end):
@@ -236,7 +254,7 @@ def test_check_training_adatas_gives_todays_warnings(case, make_adatas, settings
         check_with_front_end(front_end, make_adatas(), settings)
 
 
-@pytest.mark.parametrize('front_end', ['adata_checks', 'composer'])
+@pytest.mark.parametrize('front_end', FRONT_ENDS)
 def test_exact_mode_reports_an_adatas_own_problem_before_needing_one_adata(front_end):
     # Exact scVI mode's one-AnnData check runs after the AnnDatas' own checks, so with two AnnDatas, one of them
     # without the batch column, the missing column is reported
@@ -334,18 +352,31 @@ FIT_ERRORS = [
 ]
 
 
-@pytest.mark.parametrize('front_end', ['adata_checks', 'composer'])
-@pytest.mark.parametrize('case, n_cells, settings, sizes, message', FIT_ERRORS, ids=[case[0] for case in FIT_ERRORS])
-def test_check_settings_fit_cells_raises_todays_errors(case, n_cells, settings, sizes, message, front_end,
-                                                       tmp_path):
-    # An outdir for checkpoint_epochs, which changes nothing else here
-    settings = {**settings, 'outdir': tmp_path}
+# Each case through each front end
+FIT_CASES = [
+    pytest.param(front_end, *case, id=f'{front_end}-{case[0]}') for front_end in FRONT_ENDS for case in FIT_ERRORS
+]
+
+
+def train_with_settings(adata, settings, checkpoint_dir):
+    """Create a small model on adata with the case's settings, and train it with those train() takes."""
+    train_settings = {name: value for name, value in settings.items() if name in TRAIN_SETTINGS}
+    model = make_model(adata, {name: value for name, value in settings.items() if name not in TRAIN_SETTINGS})
+    model.train(**{'max_epochs': 1, 'batch_size': SMALL['batch_size'], 'accelerator': 'cpu', **train_settings},
+                checkpoint_dir=checkpoint_dir)
+
+
+@pytest.mark.parametrize('front_end, case, n_cells, settings, sizes, message', FIT_CASES)
+def test_check_settings_fit_cells_raises_todays_errors(front_end, case, n_cells, settings, sizes, message, tmp_path):
     with pytest.raises(ValueError, match=re.escape(message)):
-        if front_end == 'composer':
-            # The cells of each class as sizes gives them (x first), else alternating
+        if front_end == 'model class':
+            # The cells of each class as sizes gives them (x first), else alternating. The model classes check the fit
+            # at train(), before training; a checkpoint_dir for checkpoint_epochs, which changes nothing else here
             columns = {'cls': [label for label, size in sizes.items() for _ in range(size)]} if sizes else {}
-            Composer(make_adata(n_cells=n_cells, **columns), **{**SMALL, **settings})
+            train_with_settings(make_adata(n_cells=n_cells, **columns), settings, tmp_path)
         else:
+            # An outdir for checkpoint_epochs, which changes nothing else here
+            settings = {**settings, 'outdir': tmp_path}
             adata_checks.check_settings_fit_cells(make_config(n_cells, **settings), n_cells, sizes)
 
 

@@ -24,16 +24,22 @@ import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
+from piano.core.config import build_config
+from piano.core.training_data import encode_covariates
+from piano.utils.covariates import encode_categorical_covariates
+from settings_helpers import config_arguments
 
 N_CELLS = 200
 N_GENES = 50
 DONORS = [10, 20, 30]
 LEVELS = [0.5, 1.0]
+CATEGORICAL_COVARIATE_KEYS = ['donor', 'level', 'treated']
 
 
 # ---------------------------------------------------------------------------
-# Helper: small count matrix whose categorical covariates are integers, floats and bools (not strings)
+# Helpers: small count matrix whose categorical covariates are integers, floats and bools (not strings); a small PIANO
+# model with them, and their encodings
 # ---------------------------------------------------------------------------
 def make_adata(seed=0):
     rng = np.random.default_rng(seed)
@@ -49,32 +55,34 @@ def make_adata(seed=0):
 
 
 @pytest.fixture(scope='module')
-def pianist(tmp_path_factory):
+def model():
     # One epoch is enough: these tests only check how counterfactual values are matched to the training labels.
-    # One memory mode is enough: counterfactual values are matched to labels from obs_encoding_dict on the host,
+    # One memory mode is enough: counterfactual values are matched to labels from the encodings on the host,
     # before any dataset or memory mode is used
     # Not deterministic, which needs CUBLAS_WORKSPACE_CONFIG on GPU nodes
-    pianist = Composer(
-        make_adata(), memory_mode='SparseCPU', compile_model=False,
-        categorical_covariate_keys=['donor', 'level', 'treated'],
-        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False,
-        outdir=str(tmp_path_factory.mktemp('counterfactual_label_types')),
-    )
-    pianist.run_pipeline()
-    return pianist
+    model = piano.model.PIANO(make_adata(), memory_mode='SparseCPU', compile_model=False, n_hidden=16, n_layers=1,
+                              n_latent=8, categorical_covariate_keys=CATEGORICAL_COVARIATE_KEYS)
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
+    return model
 
 
-def encode(pianist, covariates):
-    """The (mask, values) get_counterfactual uses in place of the cells' covariates (piano.core.inference)."""
+def encode(covariates):
+    """
+    Return the (mask, values) get_counterfactual uses in place of the cells' covariates (piano.core.inference).
+
+    The encodings are the core encoder's of make_adata(), as training builds them.
+    """
     # Imported here, so that before piano.core.inference only the tests that use it fail
     inference = importlib.import_module('piano.core.inference')
-    return inference.counterfactual_mask_and_values(covariates, pianist._encodings)
+    config, _ = build_config(N_CELLS, **config_arguments(categorical_covariate_keys=CATEGORICAL_COVARIATE_KEYS))
+    encodings = encode_covariates([make_adata()], config, encode_categorical_covariates)
+    return inference.counterfactual_mask_and_values(covariates, encodings)
 
 
-def assert_same_encoding(pianist, covariates, string_covariates):
+def assert_same_encoding(covariates, string_covariates):
     # The counterfactual covariates given as numbers or bools are encoded exactly as their string labels
-    mask, counterfactuals = encode(pianist, covariates)
-    string_mask, string_counterfactuals = encode(pianist, string_covariates)
+    mask, counterfactuals = encode(covariates)
+    string_mask, string_counterfactuals = encode(string_covariates)
     np.testing.assert_array_equal(mask, string_mask)
     np.testing.assert_array_equal(counterfactuals, string_counterfactuals)
 
@@ -92,53 +100,53 @@ def assert_same_encoding(pianist, covariates, string_covariates):
     ({'treated': [True, False]}, {'treated': ['True', 'False']}),
     ({'donor': 10, 'level': 0.5, 'treated': False}, {'donor': '10', 'level': '0.5', 'treated': 'False'}),
 ])
-def test_non_string_values_match_labels(pianist, covariates, string_covariates):
+def test_non_string_values_match_labels(covariates, string_covariates):
     # Labels are stored as strings (str(value)), so these used to raise "Invalid value '20' for covariate 'donor'"
-    assert_same_encoding(pianist, covariates, string_covariates)
+    assert_same_encoding(covariates, string_covariates)
 
 
-def test_non_string_values_in_get_counterfactual(pianist):
+def test_non_string_values_in_get_counterfactual(model):
     # The public entry point accepts the same values
-    counterfactual = pianist.get_counterfactual(covariates={'donor': 20, 'level': [0.5, 1.0], 'treated': True})
+    counterfactual = model.get_counterfactual(covariates={'donor': 20, 'level': [0.5, 1.0], 'treated': True})
     assert counterfactual.shape == (N_CELLS, N_GENES)
 
 
-def test_one_hot_encoding_of_integer_value(pianist):
+def test_one_hot_encoding_of_integer_value():
     # The donor block comes first; donor 20 is the second of the sorted labels '10', '20', '30'
-    mask, counterfactuals = encode(pianist, {'donor': 20})
+    mask, counterfactuals = encode({'donor': 20})
     np.testing.assert_array_equal(mask[:len(DONORS)], [0, 0, 0])
     np.testing.assert_array_equal(counterfactuals[:len(DONORS)], [0, 1, 0])
 
 
 @pytest.mark.parametrize('value, printed', [(40, '40'), (40.0, '40.0'), ('40', '40'), ([10, 40], '40')])
-def test_value_that_is_not_a_label_raises_with_valid_labels(pianist, value, printed):
+def test_value_that_is_not_a_label_raises_with_valid_labels(value, printed):
     # Values that really are not labels still raise, showing the value as matched, and the message lists the valid labels
     with pytest.raises(ValueError, match=f"Invalid value '{printed}' for covariate 'donor'") as error:
-        encode(pianist, {'donor': value})
+        encode({'donor': value})
     for label in DONORS:
         assert f"'{label}'" in str(error.value), f"label {label} missing from: {error.value}"
 
 
-def test_string_values_marginal_and_unlabeled_unchanged(pianist):
+def test_string_values_marginal_and_unlabeled_unchanged(model):
     # String labels, 'marginal' and the unlabeled value keep working on columns built from non-strings
-    mask, counterfactuals = encode(pianist, {'donor': '30'})
+    mask, counterfactuals = encode({'donor': '30'})
     np.testing.assert_array_equal(mask[:len(DONORS)], [0, 0, 0])
     np.testing.assert_array_equal(counterfactuals[:len(DONORS)], [0, 0, 1])
 
-    counterfactuals = encode(pianist, {'donor': 'marginal'})[1]
+    counterfactuals = encode({'donor': 'marginal'})[1]
     np.testing.assert_array_equal(counterfactuals[:len(DONORS)], np.full(len(DONORS), 1 / len(DONORS), dtype=np.float32))
 
-    counterfactuals = encode(pianist, {'donor': 'Unknown'})[1]
+    counterfactuals = encode({'donor': 'Unknown'})[1]
     np.testing.assert_array_equal(counterfactuals[:len(DONORS)], [0, 0, 0])
 
-    assert pianist.get_counterfactual(covariates='marginal').shape == (N_CELLS, N_GENES)
+    assert model.get_counterfactual(covariates='marginal').shape == (N_CELLS, N_GENES)
 
 
 @pytest.mark.parametrize('value', [np.nan, None, pd.NA, ['10', np.nan], [None, 20]],
                          ids=['nan', 'none', 'pd_na', 'list_with_nan', 'list_with_none'])
-def test_missing_value_raises_with_unlabeled_value(pianist, value):
+def test_missing_value_raises_with_unlabeled_value(model, value):
     # Missing values are not labels: to mean 'no label', the user passes the unlabeled value. Previously np.nan and None
     # raised "Invalid value 'nan'" or "'None'" without naming the unlabeled value, and pd.NA a bare TypeError
     with pytest.raises(ValueError, match="'donor'") as error:
-        pianist.get_counterfactual(covariates={'donor': value})
+        model.get_counterfactual(covariates={'donor': value})
     assert "'Unknown'" in str(error.value), str(error.value)

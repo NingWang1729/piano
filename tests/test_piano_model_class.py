@@ -620,3 +620,32 @@ def test_anndata_is_unchanged_by_construction_training_and_inference():
     assert list(adata.obsm) == list(original.obsm)
     assert list(adata.obsp) == list(original.obsp)
     assert list(adata.uns) == list(original.uns)
+
+
+# ---------------------------------------------------------------------------
+# Creation checks of sparse continuous covariates and parameterization
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('memory_mode', ['GPU', 'SparseGPU', 'CPU'])
+def test_sparse_continuous_covariates_outside_sparse_cpu_raise_at_construction(memory_mode, monkeypatch):
+    # Without a GPU, GPU modes fall back to CPU modes (SparseGPU to SparseCPU, which supports these covariates), so
+    # pretend a GPU is present to test the GPU-mode rule on any node; the check comes before the network is built
+    if memory_mode in ('GPU', 'SparseGPU'):
+        monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+
+    # Earlier piano versions failed at the first batch: "mat1 and mat2 shapes cannot be multiplied"
+    with pytest.raises(ValueError, match='only supported in SparseCPU memory mode'):
+        make_model(memory_mode=memory_mode, sparse_continuous_covariate_keys=[('drug', 'dose')])
+
+
+@pytest.mark.parametrize('parameterization', ['mu_theta', 'MU_THETA', None])
+def test_unknown_parameterization_raises_at_construction(parameterization):
+    # Earlier piano versions only warned and trained the ksi-psi model (None failed in .lower() with an
+    # AttributeError)
+    with pytest.raises(ValueError, match=rf"parameterization must be one of \('ksi-psi', 'mu-theta'\) \(in any case\), "
+                                         rf"not '{parameterization}'"):
+        make_model(parameterization=parameterization)
+
+
+@pytest.mark.parametrize('parameterization', ['ksi-psi', 'mu-theta', 'Mu-Theta', 'KSI-PSI'])
+def test_known_parameterizations_are_accepted_in_any_case(parameterization):
+    assert make_model(parameterization=parameterization).settings['parameterization'] == parameterization.lower()
