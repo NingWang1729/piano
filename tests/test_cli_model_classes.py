@@ -19,8 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # Tests of both command-line scripts (python -m piano and run_piano_integration.py) training through the model classes,
 # piano.model.PIANO for --mode piano and piano.model.SCVI for --mode scvi. Only the route changes: a script run trains
 # the same model as the class built with the same settings (each flag goes to the class's keyword of the same name),
-# and writes the same outputs as before, plus the model folder {outdir}/model (model.save), next to pianist.pkl (the
-# Composer pickle).
+# and writes the same outputs as before, plus the model folder {outdir}/model (model.save), and no pianist.pkl.
 #
 # API assumed, as in the model classes' own tests: constructor keywords layer, batch_key, categorical_covariate_keys,
 # continuous_covariate_keys, n_hidden, n_layers, latent_size, distribution, memory_mode, num_workers, compile_model,
@@ -58,7 +57,6 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
 from piano.core.config import EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS
 from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, training_settings
 from test_cli_scvi_mode import write_adata as write_small_adata
@@ -81,12 +79,19 @@ SMALL_NETWORK = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 4}
 # Every class run, as the scripts pass them: uncompiled, deterministic=False (the scripts' default)
 COMMON_MODEL = {'compile_model': False, 'deterministic': False}
 # The files every script run writes under its run folder (outdir/piano/piano_v<version>), in both modes
-COMMON_OUTPUTS = ['pianist.pkl', 'integration_results/adata_integrated.h5ad', 'checkpoints/model_last.pt',
+COMMON_OUTPUTS = ['integration_results/adata_integrated.h5ad', 'checkpoints/model_last.pt',
                   'checkpoints/model_checkpoint.pt', 'checkpoints/var_names.csv']
 # The class's warning when batch_key is also among the categorical covariate keys
 DUPLICATE_BATCH_KEY_WARNING = 'is also in categorical_covariate_keys: it is used once'
 # The default network of every mode and class from 0.3.0 on: 3 hidden layers of 256 units, 32 latent dimensions
 DEFAULT_NETWORK = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32}
+# The field name of each scvi-tools alias the scripts pass, as the model's settings view shows it. Written out rather
+# than read from the model classes' alias tables, so a wrong entry there fails these tests instead of being mirrored
+FIELD_NAMES = {
+    'n_latent': 'latent_size', 'gene_likelihood': 'distribution',
+    'max_kl_weight': 'max_kld_weight', 'min_kl_weight': 'min_kld_weight', 'n_epochs_kl_warmup': 'n_annealing_epochs',
+    'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta',
+}
 
 
 def cli_num_workers(memory_mode):
@@ -107,7 +112,7 @@ def adversary_warmup(n_epochs):
 
 # ---------------------------------------------------------------------------
 # Configurations: the flags of a script run, the same settings as the model class's keywords (the documented flag
-# mapping), the settings the trained Composer reports, and the outputs beyond the common ones
+# mapping), which the trained model's settings report, and the outputs beyond the common ones
 # ---------------------------------------------------------------------------
 @dataclass
 class Configuration:
@@ -117,9 +122,6 @@ class Configuration:
     model_class: str
     model_kwargs: dict
     train_kwargs: dict
-    # Composer attributes of pianist.pkl, and entries of its model_kwargs
-    composer_settings: dict
-    composer_model_kwargs: dict
     outputs: list = field(default_factory=list)
     obsm_keys: list = field(default_factory=lambda: ['X__Original__PIANO', 'X__Original__PIANO__UMAP'])
     # Names of DATA_FILES: the training files, and the validation file (the script's latents are of its cells)
@@ -135,13 +137,6 @@ def plan_kwargs(defaults):
 
 # The script's adversary weights in PIANO mode when left to their flags' defaults: a constant 0.5
 DEFAULT_ADVERSARY_WEIGHTS = {'min_adv_weight': 0.5, 'max_adv_weight': 0.5}
-
-
-def default_composer_settings(defaults):
-    """Training settings a Composer reports when the script leaves them to the mode's defaults."""
-    keys = ['batch_size', 'lr', 'weight_decay', 'max_kld_weight', 'n_annealing_epochs', 'early_stopping', 'min_delta',
-            'patience', 'matmul_precision']
-    return {key: defaults[key] for key in keys}
 
 
 def network_of(defaults):
@@ -162,10 +157,6 @@ PIANO_DEFAULTS_RUN = Configuration(
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision'], 'random_seed': 0, **COMMON_MODEL},
     train_kwargs={'max_epochs': 2, 'batch_size': PIANO_DEFAULTS['batch_size'], 'early_stopping': False,
                   'plan_kwargs': {**plan_kwargs(PIANO_DEFAULTS), **DEFAULT_ADVERSARY_WEIGHTS}},
-    composer_settings={'mode': 'piano', 'exact': False, 'memory_mode': 'CPU', 'categorical_covariate_keys': ['batch'],
-                       'max_epochs': 2, 'random_seed': 0, 'compile_model': False, 'deterministic': False,
-                       'distribution': 'nb', **default_composer_settings(PIANO_DEFAULTS)},
-    composer_model_kwargs={key: PIANO_DEFAULTS[key] for key in ['n_hidden', 'n_layers', 'latent_size', 'adversarial']},
     outputs=['figures/X__Original__PIANO__UMAP__batch.png'],
 )
 
@@ -182,10 +173,6 @@ SCVI_DEFAULTS_RUN = Configuration(
                   'random_seed': 0, **COMMON_MODEL},
     train_kwargs={'max_epochs': 2, 'batch_size': SCVI_DEFAULTS['batch_size'], 'early_stopping': False,
                   'plan_kwargs': plan_kwargs(SCVI_DEFAULTS)},
-    composer_settings={'mode': 'scvi', 'exact': False, 'batch_key': 'batch', 'memory_mode': 'CPU',
-                       'categorical_covariate_keys': ['batch'], 'max_epochs': 2, 'random_seed': 0, 'compile_model': False,
-                       'deterministic': False, 'distribution': 'zinb', **default_composer_settings(SCVI_DEFAULTS)},
-    composer_model_kwargs={key: SCVI_DEFAULTS[key] for key in ['n_hidden', 'n_layers', 'latent_size', 'adversarial']},
     outputs=['figures/X__Original__PIANO__UMAP__batch.png'],
 )
 
@@ -201,11 +188,6 @@ SHARED_MODEL = {'continuous_covariate_keys': ['depth'], 'memory_mode': 'SparseCP
                 'gene_likelihood': 'zinb', 'random_seed': 5, **COMMON_MODEL}
 SHARED_TRAIN = {'max_epochs': 3, 'batch_size': 64, 'early_stopping': True, 'early_stopping_patience': 1,
                 'early_stopping_min_delta': 1e6}
-SHARED_COMPOSER_SETTINGS = {'memory_mode': 'SparseCPU', 'continuous_covariate_keys': ['depth'], 'max_epochs': 3,
-                            'batch_size': 64, 'weight_decay': 0.01, 'max_kld_weight': 2.0, 'n_annealing_epochs': 1,
-                            'early_stopping': True, 'patience': 1, 'min_delta': 1e6, 'random_seed': 5,
-                            'compile_model': False, 'deterministic': False, 'distribution': 'zinb'}
-SMALL_COMPOSER_NETWORK = {'n_hidden': 16, 'n_layers': 1, 'latent_size': 4}
 CHECKPOINT_EPOCH_OUTPUTS = ['checkpoints/model_epochs=1.pt', 'checkpoints/model_best.pt']
 COUNTERFACTUAL_OBSM_KEYS = ['X__Original__PIANO', 'X__Original__PIANO__UMAP', 'X__Counterfactual__PIANO',
                             'X__Counterfactual__PIANO__UMAP', 'X__Counterfactual__PCA', 'X__Counterfactual__PCA__UMAP']
@@ -232,26 +214,18 @@ PIANO_FLAGS_RUN = Configuration(
     train_kwargs={**SHARED_TRAIN, 'early_stopping_monitor': 'train_loss',
                   'plan_kwargs': {'lr': 1e-3, 'weight_decay': 0.01, 'max_kl_weight': 2.0, 'n_epochs_kl_warmup': 1,
                                   'min_adv_weight': 0.0, 'max_adv_weight': 5.0}},
-    # ['batch', 'donor']: the PIANO class prepends batch_key to the categorical covariate keys it gives the Composer
-    composer_settings={'mode': 'piano', 'exact': False, 'categorical_covariate_keys': ['batch', 'donor'],
-                       **SHARED_COMPOSER_SETTINGS, 'lr': 1e-3, 'parameterization': 'mu-theta', 'min_adv_weight': 0.0,
-                       'max_adv_weight': 5.0, 'stratify_column': 'cell_type', 'samples_per_class': 150,
-                       'decoder_dropout_rate': 0.2},
-    composer_model_kwargs={**SMALL_COMPOSER_NETWORK, 'adversarial': True},
     outputs=['figures/X__Original__PIANO__UMAP__cell_type.png', 'figures/X__Counterfactual__PIANO__UMAP__cell_type.png',
              'figures/X__Counterfactual__PCA__UMAP__cell_type.png', *CHECKPOINT_EPOCH_OUTPUTS],
     obsm_keys=COUNTERFACTUAL_OBSM_KEYS,
 )
 
-# PIANO_FLAGS_RUN with the adversary's own warm-up over two epochs (--n_adv_annealing_epochs); the Composer's
-# warm-up attribute has the argument's name
+# PIANO_FLAGS_RUN with the adversary's own warm-up over two epochs (--n_adv_annealing_epochs)
 PIANO_ADVERSARY_WARMUP_RUN = replace(
     PIANO_FLAGS_RUN,
     flags=[*PIANO_FLAGS_RUN.flags, '--n_adv_annealing_epochs', str(N_ADV_ANNEALING_EPOCHS)],
     model_kwargs={**PIANO_FLAGS_RUN.model_kwargs, **ADVERSARY_WARMUP_MODEL},
     train_kwargs={**PIANO_FLAGS_RUN.train_kwargs,
                   'plan_kwargs': {**PIANO_FLAGS_RUN.train_kwargs['plan_kwargs'], **ADVERSARY_WARMUP_PLAN}},
-    composer_settings={**PIANO_FLAGS_RUN.composer_settings, 'n_adv_annealing_epochs': N_ADV_ANNEALING_EPOCHS},
 )
 
 # PIANO mode on two training files, with a separate validation file: the class trains on the list of both files, and
@@ -269,11 +243,6 @@ PIANO_FILES_RUN = Configuration(
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision'], 'random_seed': 3, **COMMON_MODEL},
     train_kwargs={'max_epochs': 2, 'batch_size': 64, 'early_stopping': False,
                   'plan_kwargs': {**plan_kwargs(PIANO_DEFAULTS), **DEFAULT_ADVERSARY_WEIGHTS}},
-    # Batch first among the categorical covariates: see PIANO_FLAGS_RUN
-    composer_settings={'mode': 'piano', 'exact': False, 'memory_mode': 'CPU',
-                       'categorical_covariate_keys': ['batch', 'donor'], 'max_epochs': 2, 'batch_size': 64,
-                       'random_seed': 3},
-    composer_model_kwargs={**SMALL_COMPOSER_NETWORK, 'adversarial': False},
     outputs=['figures/X__Original__PIANO__UMAP__batch.png', 'figures/X__Counterfactual__PIANO__UMAP__batch.png',
              'figures/X__Counterfactual__PCA__UMAP__batch.png'],
     obsm_keys=COUNTERFACTUAL_OBSM_KEYS,
@@ -294,10 +263,6 @@ def scvi_flags_run(exact):
                       'dispersion': 'gene-batch', 'matmul_precision': precision},
         train_kwargs={**SHARED_TRAIN, 'plan_kwargs': {'lr': 0.01, 'weight_decay': 0.01, 'max_kl_weight': 2.0,
                                                       'n_epochs_kl_warmup': 1}},
-        composer_settings={'mode': 'scvi', 'exact': exact, 'batch_key': 'batch',
-                           'categorical_covariate_keys': ['batch', 'donor'], **SHARED_COMPOSER_SETTINGS, 'lr': 0.01,
-                           'matmul_precision': precision},
-        composer_model_kwargs={**SMALL_COMPOSER_NETWORK, 'adversarial': False},
         outputs=['figures/X__Original__PIANO__UMAP__batch.png', *CHECKPOINT_EPOCH_OUTPUTS],
     )
 
@@ -632,29 +597,48 @@ def test_each_mapped_setting_changes_the_latent(data_paths, unchanged_latent, co
                            unchanged_latent(configuration))
 
 
-# Coverage (passes before the change, apart from the runs whose settings change with --batch_key in PIANO mode): the
-# trained Composer, as pickled by the script, reports the settings the flags ask for and, for flags not given, the
-# mode's defaults; the memory mode flag included (SparseCPU, and the default 'GPU' falling back to 'CPU' without a
-# GPU). It replaces the older CLI tests that intercept piano.Composer, which the scripts may no longer call directly
-@pytest.mark.parametrize('name', list(RUNS))
-def test_trained_composer_reports_the_scripts_settings(name, script_run):
-    configuration = CONFIGURATIONS[RUNS[name][1]]
-    pianist = Composer.load(str(run_folder(script_run, name) / 'pianist.pkl'), device='cpu')
+def expected_settings(configuration):
+    """
+    Return the settings a configuration's class run asks for, by the field names the model's settings view uses.
 
-    assert {key: getattr(pianist, key, None) for key in configuration.composer_settings} == configuration.composer_settings
-    assert ({key: pianist.model_kwargs[key] for key in configuration.composer_model_kwargs}
-            == configuration.composer_model_kwargs)
+    These are the constructor, train() and plan_kwargs keywords, scvi-tools' aliases renamed, with lists as tuples to
+    compare with the view.
+    """
+    train_kwargs = {key: value for key, value in configuration.train_kwargs.items() if key != 'plan_kwargs'}
+    given = {**configuration.model_kwargs, **train_kwargs, **configuration.train_kwargs['plan_kwargs']}
+    settings = {FIELD_NAMES.get(key, key): value for key, value in given.items()}
+    # PIANO's view holds batch_key as the first categorical covariate key, and no batch_key
+    if configuration.model_class == 'PIANO' and 'batch_key' in settings:
+        batch_key = settings.pop('batch_key')
+        keys = [key for key in settings.get('categorical_covariate_keys') or [] if key != batch_key]
+        settings['categorical_covariate_keys'] = ([] if batch_key is None else [batch_key]) + keys or None
+    return {key: tuple(value) if isinstance(value, list) else value for key, value in settings.items()}
+
+
+def saved_model(name, script_run):
+    """Return the model a script run saved to its model folder, loaded on the CPU with its mode's class."""
+    configuration = CONFIGURATIONS[RUNS[name][1]]
+    return model_class(configuration.model_class).load(str(run_folder(script_run, name) / 'model'), accelerator='cpu')
+
+
+# The model a script saves reports the settings the flags ask for and, for flags not given, the mode's defaults, the
+# memory mode flag included (SparseCPU, and the default 'GPU' falling back to 'CPU' without a GPU)
+@pytest.mark.parametrize('name', list(RUNS))
+def test_saved_model_reports_the_scripts_settings(name, script_run):
+    expected = expected_settings(CONFIGURATIONS[RUNS[name][1]])
+    settings = saved_model(name, script_run).settings
+
+    assert {key: settings[key] for key in expected} == expected
 
 
 # The default network is 3 x 256 with 32 latent dimensions in both modes from 0.3.0 on: the script runs that leave the
 # network to the defaults train it
 @pytest.mark.parametrize('name', DEFAULTS_RUNS)
 def test_defaults_runs_train_the_3x256_network_with_32_latent_dimensions(name, script_run):
-    folder = run_folder(script_run, name)
-    pianist = Composer.load(str(folder / 'pianist.pkl'), device='cpu')
+    settings = saved_model(name, script_run).settings
 
-    assert {key: pianist.model_kwargs[key] for key in DEFAULT_NETWORK} == DEFAULT_NETWORK
-    assert script_obsm(folder).shape[1] == DEFAULT_NETWORK['latent_size']
+    assert {key: settings[key] for key in DEFAULT_NETWORK} == DEFAULT_NETWORK
+    assert script_obsm(run_folder(script_run, name)).shape[1] == DEFAULT_NETWORK['latent_size']
 
 
 def test_batch_key_also_listed_does_not_warn(script_run):
@@ -678,10 +662,10 @@ def test_default_gpu_memory_mode_without_gpu_warns_once_with_the_flag(script_run
 
 
 # ---------------------------------------------------------------------------
-# Outputs: the same files as before, the Composer pickle, and the new model folder
+# Outputs: the same files as before and the new model folder, without the old pickle
 # ---------------------------------------------------------------------------
-# Coverage (passes before the change): checkpoints under the run folder's checkpoints/, the integrated AnnData with its
-# representations, and the UMAP plots
+# Checkpoints under the run folder's checkpoints/, the integrated AnnData with its representations and the UMAP plots
+# (coverage), and no pianist.pkl, which the scripts no longer write
 @pytest.mark.parametrize('name', list(RUNS))
 def test_script_writes_its_outputs(name, script_run):
     configuration = CONFIGURATIONS[RUNS[name][1]]
@@ -689,48 +673,18 @@ def test_script_writes_its_outputs(name, script_run):
 
     missing = [path for path in COMMON_OUTPUTS + configuration.outputs if not (folder / path).is_file()]
     assert not missing
+    assert not (folder / 'pianist.pkl').exists()
     integrated = ad.read_h5ad(folder / 'integration_results' / 'adata_integrated.h5ad')
     assert set(configuration.obsm_keys) <= set(integrated.obsm)
     n_valid_cells = DATA_FILES[configuration.valid_file][0]
     assert integrated.obsm['X__Original__PIANO'].shape == (n_valid_cells,
-                                                            configuration.composer_model_kwargs['latent_size'])
-
-
-# Coverage (passes before the change): pianist.pkl still loads with Composer.load and holds the trained model, in its
-# mode, with the run's batch size; and it is a plain Composer: trained on, it prints the Composer's own output (its
-# settings line and its epoch lines on stdout, the minibatch bar labeled from epoch 0 on stderr), not the model
-# classes' "Epoch n/N: ..., Time: ..." lines. The pickle is written from the trained model, so this guards against the
-# model classes' per-call output settings reaching it
-@pytest.mark.parametrize('name', list(RUNS))
-def test_pianist_pickle_loads_with_composer(name, script_run, data_paths, tmp_path, capfd):
-    configuration = CONFIGURATIONS[RUNS[name][1]]
-    folder = run_folder(script_run, name)
-    pianist = Composer.load(str(folder / 'pianist.pkl'), device='cpu')
-
-    assert (pianist.mode, pianist.exact) == (configuration.mode, configuration.exact)
-    assert pianist.trained_model
-    assert pianist.batch_size == configuration.composer_settings['batch_size']
-    adata = valid_adata(data_paths, configuration)
-    assert_same_latent(pianist.get_latent_representation(adata), script_obsm(folder))
-
-    # A loaded Composer holds no training AnnDatas and has no public way to take new ones, so the test attaches them
-    # with this private method to train the loaded Composer one epoch
-    pianist._set_training_adatas([adata])
-    pianist.configure_training(max_epochs=1, batch_size=64, outdir=str(tmp_path))
-    capfd.readouterr()
-    pianist.train()
-    captured = capfd.readouterr()
-
-    assert (tmp_path / 'checkpoints' / 'model_last.pt').is_file()
-    assert 'Training ' in captured.out and 'saved to' in captured.out
-    assert 'Time:' not in captured.out and not re.search(r'Epoch \d+/\d+:', captured.out)
-    assert 'Epoch 0/1' in captured.err
+                                                            configuration.model_kwargs['n_latent'])
 
 
 @pytest.mark.parametrize('name', list(RUNS))
 def test_model_folder_loads_with_the_modes_class(name, script_run, data_paths):
     # {outdir}/model is model.save's folder: it loads with the class of the run's mode (and not with the other class),
-    # and gives the script's latent representation of the validation cells, given to load
+    # trained, and gives the script's latent representation of the validation cells, given to load
     configuration = CONFIGURATIONS[RUNS[name][1]]
     folder = run_folder(script_run, name)
     assert (folder / 'model').is_dir()
@@ -738,6 +692,7 @@ def test_model_folder_loads_with_the_modes_class(name, script_run, data_paths):
     model = model_class(configuration.model_class).load(str(folder / 'model'),
                                                         adata=valid_adata(data_paths, configuration), accelerator='cpu')
     assert type(model) is model_class(configuration.model_class)
+    assert model.is_trained
     assert_same_latent(model.get_latent_representation(), script_obsm(folder))
 
     other_class = 'SCVI' if configuration.model_class == 'PIANO' else 'PIANO'

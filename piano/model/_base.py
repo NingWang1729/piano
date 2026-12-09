@@ -58,7 +58,6 @@ from piano.core.model_state import ModelState, read_weights_only, validate_saved
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
 from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
 from piano.core.training_data import TrainingData, encode_covariates
-from piano.utils.composer import Composer
 
 # The model classes take each setting by its field name; scvi-tools' names stay accepted as aliases, {alias: field
 # name}, in the constructors, in train()'s plan_kwargs and as train()'s trainer keywords
@@ -380,16 +379,6 @@ def _check_weights_fit_network(weights, network, path):
         if weights[name].shape != tensor.shape:
             raise ValueError(f"{path} does not fit this model: its {name} has shape {tuple(weights[name].shape)}, this "
                              f"model's {tuple(tensor.shape)}: {fix}")
-
-
-def save_composer_pickle(model, path):
-    """
-    Save model, a piano.model.SCVI or PIANO, to path as a Composer pickle.
-
-    This writes the command line's pianist.pkl, which Composer.load reads. The Composer holds the model's network,
-    settings, encodings and training results, with the Composer's own output settings.
-    """
-    Composer._from_state(model._model_state).save(path)
 
 
 class _VAEModel:

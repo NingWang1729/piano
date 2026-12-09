@@ -207,8 +207,7 @@ leads with the model classes. In short (the detailed entries follow):
 - The command-line scripts (`python -m piano` and `run_piano_integration.py`) train through `piano.model.PIANO`
   (`--mode piano`) or `piano.model.SCVI` (`--mode scvi`), with the same settings as before, apart from `--batch_key` in
   PIANO mode (below), and also save the trained model to `model/` in the run folder (load it with the mode's class's
-  `load`). `pianist.pkl` (for `Composer.load`), the checkpoint files, latents, plots and benchmarking outputs are
-  written as before.
+  `load`). The checkpoint files, latents, plots and benchmarking outputs are written as before.
 - `--show_minibatch_progress True/False` in the command-line scripts (default False) shows the progress bar over each
   epoch's minibatches, labeled with the epoch lines' `Epoch n/N`.
 - `notes=False` in `to_stored_csr`, `to_stored_dense` and the in-memory dataset classes of `piano.utils.data` leaves
@@ -327,8 +326,6 @@ leads with the model classes. In short (the detailed entries follow):
   another order than in 0.2.3, reproducible for a `--random_seed`.
 - Without a GPU, the command-line scripts' GPU `--memory_mode` (the default 'GPU', or 'SparseGPU') falls back to its
   CPU counterpart with one warning naming the `--memory_mode` to pass.
-- `pianist.pkl` holds the Composer with `outdir` set to the run's `checkpoints/` folder and the default `run_name`, so
-  training it further writes its files to `checkpoints/checkpoints/` in the run folder.
 - Counts above 65535 in an in-memory AnnData, a query AnnData with other genes or another gene order, and
   deterministic training with CUDA already in use now warn with `warnings.warn` (a `UserWarning`) instead of printing a
   "Warning:" line.
@@ -395,6 +392,8 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Removed
 
+- The command-line scripts no longer write `pianist.pkl`: load the run folder's `model/` with the mode's class, e.g.
+  `piano.model.PIANO.load(path, adata=adata)`.
 - `piano.streaming_hvg_indices` (also `piano.utils.streaming_hvg_indices`), which selected genes from log-normalized
   backed counts and so differed from Seurat v3: use `piano.highly_variable_genes`, which reads backed AnnDatas in
   chunks. statsmodels, used only by it, is no longer a dependency.

@@ -29,8 +29,8 @@ import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 
-from piano import Composer
 from piano.core.config import PIANO_DEFAULTS, SCVI_DEFAULTS, scvi_max_epochs
+from piano.model import SCVI
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES
 # scVI mode's defaults and epoch rule as piano.core.config holds them (it does before and after scvi_mode moved)
 
@@ -255,11 +255,11 @@ def test_scvi_mode_end_to_end(tmp_path, entry_point, exact):
                     '--batch_size', '64', '--max_epochs', '2', *compile_args)
     result = run_cli(entry_point, args, env=without_rapids_env(tmp_path))
     assert result.returncode == 0, result.stderr[-3000:]
-    # The outputs of PIANO mode, at the same paths: the saved Composer and the UMAP of the latent representation
+    # The outputs of PIANO mode, at the same paths: the saved model and the UMAP of the latent representation
     run_dir = tmp_path / 'outdir/piano/piano_v0.0'
-    pianist = Composer.load(str(run_dir / 'pianist.pkl'))
-    assert (pianist.mode, pianist.exact) == ('scvi', exact == 'True')
-    assert len(pianist.history['train_loss']) == 2
+    model = SCVI.load(str(run_dir / 'model'), accelerator='cpu')
+    assert model.settings['exact'] == (exact == 'True')
+    assert len(model.history['train_loss']) == 2
     assert (run_dir / 'figures/X__Original__PIANO__UMAP__batch.png').exists()
 
 
@@ -274,8 +274,8 @@ def test_scvi_mode_without_batch_key_end_to_end(tmp_path, entry_point, exact):
     result = run_cli(entry_point, args, env=without_rapids_env(tmp_path))
     assert result.returncode == 0, result.stderr[-3000:]
     run_dir = tmp_path / 'outdir/piano/piano_v0.0'
-    pianist = Composer.load(str(run_dir / 'pianist.pkl'))
-    assert (pianist.mode, pianist.exact, pianist.batch_key) == ('scvi', exact == 'True', None)
-    assert pianist.model.n_batch == 1 and pianist.input_size == 20
-    assert len(pianist.history['train_loss']) == 2
+    model = SCVI.load(str(run_dir / 'model'), accelerator='cpu')
+    assert (model.settings['exact'], model.settings['batch_key']) == (exact == 'True', None)
+    assert model.module.n_batch == 1 and len(model.var_names) == 20
+    assert len(model.history['train_loss']) == 2
     assert (run_dir / 'figures/X__Original__PIANO__UMAP__batch.png').exists()
