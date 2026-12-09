@@ -926,6 +926,14 @@ class _VAEModel:
         return self._adata
 
     @property
+    def var_names(self):
+        """
+        The model's genes (those it was built with), in their order, as a query must hold them: a new pandas Index at
+        each read.
+        """
+        return pd.Index(self._model_state.encodings.var_names)
+
+    @property
     def is_trained(self):
         """Whether train() has run."""
         return self._model_state.is_trained

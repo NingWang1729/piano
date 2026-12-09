@@ -1,0 +1,107 @@
+"""
+PIANO: Probabilistic Inference Autoencoder Networks for multi-Omics
+Copyright (C) 2025 Ning Wang
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+
+# Tests of the model classes' read-only properties for inspecting a model: its genes (var_names).
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.sparse import csr_matrix
+
+import piano.model
+
+N_CELLS = 64
+N_GENES = 12
+SMALL = {'n_hidden': 8, 'n_layers': 1, 'n_latent': 4, 'memory_mode': 'CPU', 'compile_model': False, 'random_seed': 0}
+TRAINING = {'max_epochs': 2, 'batch_size': 16, 'accelerator': 'cpu'}
+CLASSES = {'SCVI': piano.model.SCVI, 'PIANO': piano.model.PIANO}
+
+
+def make_adata(seed=0, genes=None):
+    rng = np.random.default_rng(seed)
+    obs = pd.DataFrame({'batch': np.resize(['a', 'b'], N_CELLS)}, index=[str(i) for i in range(N_CELLS)])
+    adata = ad.AnnData(X=csr_matrix(rng.poisson(1.0, size=(N_CELLS, N_GENES)).astype(np.float32)), obs=obs)
+    # Gene names in no sorted order, so an order change would show
+    adata.var_names = genes if genes is not None else [f'gene_{(7 * i) % N_GENES}' for i in range(N_GENES)]
+    return adata
+
+
+@pytest.fixture(params=list(CLASSES))
+def model_class(request):
+    return CLASSES[request.param]
+
+
+def make_model(model_class, adata=None, **kwargs):
+    return model_class(make_adata() if adata is None else adata, batch_key='batch', **{**SMALL, **kwargs})
+
+
+# ---------------------------------------------------------------------------
+# var_names: the model's genes, in order
+# ---------------------------------------------------------------------------
+def test_var_names_are_the_training_genes_in_order(model_class):
+    adata = make_adata()
+    var_names = make_model(model_class, adata).var_names
+
+    assert isinstance(var_names, pd.Index)
+    assert list(var_names) == list(adata.var_names)
+
+
+def test_var_names_of_several_anndatas_are_their_genes(model_class):
+    # Every training AnnData holds the same genes in the same order
+    adatas = [make_adata(0), make_adata(1)]
+    assert list(make_model(model_class, adatas).var_names) == list(adatas[0].var_names)
+
+
+def test_var_names_are_kept_by_save_and_load_without_adata(model_class, tmp_path):
+    model = make_model(model_class)
+    model.save(tmp_path / 'model')
+    loaded = model_class.load(tmp_path / 'model', accelerator='cpu')
+
+    assert loaded.adata is None
+    assert list(loaded.var_names) == list(model.var_names)
+
+
+def test_var_names_are_a_new_index_at_each_read(model_class):
+    model = make_model(model_class)
+    first = model.var_names
+    # Changing one read in place leaves the next read as it was
+    first.name = 'genes'
+
+    assert model.var_names is not first
+    assert model.var_names.name is None
+
+
+def test_var_names_cannot_be_set(model_class):
+    model = make_model(model_class)
+    with pytest.raises(AttributeError):
+        model.var_names = ['other']
+
+
+def test_var_names_subset_a_query_for_the_model(model_class):
+    # End to end: a query with extra genes in another order is subset to the model's genes, then queried silently
+    model = make_model(model_class)
+    model.train(**TRAINING)
+    rng = np.random.default_rng(3)
+    genes = ['extra'] + [f'gene_{i}' for i in range(N_GENES)]
+    query = ad.AnnData(X=csr_matrix(rng.poisson(1.0, size=(N_CELLS, len(genes))).astype(np.float32)),
+                       obs=make_adata().obs.copy())
+    query.var_names = genes
+
+    latent = model.get_latent_representation(query[:, model.var_names].copy())
+    assert latent.shape == (N_CELLS, 4) and np.isfinite(latent).all()

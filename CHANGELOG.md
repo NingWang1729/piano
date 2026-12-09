@@ -18,6 +18,7 @@ leads with the model classes. In short (the detailed entries follow):
   scvi-tools' `train_size` in `piano.model.SCVI.train()` and scVI mode. The model classes also have:
   - PIANO's `decoder_dropout_rate`, the dropout of the decoder's hidden layers
   - `PIANO.train(early_stopping_monitor=...)`, which picks one of five of PIANO's training losses
+  - `var_names`, the model's genes in order
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
   200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
@@ -31,6 +32,9 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Added
 
+- `var_names` of `piano.model.SCVI` and `PIANO`: the model's genes (those it was built with), in order, as a pandas
+  Index (a new one at each read), also after `load()` without an AnnData, so a query can be subset with
+  `adata[:, model.var_names]`.
 - `piano.model.PIANO.train(early_stopping_monitor=...)` monitors one of five of PIANO's epoch losses, named as
   scvi-tools' history keys where the quantity is the same: 'train_loss', 'reconstruction_loss_train', 'kl_local_train',
   'weighted_elbo_train' and 'unweighted_loss_train' (the default, the unweighted sum that early stopping watched
