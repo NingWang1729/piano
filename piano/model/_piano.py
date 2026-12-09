@@ -103,7 +103,8 @@ class PIANO(_VAEModel):
     :param num_workers: DataLoader workers (CPU memory modes only, as in piano.model.SCVI).
     :param compile_model: Compile the training step with torch.compile; None: compiles.
     :param matmul_precision: 'high' (TF32 on Ampere and newer GPUs, faster) or 'highest' (FP32).
-    :param deterministic: Use torch's deterministic algorithms. train() sets torch's flags, process-wide.
+    :param deterministic: Use torch's deterministic algorithms. train() sets torch's flags, process-wide. Off by
+        default: deterministic algorithms can make training slightly slower, mostly on a GPU without compiling.
     :param random_seed: The seed of this model; None: piano.settings.seed.
     :param other_keywords: Any other keyword raises a TypeError. For min_adv_weight, max_adv_weight or
         n_adv_annealing_epochs, the message names the train(plan_kwargs=...) key to use.

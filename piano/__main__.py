@@ -400,7 +400,9 @@ if __name__ == '__main__':
     parser.add_argument("--show_minibatch_progress", type=str, choices=['True', 'False'], default='False', help="Show a progress bar over each epoch's minibatches, on stderr (True/False); each epoch's losses are printed on one line either way. Default = False")
 
     parser.add_argument("--adversarial", type=str, default=None, help=f"Use adversarial training (True/False). Default = {PIANO_DEFAULTS['adversarial']} (scVI mode: {SCVI_DEFAULTS['adversarial']}, which has no adversary)")
-    parser.add_argument("--deterministic", type=str, default='False', help="Use deterministic training (True/False). Default = False.")
+    parser.add_argument("--deterministic", type=str, default='False',
+                        help="Use deterministic training (True/False). Off by default: deterministic algorithms can "
+                             "make training slightly slower, mostly on a GPU without compiling.")
     parser.add_argument("--compile_model", type=str, default=None, help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True (False with --exact True)")
 
     # Validation parameters
