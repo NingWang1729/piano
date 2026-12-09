@@ -276,6 +276,7 @@ OPTIONS = {
     'zinb': ({'gene_likelihood': 'zinb'}, None),
     'kl_weight': ({}, {'min_kl_weight': 0.5, 'max_kl_weight': 0.5}),
     'stratified_sampling': ({'stratify_column': 'cell_type', 'samples_per_class': 180}, None),
+    'decoder_dropout': ({'decoder_dropout_rate': 0.5}, None),
 }
 
 
@@ -286,10 +287,36 @@ def test_option_changes_the_trained_model(option, default_latent):
     assert not np.array_equal(trained_latent(plan_kwargs=plan_kwargs, **kwargs), default_latent)
 
 
-@pytest.mark.parametrize('kwargs', [{'adversarial': True}, {'parameterization': 'ksi-psi'}, {'gene_likelihood': 'nb'}],
-                         ids=['adversary', 'ksi_psi', 'nb'])
+@pytest.mark.parametrize('kwargs', [{'adversarial': True}, {'parameterization': 'ksi-psi'}, {'gene_likelihood': 'nb'},
+                                    {'decoder_dropout_rate': 0.0}],
+                         ids=['adversary', 'ksi_psi', 'nb', 'no_decoder_dropout'])
 def test_explicit_default_option_trains_as_the_default(kwargs, default_latent):
     np.testing.assert_array_equal(trained_latent(**kwargs), default_latent)
+
+
+@pytest.mark.parametrize('rate', [-0.1, 1.0, 1.5, float('nan'), True, '0.1', None])
+def test_decoder_dropout_rate_outside_zero_to_one_raises_at_construction(rate):
+    # A dropout probability is a number in [0, 1); None (the Composer's "same as dropout_rate") is refused too
+    with pytest.raises(ValueError, match='decoder_dropout_rate must be a number in \\[0, 1\\)'):
+        make_model(decoder_dropout_rate=rate)
+
+
+def test_decoder_dropout_rate_is_kept_by_save_and_load(tmp_path):
+    model = make_model(decoder_dropout_rate=0.5)
+    model.train(**SMALL_TRAINING)
+    model.save(tmp_path / 'model')
+    loaded = piano.model.PIANO.load(tmp_path / 'model', adata=make_adata(), accelerator='cpu')
+
+    assert loaded._model_state.config.model.decoder_dropout_rate == 0.5
+    # Further training of the loaded model uses the decoder dropout, as the original's second call does
+    model.train(**SMALL_TRAINING)
+    loaded.train(**SMALL_TRAINING)
+    np.testing.assert_array_equal(loaded.get_latent_representation(), model.get_latent_representation())
+
+
+def test_scvi_takes_no_decoder_dropout_rate():
+    with pytest.raises(TypeError, match='decoder_dropout_rate'):
+        piano.model.SCVI(make_adata(), decoder_dropout_rate=0.1, **SMALL_SETUP, **SMALL_NETWORK)
 
 
 def test_adversary_warm_up_changes_the_trained_model():

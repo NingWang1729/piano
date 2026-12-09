@@ -16,6 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import numbers
+
 from piano._warnings import warn
 from piano.core.config import PIANO_DEFAULTS, check_sparse_continuous_covariate_keys
 from piano.core.inference import (
@@ -50,6 +52,15 @@ def _check_constructor_keywords(keywords):
     else:
         fix = f"pass train(plan_kwargs={{{key!r}: {value!r}}}) instead"
     raise TypeError(f"{name} is a training setting, which the constructor does not take: {fix}")
+
+
+def _check_decoder_dropout_probability(decoder_dropout_rate):
+    """Raise a ValueError unless decoder_dropout_rate is a dropout probability, a number in [0, 1)."""
+    # bool is a subclass of int, but True is not a probability; NaN fails the comparisons
+    is_number = isinstance(decoder_dropout_rate, numbers.Real) and not isinstance(decoder_dropout_rate, bool)
+    if not is_number or not 0 <= decoder_dropout_rate < 1:
+        raise ValueError(f"decoder_dropout_rate must be a number in [0, 1), not {decoder_dropout_rate!r}: give the "
+                         "dropout probability of the decoder's hidden layers (0.0 for none)")
 
 
 class PIANO(_VAEModel):
@@ -94,6 +105,7 @@ class PIANO(_VAEModel):
     :param n_latent: Latent dimensions.
     :param n_layers: Hidden layers of the encoder and decoder.
     :param dropout_rate: Dropout of the encoder layers.
+    :param decoder_dropout_rate: Dropout of the decoder's hidden layers, a number in [0, 1); 0.0 (default) has none.
     :param gene_likelihood: 'nb' or 'zinb'.
     :param parameterization: 'ksi-psi' or 'mu-theta', the parameterization of the likelihood.
     :param adversarial: Train the adversary on the categorical covariates (without batch_key or
@@ -123,14 +135,15 @@ class PIANO(_VAEModel):
 
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
-                 n_hidden=256, n_latent=32, n_layers=3, dropout_rate=0.1, gene_likelihood='nb',
-                 parameterization='ksi-psi', adversarial=True, stratify_column=None, samples_per_class=None,
-                 dispersion=None, memory_mode=None, num_workers=0, compile_model=None, matmul_precision='high',
-                 deterministic=False, random_seed=None, **other_keywords):
+                 n_hidden=256, n_latent=32, n_layers=3, dropout_rate=0.1, decoder_dropout_rate=0.0,
+                 gene_likelihood='nb', parameterization='ksi-psi', adversarial=True, stratify_column=None,
+                 samples_per_class=None, dispersion=None, memory_mode=None, num_workers=0, compile_model=None,
+                 matmul_precision='high', deterministic=False, random_seed=None, **other_keywords):
         # First, so that locals() holds only the arguments; other_keywords are only refused, never recorded
         init_args = self._get_init_args(locals())
         del init_args['other_keywords']
         _check_constructor_keywords(other_keywords)
+        _check_decoder_dropout_probability(decoder_dropout_rate)
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")

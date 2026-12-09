@@ -218,11 +218,12 @@ PIANO_FLAGS_RUN = Configuration(
     mode='piano', exact=False,
     flags=['--batch_key', 'batch', '--categorical_covariate_keys', 'donor', '--umap_labels', 'cell_type', *SHARED_FLAGS,
            '--parameterization', 'mu-theta', '--min_adv_weight', '0.0', '--max_adv_weight', '5.0', '--lr', '0.001',
-           '--stratify_column', 'cell_type', '--samples_per_class', '150', '--plot_counterfactual'],
+           '--stratify_column', 'cell_type', '--samples_per_class', '150', '--decoder_dropout_rate', '0.2',
+           '--plot_counterfactual'],
     model_class='PIANO',
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['donor'], **SHARED_MODEL,
                   'parameterization': 'mu-theta', 'adversarial': True,
-                  'stratify_column': 'cell_type', 'samples_per_class': 150,
+                  'stratify_column': 'cell_type', 'samples_per_class': 150, 'decoder_dropout_rate': 0.2,
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision']},
     train_kwargs={**SHARED_TRAIN, 'plan_kwargs': {'lr': 1e-3, 'weight_decay': 0.01, 'max_kl_weight': 2.0,
                                                   'n_epochs_kl_warmup': 1, 'min_adv_weight': 0.0,
@@ -230,7 +231,8 @@ PIANO_FLAGS_RUN = Configuration(
     # ['batch', 'donor']: the PIANO class prepends batch_key to the categorical covariate keys it gives the Composer
     composer_settings={'mode': 'piano', 'exact': False, 'categorical_covariate_keys': ['batch', 'donor'],
                        **SHARED_COMPOSER_SETTINGS, 'lr': 1e-3, 'parameterization': 'mu-theta', 'min_adv_weight': 0.0,
-                       'max_adv_weight': 5.0, 'stratify_column': 'cell_type', 'samples_per_class': 150},
+                       'max_adv_weight': 5.0, 'stratify_column': 'cell_type', 'samples_per_class': 150,
+                       'decoder_dropout_rate': 0.2},
     composer_model_kwargs={**SMALL_COMPOSER_NETWORK, 'adversarial': True},
     outputs=['figures/X__Original__PIANO__UMAP__cell_type.png', 'figures/X__Counterfactual__PIANO__UMAP__cell_type.png',
              'figures/X__Counterfactual__PCA__UMAP__cell_type.png', *CHECKPOINT_EPOCH_OUTPUTS],
@@ -363,6 +365,7 @@ CHANGES = {
         'parameterization': change(model={'parameterization': 'ksi-psi'}),
         'adversary_weights': change(plan=DEFAULT_ADVERSARY_WEIGHTS),
         'stratified_sampling': change(model={'stratify_column': None, 'samples_per_class': None}),
+        'decoder_dropout_rate': change(model={'decoder_dropout_rate': 0.0}),
         'lr': change(plan={'lr': 2e-4}),
     },
     'piano_adversary_warmup': {
@@ -553,11 +556,11 @@ def same_latent(first, second):
 @pytest.mark.parametrize('flag, value', [
     ('n_adv_annealing_epochs', '5'), ('adversarial', 'True'), ('parameterization', 'mu-theta'),
     ('min_adv_weight', '0.0'), ('max_adv_weight', '1.0'), ('stratify_column', 'cell_type'), ('samples_per_class', '10'),
+    ('decoder_dropout_rate', '0.1'),
 ])
 def test_piano_only_flag_in_scvi_mode_is_an_error(tmp_path, data_paths, script_env, flag, value):
-    # piano.model.SCVI has no adversary, parameterization or stratified sampling: the run stops before training with an
-    # error naming the flag (not argparse's "unrecognized arguments"), rather than leaving it out. A tiny model, should
-    # it train anyway
+    # piano.model.SCVI takes none of the PIANO-only flags: the run stops before training with an error naming the flag
+    # (not argparse's "unrecognized arguments"), rather than leaving it out. A tiny model, should it train anyway
     configuration = SCVI_DEFAULTS_RUN
     args = script_args(configuration, data_paths, tmp_path / 'outdir') + [*SMALL_NETWORK_FLAGS, '--max_epochs', '1',
                                                                            f'--{flag}', value]

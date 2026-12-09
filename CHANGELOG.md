@@ -15,7 +15,8 @@ leads with the model classes. In short (the detailed entries follow):
   `load`), where `piano.model.SCVI(exact=True)` is bit-identical to scvi-tools 1.4.2; `piano.settings.seed`;
   `piano.highly_variable_genes` with scanpy's API; `Composer(layer=...)`, scVI mode's `dispersion='gene'` and scVI mode
   without `batch_key`; `Composer(outdir=None)` and `Composer.configure_training()`; `n_adv_annealing_epochs`;
-  scvi-tools' `train_size` in `piano.model.SCVI.train()` and scVI mode.
+  scvi-tools' `train_size` in `piano.model.SCVI.train()` and scVI mode. The model classes also have:
+  - PIANO's `decoder_dropout_rate`, the dropout of the decoder's hidden layers
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
   200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
@@ -29,6 +30,9 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Added
 
+- `piano.model.PIANO(decoder_dropout_rate=0.0)` sets the dropout of the decoder's hidden layers, as `dropout_rate`
+  does for the encoder: a number in [0, 1) (others, None included, raise a `ValueError`); the default 0.0 trains as
+  before. The command-line scripts take it as `--decoder_dropout_rate` (PIANO mode only).
 - `piano.highly_variable_genes` takes scanpy's `layer`, `flavor` ('seurat_v3' or 'seurat_v3_paper', in any case) and
   `check_values`, and returns and writes the same columns and `uns['hvg']` as `scanpy.pp.highly_variable_genes`, so it
   can replace it on raw counts, for one AnnData or several. 'seurat_v3_paper' orders genes by the number of batches in

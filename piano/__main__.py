@@ -37,7 +37,7 @@ sc.settings.n_jobs = -1
 
 # Flags that only piano.model.PIANO takes (PIANO mode); piano.model.SCVI has no such keywords, so scVI mode refuses them
 PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
-                    'stratify_column', 'samples_per_class']
+                    'stratify_column', 'samples_per_class', 'decoder_dropout_rate']
 
 
 def optional_bool(value):
@@ -60,9 +60,8 @@ def check_mode_arguments(parser, args):
         parser.error("--plot_counterfactual is not available in scVI mode, which has no counterfactuals yet: leave it out, or use --mode piano")
     piano_only_flags = get_piano_only_flags_given(parser, args) if args.mode == 'scvi' else []
     if piano_only_flags:
-        parser.error(f"{', '.join('--' + flag for flag in piano_only_flags)}: PIANO mode only (adversary, "
-                     "parameterization and stratified sampling), which piano.model.SCVI does not take: leave them out, "
-                     "or use --mode piano")
+        parser.error(f"{', '.join('--' + flag for flag in piano_only_flags)}: PIANO mode only, which "
+                     "piano.model.SCVI does not take: leave them out, or use --mode piano")
 
 
 def get_piano_only_flags_given(parser, args):
@@ -143,6 +142,7 @@ def get_model_kwargs(args, memory_mode, num_workers):
         **shared,
         'adversarial': given_or_default(optional_bool(args.adversarial), 'adversarial', defaults),
         'parameterization': args.parameterization,
+        'decoder_dropout_rate': args.decoder_dropout_rate,
         'stratify_column': args.stratify_column,
         'samples_per_class': args.samples_per_class,
     }
@@ -387,6 +387,7 @@ if __name__ == '__main__':
     parser.add_argument("--max_epochs", type=int, default=None, help=f"Max number of training epochs. Default = {PIANO_DEFAULTS['max_epochs']} (scVI mode: 400 up to 20,000 cells, then fewer in proportion)")
     parser.add_argument("--batch_size", type=int, default=None, help=f"Number of cells per mini-batch update. Default = {PIANO_DEFAULTS['batch_size']} (scVI mode: {SCVI_DEFAULTS['batch_size']})")
     parser.add_argument("--max_kld_weight", type=float, default=None, help=f"Max KLD beta-annealing weight. Default = {PIANO_DEFAULTS['max_kld_weight']} (scVI mode: {SCVI_DEFAULTS['max_kld_weight']})")
+    parser.add_argument("--decoder_dropout_rate", type=float, default=0.0, help="Dropout of the decoder's hidden layers, a number in [0, 1) (PIANO mode only). Default = 0.0")
     parser.add_argument("--min_adv_weight", type=float, default=0.50, help="Min ADV beta-annealing weight. Default = 0.50")
     parser.add_argument("--max_adv_weight", type=float, default=0.50, help="Max ADV beta-annealing weight. Default = 0.50")
     parser.add_argument("--n_annealing_epochs", type=int, default=None, help=f"Number of epochs for KL (beta) annealing. Default = {PIANO_DEFAULTS['n_annealing_epochs']} (scVI mode: {SCVI_DEFAULTS['n_annealing_epochs']})")
