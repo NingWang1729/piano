@@ -59,11 +59,12 @@ class TrainingSetup:
 @dataclass(frozen=True)
 class EpochSummary:
     """
-    An epoch's end as a plan reports it: the epoch's losses as each form of the epoch line shows them (the Composer's
-    and the model classes', training_output.write_epoch_line) and the plan's metrics of the epoch.
+    Hold an epoch's end as a plan reports it.
+
+    losses_text is the epoch's losses as the epoch line shows them (training_output.write_epoch_line), and metrics are
+    the plan's metrics of the epoch.
     """
-    composer_text: str
-    model_class_text: str
+    losses_text: str
     metrics: dict
 
 
@@ -237,8 +238,7 @@ class PianoTrainingPlan(TrainingPlan):
 
         note(self.run.config.output,
              f'Training started using device={self.run.device} and memory_mode={data.memory_mode} with up to '
-             f'{training.max_epochs} epochs and random seed {training.random_seed} for run version: '
-             f'{self.run.config.output.run_name}')
+             f'{training.max_epochs} epochs and random seed {training.random_seed}')
         optimizer = self.optimizer()
         self.run.network.train()  # Set to training mode, as opposed to .eval()
         nvtx.range_pop()  # "Initialize training"
@@ -287,10 +287,10 @@ class PianoTrainingPlan(TrainingPlan):
         return sums.losses
 
     def end_epoch(self, epoch_idx, metrics):
-        """The epoch's losses and the last minibatch's weights, the same text in both forms of the epoch line."""
+        """Return the epoch's losses and the last minibatch's weights, as the epoch line shows them."""
         # Formatting the losses waits for the GPU
         losses_text = format_piano_losses(metrics, self._kld_weight, self._adv_weight)
-        return EpochSummary(composer_text=losses_text, model_class_text=losses_text, metrics=metrics)
+        return EpochSummary(losses_text=losses_text, metrics=metrics)
 
     def track_best(self, epoch_idx, summary):
         """Keep the epoch's weights if its early stopping metric is the lowest so far."""
@@ -339,7 +339,7 @@ class PianoTrainingPlan(TrainingPlan):
 
     def describe_final_weights(self, last_epoch_idx):
         # Numbered as the output's epoch lines: in the model classes' output the same number as best_epoch
-        return f'Best model at epoch {epoch_number(self._best_epoch_idx, self.run.config.output)}'
+        return f'Best model at epoch {epoch_number(self._best_epoch_idx)}'
 
     def best_weights(self):
         return self._best_weights
@@ -394,8 +394,7 @@ class ScviTrainingPlan(TrainingPlan):
         optimizer = self.optimizer()
         note(output, f'Training in scVI mode on {len(self.train_indices)} cells ({len(self.validation_indices)} for '
                      f'validation) using device={self.run.device} and memory_mode={data.memory_mode} with up to '
-                     f'{training.max_epochs} epochs and random seed {training.random_seed} for run version: '
-                     f'{output.run_name}')
+                     f'{training.max_epochs} epochs and random seed {training.random_seed}')
         return TrainingSetup(train_loader, optimizer)
 
     def loaders(self, train_indices, validation_indices):
@@ -452,15 +451,16 @@ class ScviTrainingPlan(TrainingPlan):
         if not all(math.isfinite(v) for v in means.values()):
             # Numbered as the output's epoch lines
             raise RuntimeError(
-                f"Training diverged in epoch {epoch_number(epoch_idx, self.run.config.output)}: the loss is not finite "
+                f"Training diverged in epoch {epoch_number(epoch_idx)}: the loss is not finite "
                 f"({means}). Check that counts are finite, or lower lr"
             )
         return means
 
     def end_epoch(self, epoch_idx, metrics):
         """
-        Score the validation set when it is needed and record the epoch's metrics in the history. The Composer's form
-        of the epoch line shows the 0-based epoch and the losses, the model classes' form adds the training loss first.
+        Score the validation set when it is needed and record the epoch's metrics in the history.
+
+        The epoch line shows the training loss first, then the other losses.
         """
         fields = format_scvi_losses(metrics, self._kld_weight)
         if self._scores_validation():
@@ -473,8 +473,7 @@ class ScviTrainingPlan(TrainingPlan):
                 metrics = metrics | self._validation_metrics_keeping_random_state()
             fields += f", Validation ELBO: {metrics['elbo_validation']:.3f}"
         self._record_history(metrics)
-        return EpochSummary(composer_text=f"{epoch_idx} {fields}",
-                            model_class_text=f"Loss: {metrics['train_loss']:.3f}, {fields}", metrics=metrics)
+        return EpochSummary(losses_text=f"Loss: {metrics['train_loss']:.3f}, {fields}", metrics=metrics)
 
     def _scores_validation(self):
         """
@@ -548,7 +547,7 @@ class ScviTrainingPlan(TrainingPlan):
         return copy.deepcopy(self.run.network.state_dict())
 
     def describe_final_weights(self, last_epoch_idx):
-        return f'Model of the last epoch ({epoch_number(last_epoch_idx, self.run.config.output)})'
+        return f'Model of the last epoch ({epoch_number(last_epoch_idx)})'
 
     def best_weights(self):
         """

@@ -71,16 +71,11 @@ TRAINER_KWARGS_ALIASES = {'early_stopping_patience': 'patience', 'early_stopping
 TRAINER_KEYWORDS = ('enable_progress_bar', 'early_stopping_monitor', *TRAINER_KWARGS_ALIASES)
 # The settings train()'s plan_kwargs take, by field name (PIANO adds its adversary's)
 PLAN_KWARGS_SETTINGS = ('lr', 'weight_decay', 'max_kld_weight', 'min_kld_weight', 'n_annealing_epochs')
-# The fixed output settings of every model-class call (train() adds print_epoch_lines and show_minibatch_progress from
-# its arguments): epoch lines in the model classes' form, numbered from 1, and training files in checkpoint_dir itself.
-# Whether piano's notes print is not fixed: _model_class_output reads it from the notes switch at each call
-MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None}
 # The settings with a value (not None) that a model class's constructor does not take, at the Composer's defaults:
 # the model classes build with these unless a subclass gives its own (e.g. PIANO's parameterization). Settings left
 # out are None (the mode's default, or none) or keep their field's default (e.g. decoder_dropout_rate)
 UNEXPOSED_SETTING_DEFAULTS = {
     'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch', 'shuffle': True, 'min_kld_weight': 0.0,
-    'run_name': 'piano_integration', 'save_initial_weights': False,
 }
 # The setting that no model class takes an argument for, which the settings views leave out: the mode is the class
 SETTINGS_NO_CLASS_TAKES = ('mode',)
@@ -268,12 +263,13 @@ def _check_arguments_not_none(arguments):
 
 def _model_class_output():
     """
-    Return the output settings of a model-class call: MODEL_CLASS_OUTPUT and print_notes, read from the notes switch.
+    Return the output settings of a model-class call: print_notes, read from the notes switch.
 
     The switch is private and off by default, so the model classes stay quiet; the command-line scripts turn it on to
-    print piano's notes. It is read at each call, so a call follows the switch as it is then.
+    print piano's notes. It is read at each call, so a call follows the switch as it is then. train() also gives
+    print_epoch_lines and show_minibatch_progress, from its arguments.
     """
-    return {**MODEL_CLASS_OUTPUT, 'print_notes': _prints_notes()}
+    return {'print_notes': _prints_notes()}
 
 
 def _chooses_device(accelerator, devices):

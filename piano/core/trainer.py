@@ -202,11 +202,10 @@ class Trainer:
         )
 
     def _start(self):
-        """Set up the plan (loaders, optimizer, its note), then make the files' folder and save the initial weights."""
+        """Set up the plan (loaders, optimizer, its note), then make the files' folder."""
         setup = self.plan.setup()
         self.run.on_setup(setup)
         self.checkpoints.make_folder()
-        self.checkpoints.save_initial(self.run.network)
         return setup
 
     def _train_epochs(self, setup):
@@ -219,7 +218,7 @@ class Trainer:
             epoch_start = time.perf_counter()
             plan.start_epoch(epoch_idx)
             sums = plan.new_epoch_sums()
-            label = epoch_label(epoch_idx, max_epochs, output)
+            label = epoch_label(epoch_idx, max_epochs)
             # Each minibatch's range holds the loading of its batch (a range of its own) and its step, so a profile
             # tells loading from compute; the loop opens the ranges of the minibatch after the last, closed after it
             nvtx.range_push("Train mini-batch 0")
@@ -242,8 +241,7 @@ class Trainer:
             if plan.checkpoint_before_epoch_end:
                 checkpoints.save_epoch(epoch_idx, run.network)
             summary = plan.end_epoch(epoch_idx, metrics)
-            write_epoch_line(output, run.stream, epoch_idx, max_epochs, epoch_start,
-                             composer_text=summary.composer_text, model_class_text=summary.model_class_text)
+            write_epoch_line(output, run.stream, epoch_idx, max_epochs, epoch_start, summary.losses_text)
             if not plan.checkpoint_before_epoch_end:
                 checkpoints.save_epoch(epoch_idx, run.network)
             plan.track_best(epoch_idx, summary)

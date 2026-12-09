@@ -55,8 +55,7 @@ GROUP_FIELDS = {
         'min_delta', 'compile_model', 'matmul_precision', 'deterministic', 'random_seed', 'early_stopping_monitor',
     ),
     'output': (
-        'outdir', 'run_name', 'save_initial_weights', 'checkpoint_every_n_epochs', 'checkpoint_epochs',
-        'print_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'print_notes', 'checkpoint_subfolder',
+        'outdir', 'checkpoint_epochs', 'print_epoch_lines', 'show_minibatch_progress', 'print_notes',
     ),
 }
 
@@ -161,11 +160,12 @@ def test_as_dict_and_from_dict_round_trip(tmp_path):
 # ---------------------------------------------------------------------------
 def test_replace_routes_each_setting_to_its_group():
     config, _ = small_config()
-    replaced = config.replace(n_hidden=8, memory_mode='SparseCPU', lr=1e-3, run_name='other')
-    assert (replaced.model.n_hidden, replaced.data.memory_mode, replaced.training.lr, replaced.output.run_name) == (
-        8, 'SparseCPU', 1e-3, 'other')
+    replaced = config.replace(n_hidden=8, memory_mode='SparseCPU', lr=1e-3, print_notes=False)
+    assert (replaced.model.n_hidden, replaced.data.memory_mode, replaced.training.lr, replaced.output.print_notes) == (
+        8, 'SparseCPU', 1e-3, False)
     # The other settings are kept, and the old config is unchanged
-    assert replaced.replace(n_hidden=16, memory_mode='CPU', lr=config.training.lr, run_name=config.output.run_name) == config
+    assert replaced.replace(n_hidden=16, memory_mode='CPU', lr=config.training.lr,
+                            print_notes=config.output.print_notes) == config
     assert config.model.n_hidden == 16
     # An unknown name is a programming error, as a bad keyword argument
     with pytest.raises(TypeError):

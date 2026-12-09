@@ -144,7 +144,7 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
         def end_epoch(self, epoch_idx, metrics):
             self.calls.append(f'end_epoch {epoch_idx}')
             cells = f"Cells: {metrics['cells']}"
-            return EpochSummary(composer_text=f'{epoch_idx} {cells}', model_class_text=cells, metrics=metrics)
+            return EpochSummary(losses_text=cells, metrics=metrics)
 
         def track_best(self, epoch_idx, summary):
             self.calls.append(f'track_best {epoch_idx}')

@@ -64,14 +64,6 @@ EARLY_STOPPING_MONITORS = {
     'train_loss': 'total', 'reconstruction_loss_train': 'nll', 'kl_local_train': 'kld',
     'weighted_elbo_train': 'elbo', 'unweighted_loss_train': 'ref',
 }
-# The forms of a training call's epoch lines (piano.core.training_output): the Composer's, and the model classes'
-# ("Epoch n/N: <losses>, Time: <seconds> s", n counted from 1)
-EPOCH_LINE_FORMATS = ('composer', 'model class')
-# The output settings each training call gives: fields of OutputConfig, but no Composer argument or attribute. The
-# Composer always trains with their defaults (its output as before); the model classes give theirs in each train() call
-PER_CALL_OUTPUT_SETTINGS = (
-    'print_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'print_notes', 'checkpoint_subfolder',
-)
 
 # Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
 PIANO_DEFAULTS = {
@@ -269,15 +261,6 @@ def _check_annealing_epochs(name, n_epochs):
         raise ValueError(f"{name} must be 0 (no annealing) or more, not {n_epochs}")
 
 
-def _check_checkpoint_every_n_epochs(checkpoint_every_n_epochs):
-    """Raise an error for a checkpoint interval below 1 epoch; None turns periodic checkpoints off."""
-    if checkpoint_every_n_epochs is not None and checkpoint_every_n_epochs < 1:
-        raise ValueError(
-            f"checkpoint_every_n_epochs must be at least 1, not {checkpoint_every_n_epochs}: "
-            "use None to save no periodic checkpoints"
-        )
-
-
 def is_integer(value):
     """Return True if value is an integer (Python's or numpy's), not a bool (which Python counts as an integer)."""
     return isinstance(value, numbers.Integral) and not isinstance(value, (bool, np.bool_))
@@ -315,35 +298,13 @@ def check_is_bool(name, value):
         raise ValueError(f"{name} must be True or False, not {value!r}")
 
 
-def _check_epoch_line_format(epoch_line_format):
-    """Raise for an epoch line form other than EPOCH_LINE_FORMATS'."""
-    if epoch_line_format not in EPOCH_LINE_FORMATS:
-        formats = ', '.join(repr(name) for name in EPOCH_LINE_FORMATS)
-        raise ValueError(f"epoch_line_format must be one of {formats}, not {epoch_line_format!r}")
-
-
-def _check_checkpoint_subfolder(checkpoint_subfolder):
-    """Raise unless checkpoint_subfolder is None (files in outdir itself) or a folder name."""
-    if checkpoint_subfolder is not None and (not isinstance(checkpoint_subfolder, str) or not checkpoint_subfolder):
-        raise ValueError("checkpoint_subfolder must be a folder name (a non-empty str) or None, not "
-                         f"{checkpoint_subfolder!r}")
-
-
-def _check_checkpoint_options_have_outdir(outdir, save_initial_weights, checkpoint_every_n_epochs, checkpoint_epochs):
-    """Raise if an option that saves checkpoint files is on while outdir=None, which writes no files."""
-    if outdir is not None:
-        return
-    # Each option: whether it is on, and the setting that turns it off
-    options = {
-        'save_initial_weights': (bool(save_initial_weights), 'save_initial_weights=False'),
-        'checkpoint_every_n_epochs': (checkpoint_every_n_epochs is not None, 'checkpoint_every_n_epochs=None'),
-        'checkpoint_epochs': (checkpoint_epochs is not None, 'checkpoint_epochs=None'),
-    }
-    for option, (is_on, off_setting) in options.items():
-        if is_on:
-            raise ValueError(
-                f"{option} saves weights to files, but outdir=None writes none: give an outdir, or set {off_setting}"
-            )
+def _check_checkpoint_epochs_have_outdir(outdir, checkpoint_epochs):
+    """Raise if checkpoint_epochs, which saves weight files, is set while outdir=None, which writes no files."""
+    if outdir is None and checkpoint_epochs is not None:
+        raise ValueError(
+            "checkpoint_epochs saves weights to files, but outdir=None writes none: give an outdir, or set "
+            "checkpoint_epochs=None"
+        )
 
 
 def _check_exact_random_seed(random_seed):
@@ -548,18 +509,15 @@ class TrainingConfig:
 @dataclass(frozen=True, kw_only=True)
 class OutputConfig:
     """
-    What training writes: the folder (None: no files), the run name and the checkpoints, and how a training call shows
-    its progress (PER_CALL_OUTPUT_SETTINGS, with the Composer's output as their defaults).
+    Hold what training writes and how a training call shows its progress.
+
+    outdir is the folder of the training files; None writes no files.
     """
     outdir: str | None
-    run_name: str
-    save_initial_weights: bool
-    checkpoint_every_n_epochs: int | None
     # Numbers of trained epochs, as a tuple of ints; checked by Config against max_epochs
     checkpoint_epochs: tuple | None
-    # Each epoch's line on the call's stream, in the form of EPOCH_LINE_FORMATS (also the numbering of the bar's label)
+    # Each epoch's line on the call's stream, "Epoch n/N: <losses>, Time: <seconds> s" with n counted from 1
     print_epoch_lines: bool = True
-    epoch_line_format: str = 'composer'
     # A progress bar over each epoch's minibatches, on stderr
     show_minibatch_progress: bool = True
     # Notes are informational messages piano prints on stdout, such as the settings a training call uses, duplicate
@@ -567,25 +525,14 @@ class OutputConfig:
     # setting prints the Composer's notes while training (settings, compilation, files saved, early stopping) and the
     # datasets' notes on the stored counts
     print_notes: bool = True
-    # The folder under outdir that training writes its files to; None: outdir itself
-    checkpoint_subfolder: str | None = 'checkpoints'
 
     def __post_init__(self):
-        _check_checkpoint_every_n_epochs(self.checkpoint_every_n_epochs)
         for name in ('print_epoch_lines', 'show_minibatch_progress', 'print_notes'):
             check_is_bool(name, getattr(self, name))
-        _check_epoch_line_format(self.epoch_line_format)
-        _check_checkpoint_subfolder(self.checkpoint_subfolder)
         if self.outdir is not None:
             object.__setattr__(self, 'outdir', os.fspath(self.outdir))
         _store_builtins(self)
 
-
-# The per-call output settings the Composer trains with (their defaults): a Composer made from a model class's state
-# trains with these, not with the model class's
-COMPOSER_OUTPUT = {
-    field.name: field.default for field in dataclasses.fields(OutputConfig) if field.name in PER_CALL_OUTPUT_SETTINGS
-}
 
 # Each group's field of Config, by the name of the group's class
 GROUPS = {'model': ModelConfig, 'data': DataConfig, 'training': TrainingConfig, 'output': OutputConfig}
@@ -613,9 +560,7 @@ class Config:
         self._check_stratified_sampling()
         check_sparse_continuous_covariate_keys(self.data.sparse_continuous_covariate_keys, self.data.memory_mode)
         _check_checkpoint_epochs(self.output.checkpoint_epochs, self.training.max_epochs)
-        output = self.output
-        _check_checkpoint_options_have_outdir(output.outdir, output.save_initial_weights,
-                                              output.checkpoint_every_n_epochs, output.checkpoint_epochs)
+        _check_checkpoint_epochs_have_outdir(self.output.outdir, self.output.checkpoint_epochs)
         self._store_canonical_values()
 
     def _check_scvi_settings(self):
