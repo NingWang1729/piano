@@ -205,14 +205,6 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
     return StoppingPlan
 
 
-def composer_training_run(pianist):
-    """
-    The prepared Composer's training run, with its own output settings and the epoch lines on stdout: the one place
-    that names the Composer internals building it (other test files import it until their tests leave the Composer).
-    """
-    return pianist._training_run()
-
-
 class StopBeforeFitting(Exception):
     """Raised in place of training, once the training run a model's train() call built is captured."""
 

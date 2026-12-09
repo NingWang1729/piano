@@ -930,14 +930,20 @@ def test_train_size_edge_cases_in_exact_mode_equal_scvi_tools(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('train_size, expected', [(0.5, (100, 100)), (0.7, (140, 60)), (0.8, (160, 40)),
-                                                  (1, (200, 0))])
+                                                  (1, (200, 0)), (None, (180, 20)),
+                                                  # np.float32(0.8) is 0.800000011920929 as a float64: 161 cells
+                                                  (np.float32(0.8), (161, 39))])
 def test_train_size_sets_the_split_in_fast_mode(tmp_path, monkeypatch, train_size, expected):
-    # Also the cheap end-to-end check: the model trains and embeds every cell
+    # Also the cheap end-to-end check: the model trains and embeds every cell. The split depends only on the seed: a
+    # second model with the same seed splits the same cells
     monkeypatch.chdir(tmp_path)
-    model = make_model()
-    model.train(**{**TRAIN, 'max_epochs': 1}, train_size=train_size)
-    assert_split(model, *expected)
-    latent = model.get_latent_representation()
+    models = [make_model() for _ in range(2)]
+    for model in models:
+        model.train(**{**TRAIN, 'max_epochs': 1}, train_size=train_size)
+    assert_split(models[0], *expected)
+    assert np.array_equal(models[0].train_indices, models[1].train_indices)
+    assert np.array_equal(models[0].validation_indices, models[1].validation_indices)
+    latent = models[0].get_latent_representation()
     assert latent.shape == (N_CELLS, NETWORK['n_latent']) and np.isfinite(latent).all()
 
 

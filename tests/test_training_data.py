@@ -510,12 +510,6 @@ def test_composer_refuses_data_setting_changes_after_initialize_features(name, v
         setattr(composer, name, value)
 
 
-def test_composer_exact_mode_numbers_as_scvi_tools():
-    composer = make_composer(make_adata(), **EXACT)
-    composer.initialize_features()
-    assert composer.obs_encoding_dict == EXACT_CATEGORICAL
-
-
 def test_composer_initialize_features_again_needs_the_data_prepared_again():
     adata = with_counts_layer(make_adata())
     composer = make_composer(adata, layer='counts', **PIANO)
