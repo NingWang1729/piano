@@ -13,9 +13,9 @@ leads with the model classes. In short (the detailed entries follow):
 - Added: `piano.model.SCVI` and `piano.model.PIANO`, model classes with the API of scvi-tools' `scvi.model`
   (`setup_anndata`'s arguments in the constructor, `train()`, `get_latent_representation()`, `history`, `save` and
   `load`), where `piano.model.SCVI(exact=True)` is bit-identical to scvi-tools 1.4.2; `piano.settings.seed`;
-  `piano.highly_variable_genes` with scanpy's API; `Composer(layer=...)`, scVI mode's `dispersion='gene'` and scVI mode
-  without `batch_key`; `Composer(outdir=None)` and `Composer.configure_training()`; `n_adv_annealing_epochs`;
-  scvi-tools' `train_size` in `piano.model.SCVI.train()` and scVI mode. The model classes also have:
+  `piano.highly_variable_genes` with scanpy's API; `layer`, `dispersion='gene'` and training without `batch_key` in
+  `piano.model.SCVI`; `n_adv_annealing_epochs`; scvi-tools' `train_size` in `piano.model.SCVI.train()`. The model
+  classes also have:
   - PIANO's `decoder_dropout_rate`, the dropout of the decoder's hidden layers
   - `PIANO.train(early_stopping_monitor=...)`, which picks one of five of PIANO's training losses
   - `var_names`, the model's genes in order
@@ -30,10 +30,10 @@ leads with the model classes. In short (the detailed entries follow):
     `patience`, `min_delta`), with scvi-tools' names as aliases, also as the command line's flags
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
-  200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
-  print one line of losses per epoch and also save `model/`, and their scVI mode now defaults to the ZINB likelihood;
-  several printed warnings are now `warnings.warn` warnings; models saved by earlier versions (piano 0.2 included) may
-  no longer load (see Changed for how to keep a trained model).
+  200 epochs; the command-line scripts train through the model classes, print one line of losses per epoch and also save
+  `model/`, and their scVI mode now defaults to the ZINB likelihood; several printed warnings are now `warnings.warn`
+  warnings; models saved by earlier versions (piano 0.2 included) no longer load (see Changed for how to keep a trained
+  model).
 - Deprecated: nothing.
 - Removed: the Composer (`piano.Composer`, the module `piano.utils.composer`), files saved by `Composer.save` and the
   command line's `pianist.pkl`: use `piano.model.PIANO` or `piano.model.SCVI`; `piano.streaming_hvg_indices`: select
@@ -49,10 +49,10 @@ leads with the model classes. In short (the detailed entries follow):
   a `TypeError`. In `train()`, None by either name is the class's default. The constructors' `latent_size`,
   `distribution` and their aliases default to None, the class's default (32; SCVI 'zinb', PIANO 'nb').
 - `get_latent_representation(..., memory_mode=...)` of `piano.model.SCVI` and `PIANO`, and
-  `PIANO.get_counterfactual(..., memory_mode=...)`, read the call's cells in the given memory mode, as the Composer's
-  methods do; None (the default) keeps the model's memory mode. Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to
-  'CPU' and 'SparseCPU' with a warning; 'backed' needs backed AnnDatas, and a model with sparse continuous covariates
-  reads only in 'SparseCPU' (else a `ValueError` naming the fix).
+  `PIANO.get_counterfactual(..., memory_mode=...)`, read the call's cells in the given memory mode; None (the default)
+  keeps the model's memory mode. Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to 'CPU' and 'SparseCPU' with a
+  warning; 'backed' needs backed AnnDatas, and a model with sparse continuous covariates reads only in 'SparseCPU' (else
+  a `ValueError` naming the fix).
 - `get_latent_representation(adata, indices, give_mean, mc_samples, batch_size, ...)` of `piano.model.SCVI` and
   `PIANO` takes `mc_samples`, after `give_mean` as in scvi-tools: with `give_mean=False`, a positive number averages
   that many draws from each cell's posterior, as `PIANO.get_counterfactual(mc_samples=...)` does; 0 (the default)
@@ -84,15 +84,15 @@ leads with the model classes. In short (the detailed entries follow):
   training. `early_stopping_min_delta` is in the monitored loss's units. The model's settings and saves keep the
   monitor. The command-line scripts take it as `--early_stopping_monitor` (PIANO mode only).
 - `copy_adata`, `batchnorm_eps`, `batchnorm_momentum` and `epsilon` of `piano.model.SCVI` and `PIANO`, and
-  `train(shuffle=True, drop_last=None)` of both classes, settings only the Composer could set. `copy_adata=True` copies
-  the counts, so later edits of the AnnData do not reach training (default False shares them; with
-  `memory_mode='backed'` it has no effect and warns). The network's constants default to each mode's own: PIANO's
-  1e-5, 0.1 and 1e-5, and scVI's 1e-3, 0.01 and 1e-4, as scvi-tools. PIANO floors the posterior's standard deviation
-  at `epsilon`, and scVI adds it to the posterior variance; with `exact=True` other values train, but no longer match
+  `train(shuffle=True, drop_last=None)` of both classes, settings that only the Composer could set before.
+  `copy_adata=True` copies the counts, so later edits of the AnnData do not reach training (default False shares them;
+  with `memory_mode='backed'` it has no effect and warns). The network's constants default to each mode's own: PIANO's
+  1e-5, 0.1 and 1e-5, and scVI's 1e-3, 0.01 and 1e-4, as scvi-tools. PIANO floors the posterior's standard deviation at
+  `epsilon`, and scVI adds it to the posterior variance; with `exact=True` other values train, but no longer match
   scvi-tools. `drop_last=None` keeps the class's default (True for PIANO, False for SCVI). `exact=True` needs
-  `shuffle=True`, and `shuffle=False` with `samples_per_class` raises a `ValueError`, as does a last training
-  minibatch of 1 cell. The defaults train as before; the model's settings and saves keep these settings, and values
-  of the wrong type or out of range raise a `ValueError`.
+  `shuffle=True`, and `shuffle=False` with `samples_per_class` raises a `ValueError`, as does a last training minibatch
+  of 1 cell. The defaults train as before; the model's settings and saves keep these settings, and values of the wrong
+  type or out of range raise a `ValueError`.
 - `piano.model.PIANO(decoder_dropout_rate=0.0)` sets the dropout of the decoder's hidden layers, as `dropout_rate`
   does for the encoder: a number in [0, 1) (others, None included, raise a `ValueError`); the default 0.0 trains as
   before. The command-line scripts take it as `--decoder_dropout_rate` (PIANO mode only).
@@ -100,42 +100,27 @@ leads with the model classes. In short (the detailed entries follow):
   `check_values`, and returns and writes the same columns and `uns['hvg']` as `scanpy.pp.highly_variable_genes`, so it
   can replace it on raw counts, for one AnnData or several. 'seurat_v3_paper' orders genes by the number of batches in
   which they are highly variable first, as Seurat's SelectIntegrationFeatures.
-- `Composer(layer=...)` reads the raw counts of the training and query AnnDatas from `adata.layers[layer]` instead of
-  `adata.X` (default None: X), with the same count checks; a layer that is neither None nor a str, or a missing layer,
-  raises a `ValueError` when the Composer is created (a missing query layer, when the query is passed). Backed mode
-  reads counts from X on disk, so it raises a `ValueError` with a layer.
-- `Composer(dispersion=...)` in scVI mode: 'gene-batch' (the default, as before) keeps one inverse dispersion per gene
-  and batch; 'gene' keeps one per gene shared by all batches, scvi-tools' SCVI default, also bit-identically to
-  scvi-tools in exact scVI mode. Any case is accepted; scvi-tools' 'gene-label' and 'gene-cell' raise
-  `NotImplementedError`, other values a `ValueError`, and in PIANO mode any value but 'gene-batch' raises a `ValueError`
-  when the Composer is created. `EtudeSCVI` takes `dispersion`, and `EtudeSCVI.state_dict_from_scvi` maps a scvi-tools
-  VAE of either dispersion.
-- scVI mode without `batch_key` (in the Composer, and without `--batch_key` in the command-line scripts) puts all cells
-  in one batch, as scvi-tools does when `setup_anndata` gets no `batch_key`, also bit-identically in exact scVI mode;
+- `layer=...` of `piano.model.SCVI` and `PIANO` reads the raw counts of the training and query AnnDatas from
+  `adata.layers[layer]` instead of `adata.X` (default None: X), with the same count checks; a layer that is neither None
+  nor a str, or a missing layer, raises a `ValueError` when the model is created (a missing query layer, when the query
+  is passed). Backed mode reads counts from X on disk, so it raises a `ValueError` with a layer.
+- `piano.model.SCVI(dispersion=...)`: 'gene' (the default, as in scvi-tools) keeps one inverse dispersion per gene
+  shared by all batches, also bit-identically to scvi-tools with `exact=True`; 'gene-batch' keeps one per gene and
+  batch, as the command-line scripts' scVI mode does. Any case is accepted; scvi-tools' 'gene-label' and 'gene-cell'
+  raise `NotImplementedError`, other values a `ValueError`. `EtudeSCVI` takes `dispersion`, and
+  `EtudeSCVI.state_dict_from_scvi` maps a scvi-tools VAE of either dispersion.
+- scVI mode without `batch_key` (`piano.model.SCVI`, and the command-line scripts without `--batch_key`) puts all cells
+  in one batch, as scvi-tools does when `setup_anndata` gets no `batch_key`, also bit-identically with `exact=True`;
   nothing is added to the AnnData. It used to raise a `ValueError`. `EtudeSCVI` takes `has_batch_column=False` (with
   `n_batch=1`) for an augmented matrix without a batch block.
-- `Composer(outdir=None)` writes no files at all: no checkpoint folder, `model_last.pt`, `model_checkpoint.pt` or
-  `var_names.csv`; the trained weights and `var_names` stay in the Composer. `save_initial_weights`,
-  `checkpoint_every_n_epochs` and `checkpoint_epochs` raise a `ValueError` with `outdir=None` when the Composer is
-  created. Before, `outdir=None` wrote the files to a folder named `None`.
-- `Composer.configure_training(...)` changes training settings after creation: `max_epochs`, `batch_size`, `lr`,
-  `weight_decay`, `min_kld_weight`, `max_kld_weight`, `n_annealing_epochs`, `n_adv_annealing_epochs`,
-  `early_stopping`, `patience`, `min_delta`, `memory_mode`, `device`, `outdir`, `checkpoint_epochs` and `train_size`
-  (keyword-only). Settings left out keep their values; None raises except for `outdir`, `checkpoint_epochs` and
-  `train_size`. Every creation check runs again on the merged settings, with the creation messages, and a call that
-  raises changes nothing. `memory_mode` cannot change after `prepare_data()` (nor to or from 'backed' after
-  `initialize_features()`); a new `device` moves a built model, a CUDA index the machine lacks raises a `ValueError`,
-  and with `compile_model` a move to the CPU runs the creation check for a C++ compiler. No random state changes.
-- `Composer(n_adv_annealing_epochs=...)` (command line: `--n_adv_annealing_epochs`), also in `configure_training`:
-  the number of epochs over which PIANO mode's adversary weight warms up from `min_adv_weight` to `max_adv_weight`
-  (default 200, the earlier length; 0 or more). Before, the adversary warmed up over `n_annealing_epochs`. scVI mode has
-  no adversary, so a value other than None raises a `ValueError` there.
-- `Composer(train_size=...)`, also in `configure_training`: the fraction of the cells scVI mode's split trains on, as
-  scvi-tools' `train_size`. None (the default) is scVI's default split, as before (90%, with a last training minibatch
-  of 1 or 2 cells moved to the validation cells without `drop_last`); a number in (0, 1] trains on ceil(train_size *
-  cells) cells and moves none, as scvi-tools, also bit-identically in exact scVI mode. Other values (booleans and
-  strings included), a split whose last training minibatch holds 1 cell without `drop_last`, and in PIANO mode any value
-  but None raise a `ValueError`.
+- `piano.model.PIANO.train(plan_kwargs={'n_adv_annealing_epochs': ...})` (command line: `--n_adv_annealing_epochs`):
+  the number of epochs over which the adversary weight warms up from `min_adv_weight` to `max_adv_weight` (default
+  200, the earlier length; 0 or more). Before, the adversary warmed up over `n_annealing_epochs`.
+- `piano.model.SCVI.train(train_size=...)`: the fraction of the cells the split trains on, as scvi-tools' `train_size`.
+  None (the default) is scVI's default split (90%, with a last training minibatch of 1 or 2 cells moved to the
+  validation cells without `drop_last`); a number in (0, 1] trains on ceil(train_size * cells) cells and moves none, as
+  scvi-tools, also bit-identically with `exact=True`. Other values (booleans and strings included) and a split whose
+  last training minibatch holds 1 cell without `drop_last` raise a `ValueError`.
 - `piano.settings.seed` (default 0), the random seed that piano's model classes read when they are created, like
   `scvi.settings.seed`; setting it reseeds nothing at once. A value that is not an integer from 0 to 2**32 - 1 raises a
   `ValueError`.
@@ -183,27 +168,24 @@ leads with the model classes. In short (the detailed entries follow):
   `'CPU'` or `'SparseCPU'`, with a warning. A later save keeps the CPU memory mode. To train in GPU memory again, build
   a new model (it starts from new weights).
 - `piano.model.PIANO`, PIANO's own model with the API of `piano.model.SCVI` (constructor keys, `train()`,
-  `get_latent_representation()`, save and load), so SCVI scripts that use the shared keys run by changing the class
-  name (scVI-only arguments such as `labels_key`, `exact`, `dispersion` or a `train_size` are not
-  accepted), with PIANO's defaults
-  (`train()`: 512 cells per minibatch, 50 epochs). `batch_key` is the first categorical covariate (used once, with a
-  warning, if also in `categorical_covariate_keys`); PIANO's options keep the Composer's names; `dispersion` raises a
-  `ValueError`; `history` is None; `get_counterfactual()` is exposed and `get_normalized_expression()` raises
-  `NotImplementedError` pointing to it. The KL and adversary weights are training settings, set in
-  `train(plan_kwargs=...)`: the KL keys and the adversary keys `min_adv_weight`, `max_adv_weight` and
-  `n_adv_annealing_epochs`. Each `train()` call starts from PIANO's defaults. The Composer's names `min_adv_weight`,
-  `max_adv_weight` and `n_adv_annealing_epochs` given to the constructor raise a `TypeError` naming the `plan_kwargs`
-  key.
-- `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1
-  within each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction
-  and KL parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
-  `piano.model.PIANO`: the Composer's total, ELBO, reconstruction, KL, adversary and unweighted losses), the KL (and
-  adversary) weight and the epoch's time in seconds; the Composer's other notes stay quiet. The error raised when
-  scVI-mode training diverges counts epochs from 1, as the epoch lines and `best_epoch` do.
-  `train(enable_progress_bar=False)` turns off all training output. The progress bar over each epoch's minibatches is
-  off by default and shown, on stderr with the same `Epoch n/N` label, with the new
-  `train(show_minibatch_progress=True)`, which raises a `ValueError` with `enable_progress_bar=False` or for a value
-  that is not a bool. `Composer.train` prints as before.
+  `get_latent_representation()`, save and load), so SCVI scripts that use the shared keys run by changing the class name
+  (scVI-only arguments such as `labels_key`, `exact`, `dispersion` or a `train_size` are not accepted), with PIANO's
+  defaults (`train()`: 512 cells per minibatch, 50 epochs). `batch_key` is the first categorical covariate (used once,
+  with a warning, if also in `categorical_covariate_keys`); `dispersion` raises a `ValueError`; `history` is None;
+  `get_counterfactual()` is exposed and `get_normalized_expression()` raises `NotImplementedError` pointing to it. The
+  KL and adversary weights are training settings, set in `train(plan_kwargs=...)`: the KL keys and the adversary keys
+  `min_adv_weight`, `max_adv_weight` and `n_adv_annealing_epochs`. Each `train()` call starts from PIANO's defaults.
+  `min_adv_weight`, `max_adv_weight` and `n_adv_annealing_epochs` given to the constructor raise a `TypeError` naming
+  the `plan_kwargs` key.
+- `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
+  each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
+  parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
+  `piano.model.PIANO`: the total, ELBO, reconstruction, KL, adversary and unweighted losses), the KL (and adversary)
+  weight and the epoch's time in seconds; piano's other notes stay quiet. The error raised when scVI-mode training
+  diverges counts epochs from 1, as the epoch lines and `best_epoch` do. `train(enable_progress_bar=False)` turns off
+  all training output. The progress bar over each epoch's minibatches is off by default and shown, on stderr with the
+  same `Epoch n/N` label, with the new `train(show_minibatch_progress=True)`, which raises a `ValueError` with
+  `enable_progress_bar=False` or for a value that is not a bool.
 - The command-line scripts (`python -m piano` and `run_piano_integration.py`) train through `piano.model.PIANO`
   (`--mode piano`) or `piano.model.SCVI` (`--mode scvi`), with the same settings as before, apart from `--batch_key` in
   PIANO mode (below), and also save the trained model to `model/` in the run folder (load it with the mode's class's
@@ -220,100 +202,39 @@ leads with the model classes. In short (the detailed entries follow):
   piano's name, and accept scvi-tools' names as alias flags (`--n_latent`, `--gene_likelihood`, `--max_kl_weight`,
   `--min_kl_weight`, `--n_epochs_kl_warmup`, `--early_stopping_patience`, `--early_stopping_min_delta`); giving a flag
   and its alias is a usage error. The new `--min_kld_weight` (default 0) sets the KL weight's starting value.
-- `mc_samples` of `get_counterfactual` (the Composer's and `piano.model.PIANO`'s) and the Composer's
-  `get_latent_representation` must be an integer: bools and floats raise a `ValueError`, as negative numbers did.
-- The errors of the restricted unpickler of `Composer.load` say "piano refuses to ..." (e.g. "piano refuses to
-  unpickle ..." and "piano refuses to load the tensors ..."); they said "Composer.load refuses to ...". `Composer.load`
-  still raises `pickle.UnpicklingError` for refused pickles; the model classes' `load` raises `ValueError`.
-- An empty list or tuple of AnnDatas raises a `ValueError` naming the fix in the Composer (it was an
-  `AssertionError`), `piano.model.SCVI`, `piano.model.PIANO` and their `load()`, whose `adata` is checked as at
-  creation: also a `TypeError` for an entry that is not an AnnData. The `TypeError` for such an entry now says "piano
-  takes AnnData objects" (it said "Composer").
-- Setting a Composer setting by assignment (e.g. `pianist.max_epochs = 100`) runs the checks of creation and
-  `configure_training`: a value they refuse, or None for one of `configure_training`'s settings, raises the same error
-  and leaves the setting unchanged (it used to be stored and fail later, or not at all); settings that have no check at
-  creation are still stored as given. A memory mode is taken in any case
-  and falls back without a GPU, with a warning. `mode`, `exact` and `batch_key` are fixed at creation and
-  `categorical_covariate_keys` is read-only: writing them raises a `ValueError` (create a new Composer instead).
-  `set_determinism(random_seed=..., deterministic=...)` checks its values the same way.
-- The network settings `n_hidden`, `n_layers`, `latent_size`, `adversarial`, `dropout_rate`, `decoder_dropout_rate`,
-  `batchnorm_eps`, `batchnorm_momentum` and `epsilon` are now Composer attributes, and writing them (or
-  `distribution`) changes `model_kwargs` for the next `prepare_model()`. `model_kwargs` is a read-only mapping, not a
-  dict: changing it in place, `copy.deepcopy`, pickling or JSON-encoding it raise a `TypeError` (copy it with
-  `dict(pianist.model_kwargs)`; pass one-off changes to `prepare_model(**model_kwargs)`).
-- `sparse_continuous_covariate_keys` reads back as a new list of tuples, not the list given.
-- The device is read from where the model's weights are, never stored apart from them: `pianist.device` and the
-  PyTorch modules' `device` (`Etude`, `EtudeSCVI`: now the device of their parameters) are a `torch.device` in
-  canonical form once a model exists, e.g. `torch.device('cuda', 0)` (a bare 'cuda' is the current CUDA device) or
-  `torch.device('cpu')`, instead of the value given; `pianist.device` is `None` before `prepare_model()` builds the
-  model (it is built on the device given to `configure_training(device=...)`, by default a CUDA GPU if there is one).
-  They no longer equal a string such as 'cpu' (compare `.type`), messages print e.g. `cuda:0`, and assigning
-  `pianist.device` or a module's `device` raises AttributeError: move with `configure_training(device=...)` or
-  `model.to(device)`; `train()` trains where the weights are and no longer moves them back to the device last given to
-  `configure_training`.
-- `Composer.configure_training(...)` on a Composer without training AnnDatas (loaded by `Composer.load`, or a copy)
-  now sets `batch_size`, `early_stopping`, `checkpoint_epochs`, `memory_mode` and `train_size` instead of raising a
-  `ValueError`, checking their values only (assignment does the same). With training AnnDatas these settings are still
-  checked against the cells when they change, and `train()` checks them again before training.
-- When one call has several problems, which error or warning comes first can change: at creation, settings errors
-  come before AnnData errors, the creation warnings (`batch_key` unused in PIANO mode, scVI's one-epoch default, no
-  adversary to train, `stratify_column` without `samples_per_class`) after the AnnData checks, and the GPU fallback
-  warning first; the checks of settings against the cells come after the value checks. Single errors keep their
-  messages, except that `configure_training(max_epochs=0)` with `checkpoint_epochs` set now names `max_epochs`, and
-  `checkpoint_epochs` messages show a tuple given as a list. The `stratify_column` warning now points at the caller's
-  line.
-- Exact scVI mode (`exact=True`) trains on one AnnData. If a Composer or `piano.model.SCVI` in exact mode is given
-  several AnnDatas that also have other problems, those other errors (and any covariate warnings) now come first, and
-  the one-AnnData error last. The error messages themselves are unchanged.
-- The Composer's encoding attributes (`var_names`, `input_size`, `obs_encoding_dict`, ..., `categorical_mask`),
-  `adata` and `train_adataset` are read-only, and the encodings hold plain Python values: codes are `int` instead of
-  numpy integers (so the printed "Encoding covariates with" note shows plain numbers), and `var_names` no longer keeps
-  the name of the AnnData's gene index. A second `prepare_data()` returns the training dataset it built before instead
-  of building a new one. Calling `initialize_features()` again keeps the training AnnDatas it prepared and drops that
-  dataset: `train_adataset` is None and `memory_mode` can change until the next `prepare_data()`.
-  `initialize_features()` returns None instead of True. After `initialize_features()`, writing a new `copy_adata` or
-  `layer` raises a ValueError while the Composer holds the training AnnDatas it prepared (they are prepared once, so
-  it would have no effect): set them before it, or create a new Composer. A Composer from `Composer.load` holds none,
-  so its `layer`, used for queries, can still change. A saved Composer holds its encodings as one object and no longer
-  holds a dataset builder.
-- The Composer's `exact_training_rng_state`, torch's CPU generator state right after `prepare_model()` built the model,
-  is kept in every mode, not only in exact scVI mode (so a saved Composer holds it in every mode). It is read-only and
-  returns a copy, so changing the array changes nothing; before a model is built it is None.
+- The PyTorch modules' `device` (`Etude`, `EtudeSCVI`) is now the device of their parameters, a `torch.device` in
+  canonical form, e.g. `torch.device('cuda', 0)` or `torch.device('cpu')`, instead of the value given. It no longer
+  equals a string such as 'cpu' (compare `.type`), and assigning it raises `AttributeError`: move the module with
+  `model.to(device)`.
 - `piano.utils.scvi_mode` moved into the package-private `piano.core`, so importing it fails. The command line's
   `--help` lists scVI mode's defaults, and `piano.model.SCVI`'s signature lists its own.
-- Every Composer has `train_indices` and `validation_indices` (None until scVI mode splits the cells). In PIANO mode
-  `checkpoint_path` is set when a training call ends, not when it starts, so a call that fails keeps the previous
-  call's `checkpoint_path` (as it already kept `best_epoch`); the model's weights and `train_adata_loader` are those of
-  the failed call.
-- scVI mode keeps its training loader in `train_adata_loader`, as PIANO mode does (it stayed None). As in PIANO mode,
-  `checkpoint_path` is set when a training call ends, so a call that fails keeps the previous call's `history`,
-  `best_epoch`, `train_indices`, `validation_indices` and `checkpoint_path` (it left a partial history); the model's
-  weights and `train_adata_loader` are those of the failed call.
-- Models saved by earlier versions of piano (piano 0.2 and development versions of 0.3.0) may no longer load. To keep
-  a trained model, load it with the version that saved it and save its weights with
-  `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then create a
-  Composer with the same settings (including the network: `n_hidden`, `n_layers`, `latent_size`, as in the old
-  `pianist.model_kwargs`) on the same training data subset to the model's genes (the old `pianist.var_names`), call
-  `pianist.prepare_model()` and then `pianist.load_model(path)`. For a PIANO-mode model, whose network is unchanged,
-  `piano.model.PIANO` does the same: build it on the same genes with the same settings, including the network
-  (`n_hidden`, `n_layers`, `n_latent`), the same `categorical_covariate_keys` in the same order without `batch_key`
-  (in 0.2 the batch was one of them) and the same category labels, and call `model.load_weights(path)`.
+- Models saved by earlier versions of piano (piano 0.2 and development versions of 0.3.0) no longer load. To keep a
+  trained PIANO-mode model, load it with the version that saved it and save its weights with
+  `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then build
+  `piano.model.PIANO` with the same settings (including the network: `n_hidden`, `n_layers` and `latent_size`) on the
+  same training data subset to the model's genes (the old `pianist.var_names`), the same `categorical_covariate_keys` in
+  the same order without `batch_key` (in 0.2 the batch was one of them) and the same category labels, and call
+  `model.load_weights(path)`. A scVI-mode model's weights load the same way into `piano.model.SCVI` built with
+  `dispersion='gene-batch'` and the old `distribution` (in 0.2, 'nb' unless given), the same `batch_key`, covariate keys
+  and network, on the same genes; a model of exact scVI mode (`exact=True`) loads the same way into
+  `piano.model.SCVI(exact=True)`.
 - PIANO mode's KL schedule is scVI's: `max_kld_weight` defaults to 1.0 (was 0.5) and `n_annealing_epochs` to 400 (was
-  200), in the Composer and the command-line scripts. With both left at their defaults and `min_kld_weight` 0 (its
-  default), the slope is the same, so training up to 200 epochs, including the default 50, is unchanged; runs past 200
-  epochs keep raising the KL weight to 1.0 instead of holding it at 0.5. With a nonzero `min_kld_weight`, or with only
-  one of the two changed from its default, the weights change: e.g. `n_annealing_epochs=max_epochs` now anneals to
-  1.0, and an explicit `max_kld_weight` rises at half the earlier slope. Pass `max_kld_weight=0.5,
-  n_annealing_epochs=200` for the earlier schedule.
-  `n_annealing_epochs` no longer sets the adversary's warm-up, which keeps its 200 epochs (`n_adv_annealing_epochs`).
+  200), in the command-line scripts, as in `piano.model.PIANO`. With both left at their defaults and `min_kld_weight` 0
+  (its default), the slope is the same, so training up to 200 epochs, including the default 50, is unchanged; runs past
+  200 epochs keep raising the KL weight to 1.0 instead of holding it at 0.5. With a nonzero `min_kld_weight`, or with
+  only one of the two changed from its default, the weights change: e.g. `n_annealing_epochs=max_epochs` now anneals to
+  1.0, and an explicit `max_kld_weight` rises at half the earlier slope. Pass
+  `--max_kld_weight 0.5 --n_annealing_epochs 200` (`piano.model.PIANO.train(plan_kwargs=...)`:
+  `max_kld_weight=0.5, n_annealing_epochs=200`) for the earlier schedule. `--n_annealing_epochs` no longer sets the
+  adversary's warm-up, which keeps its 200 epochs (`--n_adv_annealing_epochs`).
 - In PIANO mode, the command-line scripts' `--batch_key` now also changes the model: it is the first categorical
   covariate, as in `piano.model.PIANO` (before, it only chose the batches of gene selection and benchmarking). Runs
   that list the batch first in `--categorical_covariate_keys` (or only there) train the same model as before; runs
   that list it later, or not at all, train another model.
 - In scVI mode, the command-line scripts stop with a usage error, before reading any data, for PIANO-only flags given
   away from their defaults (`--adversarial True`, `--parameterization`, `--min_adv_weight`, `--max_adv_weight`,
-  `--n_adv_annealing_epochs`, `--stratify_column`, `--samples_per_class`); before, the Composer raised for them
-  after the data were loaded.
+  `--n_adv_annealing_epochs`, `--stratify_column`, `--samples_per_class`); before, training raised for them after the
+  data were loaded.
 - The command-line scripts print each epoch's losses on one line, as `train()` of the model classes does (`Epoch n/N:`
   counted from 1, the mode's losses, the KL (and in PIANO mode the adversary) weight and the epoch's time; in scVI mode
   also the training loss, and the validation ELBO on epochs that score it), and print piano's notes, which the model
@@ -328,18 +249,14 @@ leads with the model classes. In short (the detailed entries follow):
 - Counts above 65535 in an in-memory AnnData, a query AnnData with other genes or another gene order, and
   deterministic training with CUDA already in use now warn with `warnings.warn` (a `UserWarning`) instead of printing a
   "Warning:" line.
-
-- The Composer's note that `adversarial=True` has no effect without categorical covariates (and is turned off) is now
-  a `UserWarning` (`warnings.warn`) instead of a printed "Warning:" line.
-- `Composer.prepare_model()` no longer prepares the training data (it called `prepare_data()`): it builds the model
-  from the sizes `initialize_features()` found, calling that if needed, so `get_latent_representation()` works without
-  building a training dataset. `train()` prepares the data if needed, as before, with the same results.
-
-- The default network is 3 hidden layers of 256 units with 32 latent dimensions in both modes, also in exact scVI mode,
-  the command-line scripts and `Etude`/`EtudeMuTheta` (was 4 x 512, with 32 latent dimensions in PIANO mode and 10 in
-  scVI mode). Pass `n_layers=4, n_hidden=512` (and `latent_size=10` in scVI mode) for the old network; it is
-  recommended for larger datasets such as whole-brain integrations. `EtudeSCVI` keeps scvi-tools' defaults (1 x 128, 10
-  latent dimensions); the Composer always passes its own.
+- The note that `adversarial=True` has no effect without categorical covariates (and is turned off) is now a
+  `UserWarning` (`warnings.warn`) instead of a printed "Warning:" line.
+- The default network is 3 hidden layers of 256 units with 32 latent dimensions in both modes of the command-line
+  scripts, exact scVI mode included, in `piano.model.PIANO` and `SCVI`, and in `Etude`/`EtudeMuTheta` (was 4 x 512, with
+  32 latent dimensions in PIANO mode and 10 in scVI mode, as in 0.2's Composer). Pass `--n_layers 4 --n_hidden 512`
+  (Python: `n_layers=4, n_hidden=512`), and `--latent_size 10` (`latent_size=10`) in scVI mode, for the old network; it
+  is recommended for larger datasets such as whole-brain integrations. `EtudeSCVI` keeps scvi-tools' defaults (1 x 128,
+  10 latent dimensions).
 - The command-line scripts stop with a usage error for `--scib_benchmarking` without `--batch_key`, before reading any
   data (it used to fail after training).
 - `piano.highly_variable_genes`: the first argument is named `adata` (was `adata_list`) and the others are
@@ -361,33 +278,16 @@ leads with the model classes. In short (the detailed entries follow):
   `adata[:, adata.var['highly_variable']]`, for training and queries, and reads only their genes (it used to raise for
   any backed view when preparing the data). `piano.highly_variable_genes` reads such a view's counts from its file in
   chunks (before, it loaded the view's whole X into memory for every chunk). A view that drops, reorders or renames
-  cells raises a `ValueError` when the Composer is created (for a query, when it is passed) and in
+  cells raises a `ValueError` when a model is created (for a query, when it is passed) and in
   `piano.highly_variable_genes`: write the subset to a new file, e.g. `adata[cells].copy(filename='subset.h5ad')`.
-- The Composer trains on all genes of the AnnDatas it is given, in both modes. Before, a PIANO-mode Composer selected
-  4096 highly variable genes by default; it now trains on every gene, which takes more memory and time on AnnDatas
-  that were not subset to selected genes: select genes first, e.g.
-  `piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key='batch', subset=True)`, then create the Composer.
-- Several training AnnDatas must have the same genes in the same order, else a `ValueError` when the Composer is
-  created; before, the first AnnData's genes were used and the other AnnDatas' extra genes left out silently, and a
-  missing gene raised only when the genes were selected. Query AnnDatas still need only contain the model's genes.
-- The Composer warns when it is created if a training AnnData has a boolean `var['highly_variable']` column with at
-  least one False value, since it trains on all genes, not only those marked; a column of another dtype is not read
-  as a mask and gives no warning.
-- The Composer no longer warns when it shares the counts of an in-memory training AnnData (not a view); it still
-  shares them (documented: do not change `adata.X` in place while using the Composer, or pass
-  `copy_adata=True`).
-- The command-line scripts subset every training file to the selected genes in the same order, and no longer pass
-  `n_top_genes` or `hvg_batch_key` to the Composer; the genes they select are unchanged. A training file without all
-  the selected genes raises a `ValueError` right after gene selection (before, it was subset to the selected genes it
-  had, and the Composer raised a `ValueError` later, when training started).
+- The command-line scripts subset every training file to the selected genes in the same order; the genes they select are
+  unchanged. A training file without all the selected genes raises a `ValueError` right after gene selection (before, it
+  was subset to the selected genes it had, and training raised a `ValueError` later, when it started).
 - Warnings point at the line of your code that led to them, also through `piano.model.SCVI` and `piano.model.PIANO`
   (before, some pointed into piano's own files); under the command-line scripts, at the script's line. Backed mode's
   warning about clipped counts, raised as the data loader reads a batch, still points at piano's dataset. The warnings
   now carry the module of your code, so a filter by `module='piano'` no longer matches them: filter by message or
   category instead.
-- `get_counterfactual(covariates={key: np.array(['marginal'])})`, a one-element array holding `'marginal'`, averaged
-  over the categories; it is now the label `'marginal'` (which raises unless it is a training label), as the list
-  `['marginal']` already was. Pass the string `'marginal'` to average.
 
 ### Removed
 
@@ -439,18 +339,9 @@ leads with the model classes. In short (the detailed entries follow):
 - `piano.streaming_hvg_indices` (also `piano.utils.streaming_hvg_indices`), which selected genes from log-normalized
   backed counts and so differed from Seurat v3: use `piano.highly_variable_genes`, which reads backed AnnDatas in
   chunks. statsmodels, used only by it, is no longer a dependency.
-- The Composer's gene selection arguments `n_top_genes`, `geneset_path`, `hvg_batch_key` and `flavor`: passing any of
-  them, even None, raises a `ValueError` when the Composer is created, naming them and the fix: select genes first with
-  `piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key='batch', subset=True)`, or subset every AnnData to a
-  gene list with `adata[:, genes].copy()` (for a gene set file, `genes = piano.read_gene_set_genes(adata.var_names,
-  path)`). The Composer's parameters after `exact`, from `copy_adata` on, moved position, as did those after
-  `n_annealing_epochs`, where `n_adv_annealing_epochs` was added, and those after `drop_last`, where `train_size` was
-  added: pass them by keyword.
-- `n_top_genes` from `piano.utils.scvi_mode.SCVI_DEFAULTS` (the module is now `piano.core.scvi_mode`), which no
-  Composer reads any more.
 - `EtudeSCVI`'s `exact` argument (passing it raises a `TypeError`): exact scVI mode's model is its own class,
   `ExactEtudeSCVI` (`piano.ExactEtudeSCVI`, `piano.models.ExactEtudeSCVI`), with `EtudeSCVI`'s other arguments.
-  `Composer(mode='scvi', exact=True)` and `piano.model.SCVI(exact=True)` build it and train as before.
+  `piano.model.SCVI(exact=True)` builds it and trains as before.
 
 ### Fixed
 
