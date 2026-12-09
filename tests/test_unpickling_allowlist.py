@@ -40,13 +40,12 @@ N_GENES = 50
 
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 
-# The text every refusal of a load (Composer.load, and the model classes' load) ends with
+# The text every refusal of Composer.load ends with
 TRUST_MESSAGE = 'Only load files you trust'
 
 
 # ---------------------------------------------------------------------------
-# Composer.load refuses pickles that hold anything a file saved by piano does not hold (the model classes' load reads
-# their state with the same unpickler)
+# Composer.load refuses pickles that hold anything a file saved by piano does not hold
 #
 # Each crafted pickle below would run a harmless command if it were unpickled: it creates the file 'marker' in tmp_path,
 # a new, empty directory pytest makes for each test. The tests check that Composer.load raises pickle.UnpicklingError and
@@ -102,8 +101,8 @@ def test_load_refuses_foreign_class(tmp_path):
 
 
 def test_refusals_name_piano_not_composer_load(tmp_path):
-    # The unpickler also reads the model classes' saves, so its errors say "piano refuses to ..." (they said
-    # "Composer.load refuses to ..."): a foreign global, and pickled tensor bytes that hold more than tensor data
+    # The unpickler's errors say "piano refuses to ..." (they said "Composer.load refuses to ..."): a foreign global,
+    # and pickled tensor bytes that hold more than tensor data
     path = write_pickle(collections.Counter({'a': 1}), tmp_path / 'pianist.pkl')
     with pytest.raises(pickle.UnpicklingError, match='^piano refuses to unpickle collections.Counter'):
         Composer.load(path, device='cpu')

@@ -94,9 +94,16 @@ leads with the model classes. In short (the detailed entries follow):
   categorical labels the model was not trained on, and `train()` without `max_epochs` takes scvi-tools' number of epochs
   for the cells given to `load`. The no-GPU warning of `accelerator='auto'` now says "using the CPU" (it is also given
   by `load`), and `train(devices=[i])` with `accelerator='cpu'` says the accelerator is the CPU. The folder holds
-  `piano_model.json` (the class and its arguments), `model_state.pkl` (the model's settings, network and training
-  results; `load` unpickles it with the restricted unpickler of `Composer.load`) and, with `save_anndata=True`,
-  `adata.h5ad`.
+  `piano_model.json` (the piano version, the class and its arguments), `model_state.pt` (the model's settings, weights
+  and training results, written with `torch.save` and read by `load` with `torch.load(weights_only=True)`; the
+  training and validation cells are kept as one bit per cell each, and a loaded model's `train_indices` and
+  `validation_indices` list them in the order of the cells in the data) and, with `save_anndata=True`, `adata.h5ad`.
+  `load` checks the saved settings again as at creation; a folder it cannot load (saved in an earlier format,
+  unreadable, or with settings this version does not take) raises a `ValueError` naming the file, the piano version
+  that saved it and the fix (for an earlier format or other settings: train the model again with this version and save
+  it). Saves of earlier versions, development versions of 0.3.0 included, do not load; overwriting such a folder leaves
+  its old `model_state.pkl` in place. `save` raises a `ValueError` naming the value, and writes nothing, for a value
+  `load` could not read back, such as a pandas `Timestamp` among a sparse continuous covariate's categories.
 - Creating a `piano.model.SCVI` or `piano.model.PIANO` leaves torch's process-wide determinism flags as they are:
   `train()` sets them from `deterministic` in every mode, `exact=True` included. Nothing printed during the model
   classes' calls is hidden (e.g. a library's own prints during `train()`); piano itself prints only `train()`'s epoch
@@ -141,9 +148,9 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Changed
 
-- The errors of the restricted unpickler (`Composer.load`, and `load` of the model classes, which reads their saves with
-  it) say "piano refuses to ..." (e.g. "piano refuses to unpickle ..." and "piano refuses to load the tensors ...");
-  they said "Composer.load refuses to ...".
+- The errors of the restricted unpickler of `Composer.load` say "piano refuses to ..." (e.g. "piano refuses to
+  unpickle ..." and "piano refuses to load the tensors ..."); they said "Composer.load refuses to ...". `Composer.load`
+  still raises `pickle.UnpicklingError` for refused pickles; the model classes' `load` raises `ValueError`.
 - An empty list or tuple of AnnDatas raises a `ValueError` naming the fix in the Composer (it was an
   `AssertionError`), `piano.model.SCVI`, `piano.model.PIANO` and their `load()`, whose `adata` is checked as at
   creation: also a `TypeError` for an entry that is not an AnnData. The `TypeError` for such an entry now says "piano

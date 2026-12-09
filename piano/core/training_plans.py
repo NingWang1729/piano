@@ -100,9 +100,9 @@ class TrainingPlan(ABC):
             track_best, record_epoch_for_early_stopping, should_stop_early
         final_weights, describe_final_weights, best_weights
 
-    After the call the Trainer reads best_epoch, history, train_indices and validation_indices. The class attributes
-    step_metric (the loss the training step minimizes) and compile_dynamic (torch.compile's dynamic) shape the
-    training step. A plan writes its notes through training_output.note with the run's output settings.
+    After the call the Trainer reads best_epoch, history, train_indices, validation_indices and n_obs. The class
+    attributes step_metric (the loss the training step minimizes) and compile_dynamic (torch.compile's dynamic) shape
+    the training step. A plan writes its notes through training_output.note with the run's output settings.
     """
     step_metric = 'total'
     compile_dynamic = None
@@ -116,6 +116,7 @@ class TrainingPlan(ABC):
         self.history = None
         self.train_indices = None
         self.validation_indices = None
+        self.n_obs = None
 
     @classmethod
     @abstractmethod
@@ -384,8 +385,9 @@ class ScviTrainingPlan(TrainingPlan):
         """
         data, training, output = self.run.config.data, self.run.config.training, self.run.config.output
         # scVI's split; the validation loader reads its cells in order, as scVI's does
+        self.n_obs = len(self.run.dataset)
         self.train_indices, self.validation_indices = scvi_split(
-            len(self.run.dataset), training.train_size, training.batch_size, data.drop_last, training.random_seed)
+            self.n_obs, training.train_size, training.batch_size, data.drop_last, training.random_seed)
         train_loader, self._validation_loader = self.loaders(self.train_indices, self.validation_indices)
         self.run.network.train()
         optimizer = self.optimizer()

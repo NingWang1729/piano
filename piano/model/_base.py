@@ -40,8 +40,8 @@ from piano.core.adata_checks import (
     check_training_adatas, check_training_labels,
 )
 from piano.core.config import (
-    DEFAULTS_BY_IMPLEMENTATION, GROUPS, build_config, canonical_memory_mode, check_is_bool, implementation_name,
-    warn_creation_notes,
+    DEFAULTS_BY_IMPLEMENTATION, GROUPS, Config, build_config, canonical_memory_mode, check_is_bool,
+    implementation_name, warn_creation_notes,
 )
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, check_cpp_compiler, check_cuda_device_exists,
@@ -51,7 +51,7 @@ from piano.core.inference import (
     inference_batch_size, inference_loader, latent_representation, query_dataset, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
-from piano.core.model_state import ModelState, read_restricted_pickle, write_pickle
+from piano.core.model_state import ModelState, read_weights_only, validate_saved_state, write_state_file
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
 from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
 from piano.core.training_data import TrainingData, encode_covariates
@@ -85,6 +85,12 @@ LOAD_ON_CPU_MEMORY_MODE_WARNING = (
     "CPU: it now uses memory_mode='{fallback_memory_mode}'. To keep memory_mode='{memory_mode}', load it on a machine "
     "with a CUDA GPU, without accelerator='cpu'. A save of this model keeps memory_mode='{fallback_memory_mode}'."
 )
+# The fix that the errors for a save in an earlier format or with other settings give, since no other piano version
+# loads these saves
+RETRAIN_FIX = "Train the model again with this version and save it"
+# What rebuilding a model from a state file's saved state may raise when the state does not fit this version (e.g.
+# AttributeError for a list where a tensor belongs); load() turns each into one ValueError
+SAVED_STATE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError)
 
 
 def _settings_from_constructor_arguments(arguments):
@@ -197,22 +203,31 @@ def _ignore_training_setup(setup):
     """Ignore a training run's setup, since the model classes do not hold the training loader."""
 
 
-def _read_model_state(path, device):
+def _check_holds_state_file(path, saved_version):
     """
-    Return the ModelState saved at path, with its tensors on device.
+    Raise a ValueError if the state file path is missing, as in a folder of an earlier save format.
 
-    :raises ValueError: if the file is missing, or holds anything else, such as a Composer pickle under the state file's
-        name. The message names the file.
+    The message names the version that saved the folder, saved_version.
     """
     # Named by the current save format only, so the message changes only when the format does
     if not os.path.isfile(path):
         folder, name = os.path.split(path)
-        raise ValueError(f"{folder} holds no piano model (no {name}): pass the folder that save() wrote")
-    state = read_restricted_pickle(path, device)
-    if not isinstance(state, ModelState):
-        raise ValueError(f"{path} holds a {type(state).__name__}, not a model's saved state: load the folder that "
-                         "save() wrote, or the file with the class that saved it (Composer.load for a Composer pickle)")
-    return state
+        raise ValueError(f"{folder} holds no {name}: it was saved by piano {saved_version}, in a save format that this "
+                         f"version ({__version__}) cannot load. {RETRAIN_FIX}")
+
+
+def _model_state_from_saved_state(values):
+    """
+    Return the ModelState of the saved state read from a state file, its network on the CPU.
+
+    The settings are read by their field names and checked again, as at creation.
+
+    :raises ValueError, TypeError, KeyError, AttributeError, IndexError or RuntimeError: for values that do not fit
+        this version.
+    """
+    if not isinstance(values, dict):
+        raise TypeError(f"the file holds a {type(values).__name__}, not a save's values")
+    return ModelState.from_saved_state(Config.from_dict(values['config']), values)
 
 
 def save_composer_pickle(model, path):
@@ -244,8 +259,8 @@ class _VAEModel:
     _has_validation_split = False
     # The keys train()'s plan_kwargs takes, mapped to the settings they set
     _plan_kwargs_settings = PLAN_KWARGS_SETTINGS
-    # The model class's own attributes (its state is in the state file) that save() keeps; subclasses add theirs
-    _saved_attributes = ('_history', '_requested_memory_mode')
+    # The model class's own attributes that save() keeps in the state file, by their key there; subclasses add theirs
+    _saved_attributes = {'history': '_history', 'requested_memory_mode': '_requested_memory_mode'}
 
     def __init__(self, adata, init_args, model_settings):
         """
@@ -691,16 +706,20 @@ class _VAEModel:
             With True too, if a file this save would write is in dir_path but not the earlier save's.
         :param save_anndata: Also save the model's AnnData (one, not a list), which load() then uses without adata.
         :return: The absolute path of the folder the model was saved to: dir_path, or the new folder beside it.
+        :raises ValueError: if the model holds a value that load() could not read back, such as a pandas Timestamp among
+            a sparse continuous covariate's categories. Nothing is written then.
         """
         prefix = prefix or ''
         _files.check_prefix(prefix)
         if save_anndata:
             self._check_can_save_anndata()
+        # Checked before the folder is touched, so a model that load() could not read leaves an earlier save in place
+        values = self._saved_state()
+        validate_saved_state(values)
         names = _files.get_save_file_names(prefix, save_anndata)
         dir_path = _files.prepare_save_folder(dir_path, prefix, names, overwrite)
 
-        # A CPU copy of the network, so the file loads without a GPU
-        write_pickle(_files.get_save_path(dir_path, prefix, 'state'), self._model_state.cpu_copy())
+        write_state_file(_files.get_save_path(dir_path, prefix, 'state'), values)
         if save_anndata:
             self._adata.write_h5ad(_files.get_save_path(dir_path, prefix, 'adata'))
         # Last, so that a folder holding it holds a whole save
@@ -715,23 +734,38 @@ class _VAEModel:
             raise NotImplementedError("save_anndata=True saves one AnnData, but this model has several: save them "
                                       "yourself (e.g. write_h5ad) and pass save_anndata=False")
 
+    def _saved_state(self):
+        """
+        Return the model's saved state: the dict a save's state file holds, as plain Python values and tensors.
+
+        The settings are under their field names (Config.as_dict), then come the model's state and the class's own
+        saved attributes.
+        """
+        return {
+            'config': self._model_state.config.as_dict(), **self._model_state.as_saved_state(),
+            **{key: getattr(self, name) for key, name in self._saved_attributes.items()},
+        }
+
     def _get_save_info(self, names):
         """
-        What a save's info file holds: the piano version, the class name, its constructor arguments (for the record),
-        its saved attributes and the names of the files the save writes.
+        Return what a save's info file holds.
+
+        It holds the piano version, the class name, its constructor arguments (for the record) and the names of the
+        files the save writes.
         """
         return {
             'piano_version': __version__, 'class': type(self).__name__, 'init_args': _files.as_record(self._init_args),
-            'attributes': {name: getattr(self, name) for name in self._saved_attributes}, 'files': names,
+            'files': names,
         }
 
     @classmethod
     def load(cls, dir_path, adata=None, accelerator='auto', device='auto', prefix=None):
         """
         Load a model saved by save() to dir_path, as scvi-tools' load(). Folders saved by scvi-tools are not supported
-        yet (NotImplementedError). A folder of another class, or one without the model's state, raises a ValueError
-        naming it. The model's state is unpickled with piano's restricted unpickler, which refuses what a save does not
-        hold. Only load folders you trust, as unpickling a file can run code.
+        yet (NotImplementedError). A folder of another class raises a ValueError naming it. The model's state is read
+        with torch.load(weights_only=True), which reads only plain values and tensors, and its settings are checked
+        again as at creation. A state file that is missing (as in an earlier save format), unreadable or does not fit
+        this version raises a ValueError naming the file and the fix. Only load folders you trust.
 
         :param adata: The model's AnnData (or list of AnnDatas): the model's genes in the same order (else a ValueError
             naming the difference; reorder or subset them first), with the layer and obs columns it reads. Nothing is
@@ -761,16 +795,15 @@ class _VAEModel:
         if _chooses_device(accelerator, device_argument):
             chosen_accelerator_devices = (accelerator, _devices_for_load_device(device_argument))
 
-        # The model is restored from the save, not built again: no constructor, no new weights
+        # The model is restored from the save, not built by its constructor: the network is built again from the saved
+        # settings and takes the saved weights
         model = cls.__new__(cls)
         model._init_args = info['init_args']
         # Set from the AnnData given or saved (_set_adata); a model without one cannot train
         model._training_data, model._training_defaults = None, None
         model._chosen_accelerator_devices = chosen_accelerator_devices
-        for name in cls._saved_attributes:
-            setattr(model, name, info['attributes'][name])
-        # The tensors are unpickled straight to the device, so a model saved with its network on a GPU loads without one
-        model._model_state = _read_model_state(_files.get_save_path(dir_path, prefix, 'state'), device)
+        model._restore_saved_state(_files.get_save_path(dir_path, prefix, 'state'), info['piano_version'])
+        # The tensors were read to the CPU, so a model saved with its network on a GPU loads without one
         model._model_state.network.to(device).eval()
         model._use_cpu_memory_mode_without_gpu()
         model._fall_back_requested_memory_mode_on_cpu(device)
@@ -778,6 +811,31 @@ class _VAEModel:
             adata = model._read_saved_adata(dir_path, prefix)
         model._set_adata(adata)
         return model
+
+    def _restore_saved_state(self, path, saved_version):
+        """
+        Set the model's saved state (its ModelState and its saved attributes) from the state file path.
+
+        :param saved_version: The piano version that saved the folder, named in the errors.
+        :raises ValueError: for a state file that is missing, unreadable or does not fit this version.
+        """
+        _check_holds_state_file(path, saved_version)
+        # read_weights_only's errors name the file and their own fix; the version is added here, where it is known
+        try:
+            values = read_weights_only(path)
+        except ValueError as err:
+            raise ValueError(f"The model saved by piano {saved_version} cannot be loaded: {err}") from err
+        # Only rebuilding the model from its saved state may fail here: any failure means the file does not fit this
+        # version
+        try:
+            model_state = _model_state_from_saved_state(values)
+            attributes = {name: values[key] for key, name in self._saved_attributes.items()}
+        except SAVED_STATE_ERRORS as err:
+            raise ValueError(f"{path} was saved by piano {saved_version}, and this version ({__version__}) cannot load "
+                             f"it ({type(err).__name__}: {err}). {RETRAIN_FIX}") from err
+        self._model_state = model_state
+        for name, value in attributes.items():
+            setattr(self, name, value)
 
     def _use_cpu_memory_mode_without_gpu(self):
         """

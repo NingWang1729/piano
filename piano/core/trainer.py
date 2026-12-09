@@ -87,6 +87,12 @@ class TrainingResult:
     # The cells training and validation used (scVI mode's split), or None without a split
     train_indices: np.ndarray | None
     validation_indices: np.ndarray | None
+    # The total number of cells in the call's training data (AnnData's n_obs), which scVI's split divides into
+    # training and validation cells, or None without a split. Every split index is a cell from 0 to n_obs - 1.
+    # The plan sets it where it makes the split, because the indices alone do not give it: cells can be in neither set
+    # (see ModelState.n_obs). A save sizes and unpacks the split's bit masks with it, and
+    # ModelState.keep_training_result raises if an index lies outside it.
+    n_obs: int | None
     # The folder of the training files, or None when the call wrote none (outdir=None)
     checkpoint_path: str | None
 
@@ -191,7 +197,8 @@ class Trainer:
         nvtx.range_pop()  # "Train model"
         return TrainingResult(
             best_epoch=self.plan.best_epoch, history=self.plan.history, train_indices=self.plan.train_indices,
-            validation_indices=self.plan.validation_indices, checkpoint_path=self.checkpoints.folder,
+            validation_indices=self.plan.validation_indices, n_obs=self.plan.n_obs,
+            checkpoint_path=self.checkpoints.folder,
         )
 
     def _start(self):

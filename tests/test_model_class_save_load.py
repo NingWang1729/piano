@@ -21,12 +21,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # The API, as in scvi-tools: model.save(dir_path, prefix=None, overwrite=False, save_anndata=False) writes a folder
 # whose layout is not part of the API (only the tests that user files named as the save's survive name them) and
 # returns it; Class.load(dir_path, adata=None, accelerator='auto', device='auto', prefix=None) is a classmethod that
-# returns a model of that class.
+# returns a model of that class. The tests that open the state file pin the few points of its format that are chosen
+# on purpose: torch.save's format, read back weights-only, with the split as one bit per cell.
 
-import collections
 import json
+import math
 import os
-import pickle
+import random
 import resource
 import subprocess
 import sys
@@ -42,6 +43,7 @@ from scipy.sparse import csr_matrix, hstack
 import piano
 import piano.model
 from piano import Composer
+from piano.core import model_state, trainer
 
 # Above 512, PIANO's default batch size, in case construction checks the epoch against train()'s default batch size
 N_CELLS = 640
@@ -58,8 +60,26 @@ MODELS = [
     pytest.param('PIANO', {}, id='PIANO'),
 ]
 CLASSES = ['SCVI', 'PIANO']
+# Every kind of model, and the settings whose saved state differs in kind: a counts layer with every covariate type,
+# PIANO's sparse continuous covariates (encoded by obs values), PIANO without its adversary, and a compiled training
+# step (whose weights must load into an uncompiled network)
+SAVED_STATE_MODELS = [
+    *MODELS,
+    pytest.param('SCVI', {'layer': 'counts', 'categorical_covariate_keys': ['donor'],
+                          'continuous_covariate_keys': ['depth']}, id='SCVI-covariates'),
+    pytest.param('PIANO', {'layer': 'counts', 'categorical_covariate_keys': ['donor'],
+                           'continuous_covariate_keys': ['depth']}, id='PIANO-covariates'),
+    pytest.param('PIANO', {'memory_mode': 'SparseCPU', 'sparse_continuous_covariate_keys': [('drug', 'dose')]},
+                 id='PIANO-sparse-continuous'),
+    pytest.param('PIANO', {'adversarial': False}, id='PIANO-no-adversary'),
+    pytest.param('SCVI', {'compile_model': True}, id='SCVI-compiled'),
+]
+# The name of the file that holds a save's state
+STATE_FILE = 'model_state.pt'
 
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
+# The CPU, and a GPU where there is one
+ACCELERATORS = ['cpu', pytest.param('gpu', marks=GPU)]
 NO_GPU = pytest.mark.skipif(torch.cuda.is_available(), reason='checks the behavior without a GPU')
 
 # Environment variables scvi.settings.seed sets (Lightning's seed records, JAX's flags)
@@ -102,7 +122,8 @@ def restore_piano_seed():
 # ---------------------------------------------------------------------------
 def make_adata(n_cells=N_CELLS, seed=0, n_genes=N_GENES):
     """
-    Poisson counts in X and in layers['counts'], with a batch column, a donor column and a continuous covariate.
+    Poisson counts in X and in layers['counts'], with a batch column, a donor column, a continuous covariate and a
+    sparse continuous covariate (drug, dose).
     """
     rng = np.random.default_rng(seed)
     counts = csr_matrix(rng.poisson(1.0, size=(n_cells, n_genes)).astype(np.float32))
@@ -114,6 +135,9 @@ def make_adata(n_cells=N_CELLS, seed=0, n_genes=N_GENES):
         },
         index=[f'cell_{seed}_{i}' for i in range(n_cells)],
     )
+    # Drawn last, so the columns above are those of earlier versions of this helper
+    obs['drug'] = rng.choice(['A', 'B'], n_cells)
+    obs['dose'] = rng.uniform(size=n_cells)
     adata = ad.AnnData(X=counts, obs=obs, layers={'counts': counts.copy()})
     adata.var_names = [f'gene_{i}' for i in range(n_genes)]
     return adata
@@ -159,15 +183,40 @@ def assert_same_history(history, expected):
 
 
 def assert_same_trained_state(loaded, model):
-    """is_trained, the per-epoch history and the training/validation split as in the saved model."""
+    """
+    Assert that the loaded model has the saved model's training state.
+
+    is_trained, the best epoch, the per-epoch history and the training/validation split are compared. The split must be
+    numpy int64 arrays of the same cells: a loaded model lists them in data order, the saved one in the order training
+    drew them.
+    """
     assert loaded.is_trained == model.is_trained
+    assert loaded._model_state.best_epoch == model._model_state.best_epoch
     assert_same_history(loaded.history, model.history)
     for name in ('train_indices', 'validation_indices'):
         expected = getattr(model, name)
         if expected is None:
             assert getattr(loaded, name) is None, name
         else:
-            assert np.array_equal(np.asarray(getattr(loaded, name)), np.asarray(expected)), name
+            indices = getattr(loaded, name)
+            assert isinstance(indices, np.ndarray) and indices.dtype == np.int64, name
+            assert set(indices.tolist()) == set(np.asarray(expected).tolist()), name
+
+
+def in_data_order(indices, n_cells):
+    """Return the cells indices (of n_cells cells) in the order of the cells in the data."""
+    return np.flatnonzero(np.isin(np.arange(n_cells), indices))
+
+
+def assert_load_error_names(error, path, fix, saved_version=piano.__version__):
+    """
+    Assert that a load error names the file path, the piano version that saved it and the fix.
+
+    No other fix may be given: no piano version but this one loads the saves this version writes.
+    """
+    message = str(error.value)
+    assert str(path) in message and f'piano {saved_version}' in message and fix in message, message
+    assert 'load it with' not in message, message
 
 
 def paths_under(directory):
@@ -195,7 +244,7 @@ def test_round_trip_before_training_gives_identical_latents(tmp_path, class_name
     assert_same_trained_state(loaded, model)
 
 
-@pytest.mark.parametrize('class_name, kwargs', MODELS)
+@pytest.mark.parametrize('class_name, kwargs', SAVED_STATE_MODELS)
 def test_round_trip_after_training_gives_identical_latents_and_state(tmp_path, class_name, kwargs):
     adata = make_adata()
     model = make_trained_model(class_name, adata, **kwargs)
@@ -289,12 +338,12 @@ def test_loaded_model_writes_training_files_into_checkpoint_dir(tmp_path):
 
 @pytest.mark.parametrize('save_anndata', [False, True], ids=['without-anndata', 'with-anndata'])
 def test_save_folder_holds_the_info_file_and_the_model_state(tmp_path, save_anndata):
-    # The folder holds the info file and the model's state, model_state.pkl (no Composer pickle), and with save_anndata
-    # the AnnData; the info file names the files the save wrote
+    # The folder holds the info file and the model's state, model_state.pt (no pickle), and with save_anndata the
+    # AnnData; the info file names the files the save wrote
     model = make_trained_model('SCVI')
     model.save(str(tmp_path / 'model'), save_anndata=save_anndata)
 
-    written = {'model_state.pkl'} | ({'adata.h5ad'} if save_anndata else set())
+    written = {STATE_FILE} | ({'adata.h5ad'} if save_anndata else set())
     assert set(os.listdir(tmp_path / 'model')) == {'piano_model.json'} | written
     assert written <= set(json.loads((tmp_path / 'model' / 'piano_model.json').read_text())['files'])
 
@@ -370,28 +419,405 @@ def test_loaded_model_keeps_its_seed_and_matmul_precision(tmp_path, monkeypatch)
     assert np.array_equal(loaded.get_latent_representation(), model.get_latent_representation())
 
 
-def test_load_refuses_a_model_state_pickle_with_other_classes(tmp_path):
-    # model_state.pkl is read by the restricted unpickler that Composer.load uses: a pickle holding anything a save
-    # does not hold raises before it is unpickled, naming the class
+# ---------------------------------------------------------------------------
+# The state file: torch.save's format, read back weights-only; files that do not fit raise one ValueError naming them
+# ---------------------------------------------------------------------------
+class Reduce:
+    """An object that pickles as a call of func with args, as a crafted file would hold."""
+    def __init__(self, func, *args):
+        self.func = func
+        self.args = args
+
+    def __reduce__(self):
+        return self.func, self.args
+
+
+def saved_model_folder(tmp_path, class_name='SCVI', **kwargs):
+    """Save a trained model of the class to tmp_path/model; return the folder, the model and its AnnData."""
     adata = make_adata()
-    make_model('SCVI', adata).save(str(tmp_path / 'model'))
-    with open(tmp_path / 'model' / 'model_state.pkl', 'wb') as file:
-        pickle.dump(collections.Counter({'a': 1}), file)
-
-    with pytest.raises(pickle.UnpicklingError, match=r'(?s)collections\.Counter.*Only load files you trust'):
-        load('SCVI', tmp_path / 'model', adata=adata)
+    model = make_trained_model(class_name, adata, **kwargs)
+    model.save(str(tmp_path / 'model'))
+    return tmp_path / 'model', model, adata
 
 
-def test_load_of_a_state_file_holding_a_composer_raises_naming_the_file(tmp_path):
-    # A file the unpickler allows that is not a model's state (here a Composer pickle under the state file's name):
-    # a ValueError naming the file, not an error later from a missing attribute
+def edit_state_file(folder, edit):
+    """Read the folder's state file, apply edit to its values (a dict, changed in place) and write it back."""
+    path = folder / STATE_FILE
+    values = torch.load(path, weights_only=True)
+    edit(values)
+    torch.save(values, path)
+
+
+@pytest.mark.parametrize('trained', [False, True], ids=['untrained', 'trained'])
+@pytest.mark.parametrize('class_name, kwargs', SAVED_STATE_MODELS)
+def test_state_file_loads_weights_only(tmp_path, class_name, kwargs, trained):
+    # Every value a save holds is one torch's weights-only load reads (no numpy, no classes), for every kind of model
+    model = make_model(class_name, **kwargs)
+    if trained:
+        model.train(**TRAIN)
+    model.save(str(tmp_path / 'model'))
+
+    assert isinstance(torch.load(tmp_path / 'model' / STATE_FILE, weights_only=True), dict)
+
+
+def test_load_refuses_a_state_file_holding_other_objects(tmp_path):
+    # A state file whose pickle would run a command (create the file marker) raises before the command runs, naming the
+    # file, and does not suggest the unsafe weights_only=False
+    folder, _, adata = saved_model_folder(tmp_path)
+    marker = tmp_path / 'marker'
+    torch.save(Reduce(os.system, f'touch {marker}'), folder / STATE_FILE)
+
+    with pytest.raises(ValueError) as error:
+        load('SCVI', folder, adata=adata)
+    assert not marker.exists()
+    assert_load_error_names(error, folder / STATE_FILE, 'Only load files you trust')
+    assert 'weights_only=False' not in str(error.value)
+
+
+def test_load_of_a_state_file_holding_weights_only_raises_naming_the_file(tmp_path):
+    # A file torch reads, but not a save's state (here the network's weights alone): a ValueError naming the file, not a
+    # KeyError
+    folder, model, adata = saved_model_folder(tmp_path)
+    torch.save(model._model_state.network.state_dict(), folder / STATE_FILE)
+
+    with pytest.raises(ValueError) as error:
+        load('SCVI', folder, adata=adata)
+    assert_load_error_names(error, folder / STATE_FILE, 'Train the model again')
+
+
+def test_load_of_a_truncated_state_file_raises_naming_the_file(tmp_path):
+    folder, _, adata = saved_model_folder(tmp_path)
+    data = (folder / STATE_FILE).read_bytes()
+    (folder / STATE_FILE).write_bytes(data[:len(data) // 2])
+
+    with pytest.raises(ValueError) as error:
+        load('SCVI', folder, adata=adata)
+    assert_load_error_names(error, folder / STATE_FILE, 'save it again')
+
+
+def add_a_setting(values):
+    """Add a setting this version does not know, as a later version's save would hold."""
+    values['config']['model']['n_widgets'] = 3
+
+
+def drop_a_setting(values):
+    """Drop a setting this version needs, as a save of a version without it would lack it."""
+    del values['config']['data']['unlabeled']
+
+
+@pytest.mark.parametrize('edit', [add_a_setting, drop_a_setting])
+def test_load_of_a_state_file_with_other_settings_raises_naming_its_version(tmp_path, edit):
+    # A save whose settings do not fit this version's: a ValueError naming the file and the version that saved it
+    folder, _, adata = saved_model_folder(tmp_path)
+    edit_state_file(folder, edit)
+
+    with pytest.raises(ValueError) as error:
+        load('SCVI', folder, adata=adata)
+    assert_load_error_names(error, folder / STATE_FILE, 'Train the model again')
+
+
+def replace_random_state_with_a_list(values):
+    """Put a list where the file holds a tensor, as a save in another form would."""
+    values['random_state'] = values['random_state'].tolist()
+
+
+def test_load_of_a_state_file_with_a_list_for_a_tensor_raises_naming_the_file(tmp_path):
+    # A value of another type than this version reads (here a list where a tensor belongs): the same ValueError naming
+    # the file, not an AttributeError
+    folder, _, adata = saved_model_folder(tmp_path)
+    edit_state_file(folder, replace_random_state_with_a_list)
+
+    with pytest.raises(ValueError) as error:
+        load('SCVI', folder, adata=adata)
+    assert_load_error_names(error, folder / STATE_FILE, 'Train the model again with this version and save it')
+
+
+def set_saved_version(folder, version):
+    """Write version into the folder's info file as the piano version that saved it."""
+    path = folder / 'piano_model.json'
+    info = json.loads(path.read_text())
+    info['piano_version'] = version
+    path.write_text(json.dumps(info))
+
+
+def rename_the_state_file_as_in_an_earlier_format(folder):
+    """Rename the state file to the earlier format's name, as in a folder saved before this format."""
+    os.rename(folder / STATE_FILE, folder / 'model_state.pkl')
+
+
+def add_a_setting_to_the_state_file(folder):
+    """Add a setting this version does not know to the folder's state file, as a later version's save would hold."""
+    edit_state_file(folder, add_a_setting)
+
+
+@pytest.mark.parametrize('damage, path_in_message', [
+    (rename_the_state_file_as_in_an_earlier_format, ''), (add_a_setting_to_the_state_file, STATE_FILE),
+], ids=['earlier-format', 'other-settings'])
+def test_load_error_names_the_saving_version_and_only_the_retrain_fix(tmp_path, damage, path_in_message):
+    # A save of another piano version that this version cannot load: the error names that version, not this one, and
+    # gives only the fix that works (training again), since no released piano version loads these saves
+    folder, _, adata = saved_model_folder(tmp_path)
+    damage(folder)
+    set_saved_version(folder, '0.2.99')
+
+    with pytest.raises(ValueError) as error:
+        load('SCVI', folder, adata=adata)
+    assert_load_error_names(error, folder / path_in_message, 'Train the model again with this version and save it',
+                            saved_version='0.2.99')
+
+
+def test_read_weights_only_of_a_missing_file_raises_naming_it(tmp_path):
+    path = tmp_path / STATE_FILE
+
+    with pytest.raises(ValueError, match='There is no file') as error:
+        model_state.read_weights_only(path)
+    assert str(path) in str(error.value)
+
+
+def test_save_of_a_value_load_cannot_read_raises_before_writing(tmp_path):
+    # Sparse continuous covariate categories, which the encodings keep as the obs values, of a type a weights-only load
+    # refuses (pandas Timestamps): save() raises a ValueError naming the value and the fix, and writes nothing, instead
+    # of writing a file that load() refuses
     adata = make_adata()
-    make_model('SCVI', adata).save(str(tmp_path / 'model'))
-    Composer(adata, memory_mode='CPU', compile_model=False, n_hidden=16, n_layers=1, latent_size=4,
-             outdir=str(tmp_path / 'composer')).save(str(tmp_path / 'model' / 'model_state.pkl'))
+    adata.obs['day'] = pd.to_datetime(np.where(adata.obs['drug'] == 'A', '2026-01-01', '2026-01-02'))
+    model = make_model('PIANO', adata, memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('day', 'dose')])
 
-    with pytest.raises(ValueError, match=r"model_state\.pkl holds a Composer, not a model's saved state"):
-        load('SCVI', tmp_path / 'model', adata=adata)
+    with pytest.raises(ValueError, match=r"encodings.*Timestamp.*astype\(str\)"):
+        model.save(str(tmp_path / 'model'))
+    assert not (tmp_path / 'model').exists()
+
+
+def file_contents(folder):
+    """Return {name: bytes} of the files in folder."""
+    return {path.name: path.read_bytes() for path in folder.iterdir()}
+
+
+def test_refused_save_with_overwrite_leaves_the_earlier_save_unchanged(tmp_path):
+    # save(overwrite=True) of a model that load() could not read raises before touching the folder, so the earlier
+    # save there keeps the same files with the same contents
+    folder, _, _ = saved_model_folder(tmp_path)
+    before = file_contents(folder)
+    adata = make_adata()
+    adata.obs['day'] = pd.to_datetime(np.where(adata.obs['drug'] == 'A', '2026-01-01', '2026-01-02'))
+    model = make_model('PIANO', adata, memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('day', 'dose')])
+
+    with pytest.raises(ValueError, match='Timestamp'):
+        model.save(str(folder), overwrite=True)
+    assert file_contents(folder) == before
+
+
+@pytest.mark.parametrize('values, where', [
+    ({'a': np.float64(1.0)}, 'a'),
+    ({'a': {np.str_('x'): 1}}, r'a \(as a key\)'),
+], ids=['numpy-float-value', 'numpy-str-key'])
+def test_validate_saved_state_refuses_numpy_subclasses_of_builtins(values, where):
+    # np.float64 and np.str_ subclass float and str, but a weights-only load refuses them, so types are compared exactly
+    with pytest.raises(ValueError, match=f'value at {where} is a'):
+        model_state.validate_saved_state(values)
+
+
+def test_validate_saved_state_accepts_nested_builtins_and_tensors():
+    model_state.validate_saved_state({
+        'a': {'b': [1, 2.0, 'c', None, True], 'd': (torch.zeros(3), {'e': torch.ones(2, dtype=torch.uint8)})},
+        'f': None,
+    })
+
+
+@pytest.mark.parametrize('class_name, kwargs', MODELS)
+def test_round_trip_keeps_the_history_of_every_train_call(tmp_path, class_name, kwargs):
+    # history, as users read it, over two train() calls (SCVI: each metric and scvi-tools' kl_weight entry; PIANO: None)
+    adata = make_adata()
+    model = make_trained_model(class_name, adata, **kwargs)
+    model.train(**{**TRAIN, 'max_epochs': 1})
+    model.save(str(tmp_path / 'model'))
+
+    loaded = load(class_name, tmp_path / 'model', adata=adata)
+
+    assert_same_history(loaded.history, model.history)
+    if class_name == 'SCVI':
+        assert len(loaded.history['train_loss']) == TRAIN['max_epochs'] + 1 and 'kl_weight' in loaded.history
+
+
+def test_state_file_holds_history_best_epoch_and_random_state_under_their_own_keys(tmp_path):
+    # Each is its own entry of the file: the per-epoch history over all train() calls, the best epoch and torch's
+    # random state after building the network (bytes)
+    folder, model, _ = saved_model_folder(tmp_path)
+
+    values = torch.load(folder / STATE_FILE, weights_only=True)
+
+    assert {'history', 'best_epoch', 'random_state'} <= set(values)
+    per_epoch = {name: list(frame[name]) for name, frame in model.history.items() if name != 'kl_weight'}
+    assert values['history'] == per_epoch
+    assert values['best_epoch'] == model._model_state.best_epoch
+    assert values['random_state'].dtype == torch.uint8 and values['random_state'].numel() > 0
+
+
+def saved_and_loaded_model(tmp_path, class_name, accelerator, **kwargs):
+    """
+    Train a small model of the class on accelerator, save it and load it on the same accelerator.
+
+    :returns: The saved model, the loaded one and their AnnData.
+    """
+    adata = make_adata()
+    model = make_model(class_name, adata, **kwargs)
+    model.train(**{**TRAIN, 'accelerator': accelerator})
+    model.save(str(tmp_path / 'model'))
+    return model, load(class_name, tmp_path / 'model', adata=adata, accelerator=accelerator), adata
+
+
+@pytest.mark.parametrize('accelerator', ACCELERATORS)
+def test_loaded_exact_model_gives_bit_identical_latents(tmp_path, accelerator):
+    model, loaded, adata = saved_and_loaded_model(tmp_path, 'SCVI', accelerator, exact=True)
+
+    assert np.array_equal(loaded.get_latent_representation(), model.get_latent_representation())
+    query = make_adata(n_cells=100, seed=1)
+    assert np.array_equal(loaded.get_latent_representation(adata=query), model.get_latent_representation(adata=query))
+
+
+@pytest.mark.parametrize('accelerator', ACCELERATORS)
+def test_loaded_model_gives_bit_identical_counterfactuals(tmp_path, accelerator):
+    # PIANO's counterfactuals (SCVI has none): marginal, the cells' own covariates and a chosen batch
+    model, loaded, _ = saved_and_loaded_model(tmp_path, 'PIANO', accelerator)
+
+    for covariates in ('marginal', None, {'batch': 'a'}):
+        assert np.array_equal(loaded.get_counterfactual(covariates=covariates),
+                              model.get_counterfactual(covariates=covariates)), covariates
+
+
+@pytest.mark.parametrize('exact, accelerator', [
+    pytest.param(False, 'cpu', id='fast-cpu'),
+    pytest.param(True, 'cpu', id='exact-cpu'),
+    # Fast training on a GPU is not deterministic by default, so only exact training is compared there
+    pytest.param(True, 'gpu', marks=GPU, id='exact-gpu'),
+])
+def test_training_after_load_is_bit_identical_to_training_the_saved_model(tmp_path, exact, accelerator):
+    # The saved random state and settings come back usable: one more epoch on the loaded model and on the saved one
+    # gives bit-identical latents and history (exact training starts from the random state saved at construction)
+    model, loaded, _ = saved_and_loaded_model(tmp_path, 'SCVI', accelerator, exact=exact)
+
+    for one in (model, loaded):
+        one.train(**{**TRAIN, 'max_epochs': 1, 'accelerator': accelerator})
+
+    assert np.array_equal(loaded.get_latent_representation(), model.get_latent_representation())
+    assert_same_history(loaded.history, model.history)
+
+
+def random_generator_states():
+    """Return Python's, numpy's and torch's CPU random generator states, in comparable form."""
+    numpy_state = np.random.get_state()
+    return random.getstate(), (numpy_state[0], numpy_state[1].tolist(), *numpy_state[2:]), torch.get_rng_state()
+
+
+# Guard (passes on master too, where load() builds nothing): load() now builds the network again, which must not draw
+# from the caller's generators
+@pytest.mark.parametrize('class_name, kwargs', MODELS)
+def test_load_leaves_the_random_generators_unchanged(tmp_path, class_name, kwargs):
+    folder, _, adata = saved_model_folder(tmp_path, class_name, **kwargs)
+    random.seed(1)
+    np.random.seed(1)
+    torch.manual_seed(1)
+    before = random_generator_states()
+
+    load(class_name, folder, adata=adata)
+
+    after = random_generator_states()
+    assert after[:2] == before[:2]
+    assert torch.equal(after[2], before[2])
+
+
+# ---------------------------------------------------------------------------
+# scVI's split after load: one bit per cell for each set in the file, and the indices in the cells' order in the data
+# (the saved model lists them in the order training drew them)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('train_size', [None, 0.8])
+@pytest.mark.parametrize('exact', [False, True], ids=['fast', 'exact'])
+def test_loaded_split_holds_the_same_cells_in_data_order(tmp_path, exact, train_size):
+    # 203 cells, so the masks are not a whole number of bytes
+    adata = make_adata(n_cells=203)
+    model = make_model('SCVI', adata, exact=exact)
+    model.train(**TRAIN, train_size=train_size)
+    model.save(str(tmp_path / 'model'))
+
+    loaded = load('SCVI', tmp_path / 'model', adata=adata)
+
+    assert_same_trained_state(loaded, model)
+    assert np.array_equal(loaded.train_indices, in_data_order(model.train_indices, 203))
+    assert np.array_equal(loaded.validation_indices, in_data_order(model.validation_indices, 203))
+
+
+def test_round_trip_keeps_cells_in_neither_set(tmp_path):
+    # With scvi-tools' default split, 9 cells and minibatches of 8, the last training minibatch (1 cell) is left out and
+    # there are no validation cells: that cell is in neither set, after load too
+    adata = make_adata(n_cells=9)
+    model = make_model('SCVI', adata)
+    model.train(**{**TRAIN, 'batch_size': 8})
+    assert len(model.train_indices) + len(model.validation_indices) == 8
+    model.save(str(tmp_path / 'model'))
+
+    loaded = load('SCVI', tmp_path / 'model', adata=adata)
+
+    assert_same_trained_state(loaded, model)
+
+
+@pytest.mark.parametrize('name', ['train', 'validation'])
+def test_state_file_holds_the_split_as_one_bit_per_cell(tmp_path, name):
+    # The format chosen for the split: for each set, a uint8 tensor of packed bits, one per cell, set for its cells
+    adata = make_adata(n_cells=203)
+    model = make_trained_model('SCVI', adata)
+    model.save(str(tmp_path / 'model'))
+
+    mask = torch.load(tmp_path / 'model' / STATE_FILE, weights_only=True)[f'{name}_mask']
+
+    assert mask.dtype == torch.uint8 and mask.numel() == math.ceil(203 / 8)
+    expected = in_data_order(getattr(model, f'{name}_indices'), 203)
+    assert np.array_equal(np.flatnonzero(np.unpackbits(mask.numpy())[:203]), expected)
+
+
+def training_result_with_split(train_indices, validation_indices, n_obs):
+    """Return a TrainingResult of one epoch with the given split, as a training call would leave it."""
+    return trainer.TrainingResult(
+        best_epoch=1, history=None, train_indices=np.asarray(train_indices),
+        validation_indices=np.asarray(validation_indices), n_obs=n_obs, checkpoint_path=None,
+    )
+
+
+def test_saved_split_masks_hold_one_bit_per_cell_the_result_split(tmp_path):
+    # The masks' length comes from the training result's n_obs, the number of cells in the training data
+    # (here 20, set by hand, though the model has 640 cells), not from the model's data
+    model = make_trained_model('SCVI')
+    result = training_result_with_split(range(15), [15, 19], 20)
+    model._model_state.keep_training_result(model._model_state.config, result)
+    model.save(str(tmp_path / 'model'))
+
+    values = torch.load(tmp_path / 'model' / STATE_FILE, weights_only=True)
+
+    assert values['train_mask'].numel() == values['validation_mask'].numel() == math.ceil(20 / 8)
+    assert np.flatnonzero(np.unpackbits(values['validation_mask'].numpy(), count=20)).tolist() == [15, 19]
+
+
+@pytest.mark.parametrize('train_indices, validation_indices', [(range(15), [15, 20]), ([-1, *range(1, 15)], [15])],
+                         ids=['past-the-end', 'negative'])
+def test_keeping_a_split_outside_its_cells_raises(train_indices, validation_indices):
+    # A split whose indices are not cells 0 to n_obs - 1 of the training data cannot be saved as masks: keeping
+    # it raises at once, naming the set and the number of cells
+    model = make_trained_model('SCVI')
+
+    with pytest.raises(RuntimeError, match=r"indices hold cells from .* outside the 20 cells the split divided"):
+        model._model_state.keep_training_result(
+            model._model_state.config, training_result_with_split(train_indices, validation_indices, 20))
+
+
+@pytest.mark.parametrize('train_indices, validation_indices', [(range(15), [15]), ([], [])],
+                         ids=['with-cells', 'empty'])
+def test_keeping_a_split_without_its_number_of_cells_raises(train_indices, validation_indices):
+    # A split, even of no cells, whose result holds no number of cells cannot be saved as masks: keeping it raises at
+    # once with its own message, not one about cells outside "None" cells
+    model = make_trained_model('SCVI')
+
+    with pytest.raises(RuntimeError, match=r"holds no number of cells \(n_obs\)") as error:
+        model._model_state.keep_training_result(
+            model._model_state.config, training_result_with_split(train_indices, validation_indices, None))
+    assert 'None cells' not in str(error.value)
 
 
 # ---------------------------------------------------------------------------
@@ -554,7 +980,7 @@ def test_save_with_a_path_separator_in_the_prefix_raises(tmp_path):
 
 # The names of the files a save writes, which the tests below give to files of the user's: the file layout is not part
 # of the API, but files of the user's that happen to have these names must survive any save
-SAVE_FILE_NAMES = ('piano_model.json', 'model_state.pkl', 'adata.h5ad')
+SAVE_FILE_NAMES = ('piano_model.json', STATE_FILE, 'adata.h5ad')
 
 
 @pytest.mark.parametrize('overwrite', [False, True])
@@ -705,8 +1131,8 @@ def test_overwrite_that_fails_halfway_leaves_no_loadable_save(tmp_path, monkeypa
     def fail(*args, **kwargs):
         raise OSError('disk full')
 
-    # The state's pickle cannot be written (as with a full disk)
-    monkeypatch.setattr(pickle, 'dump', fail)
+    # The state file cannot be written (as with a full disk)
+    monkeypatch.setattr(torch, 'save', fail)
     with pytest.raises(OSError, match='disk full'):
         model.save(str(tmp_path / 'model'), overwrite=True)
 
@@ -1006,16 +1432,18 @@ def test_load_of_an_empty_folder_raises_naming_the_missing_info_file(tmp_path, c
         load(class_name, tmp_path / 'empty', adata=make_adata())
 
 
+@pytest.mark.parametrize('earlier_file', ['model_state.pkl', 'composer.pkl'])
 @pytest.mark.parametrize('class_name', CLASSES)
-def test_load_of_a_folder_without_the_model_state_raises_value_error(tmp_path, class_name):
-    # A folder in another save format (as saved before the model state file): the info file but only composer.pkl
+def test_load_of_an_earlier_save_raises_naming_its_version(tmp_path, class_name, earlier_file):
+    # A folder in an earlier save format: the info file, but a pickle instead of the state file. A ValueError naming the
+    # missing file and the version that saved the folder
     adata = make_adata()
     make_model(class_name, adata).save(str(tmp_path / 'model'))
-    os.rename(tmp_path / 'model' / 'model_state.pkl', tmp_path / 'model' / 'composer.pkl')
+    os.rename(tmp_path / 'model' / STATE_FILE, tmp_path / 'model' / earlier_file)
 
-    with pytest.raises(ValueError, match=r"model holds no piano model \(no model_state\.pkl\): pass the folder that "
-                                         r"save\(\) wrote"):
+    with pytest.raises(ValueError, match=r'model holds no model_state\.pt') as error:
         load(class_name, tmp_path / 'model', adata=adata)
+    assert_load_error_names(error, tmp_path / 'model', 'Train the model again')
 
 
 @pytest.mark.parametrize('class_name', CLASSES)
