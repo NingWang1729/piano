@@ -23,6 +23,7 @@ leads with the model classes. In short (the detailed entries follow):
   - `best_epoch`, the epoch of the best weights of the last `train()` call
   - `settings`, a read-only view of the model's settings by piano's setting names
   - `load_weights(path)`, which loads a weights file that training or `torch.save` wrote
+  - `get_latent_representation(mc_samples=...)`, which averages several posterior draws
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
   200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
@@ -36,6 +37,11 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Added
 
+- `get_latent_representation(adata, indices, give_mean, mc_samples, batch_size, ...)` of `piano.model.SCVI` and
+  `PIANO` takes `mc_samples`, after `give_mean` as in scvi-tools: with `give_mean=False`, a positive number averages
+  that many draws from each cell's posterior, as `PIANO.get_counterfactual(mc_samples=...)` does; 0 (the default)
+  keeps today's results. `give_mean=True` with `mc_samples` above 0 raises a `ValueError`. Many draws take memory:
+  about `mc_samples x batch_size x n_latent` floats per minibatch.
 - `load_weights(path)` of `piano.model.SCVI` and `PIANO` replaces the model's weights with those of a weights file
   that training wrote to `checkpoint_dir` (`model_checkpoint.pt`, `model_best.pt`, `model_last.pt`,
   `model_epochs=N.pt`) or that `torch.save(model.module.state_dict(), path)` wrote, read weights-only. A file that
@@ -183,6 +189,8 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Changed
 
+- `mc_samples` of `get_counterfactual` (the Composer's and `piano.model.PIANO`'s) and the Composer's
+  `get_latent_representation` must be an integer: bools and floats raise a `ValueError`, as negative numbers did.
 - The errors of the restricted unpickler of `Composer.load` say "piano refuses to ..." (e.g. "piano refuses to
   unpickle ..." and "piano refuses to load the tensors ..."); they said "Composer.load refuses to ...". `Composer.load`
   still raises `pickle.UnpicklingError` for refused pickles; the model classes' `load` raises `ValueError`.

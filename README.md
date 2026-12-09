@@ -173,7 +173,7 @@ What the classes take, by scvi-tools argument or method ("raises" means a `NotIm
 | `train(train_size)` | None (scvi-tools' default split) or a number in (0, 1], as scvi-tools; other values raise a `ValueError` (see below) | only None (no validation cells) |
 | `train(validation_size, shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config, datamodule, trainer_config)` | only their defaults (others raise); other trainer keywords raise | the same |
 | PIANO's own `train()` keywords | `checkpoint_dir`, `checkpoint_epochs` (files only when given), `show_minibatch_progress` | the same |
-| `get_latent_representation(adata, indices, give_mean, batch_size)` | yes; `return_dist` only False, `dataloader` only None | the same |
+| `get_latent_representation(adata, indices, give_mean, mc_samples, batch_size)` | yes; `mc_samples` averages that many posterior draws with `give_mean=False` (0, the default, lets `give_mean` decide; scvi-tools' `mc_samples` is for its log-normal latent and ignored for the normal one, but here `give_mean=True` with `mc_samples` raises a `ValueError`); `return_dist` only False, `dataloader` only None | the same |
 | `history`, `is_trained`, `adata`, `device`, `train_indices`, `validation_indices` | yes | yes; `history`, `train_indices` and `validation_indices` are None |
 | `var_names` (the model's genes, in order) | yes | yes |
 | `module` (the torch network, live) | yes | yes |

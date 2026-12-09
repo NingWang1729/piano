@@ -49,7 +49,8 @@ from piano.core.devices import (
     cpu_fallback, default_device, has_cpu_fallback, is_auto, load_device, memory_mode_for_device, train_device,
 )
 from piano.core.inference import (
-    inference_batch_size, inference_loader, latent_representation, query_dataset, validate_latent_query,
+    check_mc_samples, inference_batch_size, inference_loader, latent_representation, query_dataset,
+    validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
 from piano.core.model_state import ModelState, read_weights_only, validate_saved_state, write_state_file
@@ -191,6 +192,24 @@ def _devices_for_load_device(device):
     a tuple. 'auto' comes back as 'auto'.
     """
     return device if is_auto(device) else (int(device),)
+
+
+def _check_mean_without_draws(give_mean, mc_samples):
+    """Raise a ValueError if give_mean=True, the posterior mean, comes with mc_samples > 0, an average of draws."""
+    if give_mean and mc_samples > 0:
+        raise ValueError(f"give_mean=True asks for each cell's posterior mean, but mc_samples={mc_samples} asks for "
+                         "the average of draws: pass give_mean=False with mc_samples, or leave mc_samples=0")
+
+
+def _number_of_draws(give_mean, mc_samples):
+    """
+    Return the number of posterior draws a latent representation averages: 0 for the posterior mean.
+
+    mc_samples above 0 is that number. Else give_mean=True gives the mean and give_mean=False one draw.
+    """
+    if mc_samples > 0:
+        return mc_samples
+    return 0 if give_mean else 1
 
 
 def _reseed_run(training):
@@ -692,16 +711,22 @@ class _VAEModel:
             raise ValueError("checkpoint_epochs saves weights to files, which need a folder: give checkpoint_dir, or "
                              "leave checkpoint_epochs=None")
 
-    def get_latent_representation(self, adata=None, indices=None, give_mean=True, batch_size=None, return_dist=False,
-                                  dataloader=None):
+    def get_latent_representation(self, adata=None, indices=None, give_mean=True, mc_samples=0, batch_size=None,
+                                  return_dist=False, dataloader=None):
         """
-        Latent representation (a float32 array, one row per cell) of the training cells (adata=None; several AnnDatas
-        concatenated in the order given) or of adata, which needs the model's genes and covariate columns. Works before
-        training too, from the initial weights, without a warning (scvi-tools refuses an untrained model).
+        Return the latent representation of the training cells or of adata, a float32 array with one row per cell.
+
+        adata=None gives the training cells, several AnnDatas concatenated in the order given. A query adata needs the
+        model's genes and covariate columns. This works before training too, from the initial weights, without a warning
+        (scvi-tools refuses an untrained model).
 
         :param indices: Rows to return, in the order given (into the concatenated rows for several AnnDatas).
-        :param give_mean: True: each cell's posterior mean; False: one draw from each cell's posterior (from torch's
-            global generator), which differs from call to call.
+        :param give_mean: True: each cell's posterior mean; False: draws from each cell's posterior (from torch's global
+            generator), which differ from call to call: one draw, or the average of mc_samples draws.
+        :param mc_samples: 0 (default): give_mean decides. A positive number averages that many draws from each cell's
+            posterior, as PIANO's get_counterfactual does (not scvi-tools' mc_samples, which estimates the mean of a
+            log-normal latent); it needs give_mean=False, else a ValueError. The draws of a minibatch are held at once,
+            about mc_samples x batch_size x n_latent x 4 bytes, so lower batch_size for many draws.
         :param batch_size: Cells per minibatch; None: the mode's default (SCVI: 128 with exact=True, as scvi-tools,
             else 4096).
         :param return_dist: Only False (the posterior's parameters are not returned yet).
@@ -709,6 +734,8 @@ class _VAEModel:
         """
         if return_dist:
             raise NotImplementedError("return_dist=True is not supported yet: leave return_dist=False")
+        check_mc_samples(mc_samples)
+        _check_mean_without_draws(give_mean, mc_samples)
         if dataloader is not None:
             raise NotImplementedError("dataloader is not supported: pass adata (and indices) instead")
         if adata is None:
@@ -718,7 +745,8 @@ class _VAEModel:
         if adata is not None:
             validate_latent_query(adata, config.data.memory_mode, config, encodings)
         loader = self._inference_loader(adata, inference_batch_size(batch_size, config))
-        latent = latent_representation(self._model_state.network, loader, config, mc_samples=0 if give_mean else 1)
+        n_draws = _number_of_draws(give_mean, mc_samples)
+        latent = latent_representation(self._model_state.network, loader, config, n_draws)
         # All cells go through the model and indices select rows afterwards (possible optimization: embed only those)
         return latent if indices is None else latent[np.asarray(indices)]
 
