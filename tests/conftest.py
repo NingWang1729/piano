@@ -22,9 +22,9 @@ import pytest
 import torch
 
 # Deterministic GPU training needs CUBLAS_WORKSPACE_CONFIG, which torch reads only once, at the first GPU matrix product in
-# the process. A Composer with deterministic=True (the default) sets it, which is enough in a fresh process such as a
-# user's script, but in this test session earlier tests may already have used the GPU. Set it for the whole session, before
-# any test runs; tests/test_determinism.py checks the Composer's own setting in a separate process
+# the process. train() with deterministic=True sets it, which is enough in a fresh process such as a user's script, but
+# in this test session earlier tests may already have used the GPU. Set it for the whole session, before any test runs;
+# tests/test_determinism.py checks piano's own setting in a separate process
 os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
 
 

@@ -64,9 +64,8 @@ class TrainingRun:
     # exists; exact scVI training starts from it
     build_rng_state: np.ndarray | None
     # Called with no arguments to reseed the global random generators from the settings and return the loaders'
-    # (worker_init_fn, generator). The Composer's set_determinism also sets torch's determinism flags and prints its
-    # cuBLAS note. The model classes set those flags in train() instead. The fast plans call it right before building
-    # their loaders, and exact scVI training never does
+    # (worker_init_fn, generator). The model classes set torch's determinism flags in train(). The fast plans call it
+    # right before building their loaders, and exact scVI training never does
     reseed: Callable[[], object]
 
     @property

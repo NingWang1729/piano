@@ -108,7 +108,7 @@ def _check_adata(adata, index, memory_mode, layer):
     """
     Check one dataset for memory_mode, so unsupported inputs fail here rather than during training or inference.
 
-    The Composer takes AnnData objects only; reading files is left to the caller (e.g. the command line interface).
+    The model classes take AnnData objects only; reading files is left to the caller (e.g. the command line interface).
     Backed mode keeps counts on disk, so it takes AnnDatas read with read_h5ad(path, backed='r'), whose obs and var
     are in memory, and views of them that keep every cell in order (e.g. adata[:, genes]); a view that drops,
     reorders or renames cells is refused, since cells are read by their position in the file. The other memory
@@ -230,7 +230,7 @@ def _check_categorical_covariates(adata, index, config):
     Raise an error if a categorical covariate column of config is missing from adata.obs or mixes kinds of values, and
     warn about columns that mix int and float values or whose float values are not whole numbers.
 
-    Without this check a missing column fails only later: training data in run_pipeline with a bare AssertionError,
+    Without this check a missing column fails only later: training data in the encoding with a bare AssertionError,
     query data with a bare KeyError from pandas. A column must hold one kind of value (number, str, bool, or one other
     Python type such as bytes); missing values (NaN, None, pd.NA, NaT) and the unlabeled value (compared by str(), as
     the encoding drops it) do not count as a kind, so [1, 2, 'Unknown'] is accepted.
@@ -250,7 +250,7 @@ def _check_categorical_covariates_have_labels(adatas, config):
     values (NaN, None, pd.NA) or the unlabeled value (compared by str(), as the encoding drops it).
 
     Such a column has no categories to encode (missing values are encoded as unlabeled). Without this check, it
-    would fail in run_pipeline with a bare AssertionError from encode_categorical_covariates. Query data needs no
+    would fail in the encoding with a bare AssertionError from encode_categorical_covariates. Query data needs no
     such check: its labels are those of the training data.
     """
     for column in config.categorical_covariate_keys:
@@ -486,7 +486,7 @@ def _check_same_training_genes(adatas):
 def _warn_unapplied_hvg_mask(adatas):
     """
     Warn once if a training AnnData marks some genes as not highly variable (a boolean var['highly_variable'] column
-    with at least one False): the Composer trains on all its genes, not only those marked. A column of another dtype
+    with at least one False): piano trains on all its genes, not only those marked. A column of another dtype
     (e.g. strings) is not read as a mask and gives no warning.
     """
     masked = [index for index, adata in enumerate(adatas) if _has_unapplied_hvg_mask(adata)]

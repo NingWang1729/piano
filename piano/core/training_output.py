@@ -15,11 +15,10 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-What one training call writes: each epoch's line, the minibatch progress bar, the Composer's notes and the checkpoint
-files. Every function reads the call's output settings, output (a Config's output group, OutputConfig), and nothing is
-stored between calls: the Composer trains with its own output settings, and the model classes give theirs in each
-train() call. The stream epoch lines go to is a runtime argument of the call, not a setting (a live stream is no
-setting); notes go to stdout, the bar to stderr.
+What one training call writes: each epoch's line, the minibatch progress bar, piano's notes and the checkpoint files.
+Every function reads the call's output settings, output (a Config's output group, OutputConfig), and nothing is stored
+between calls: the model classes give their output settings in each train() call. The stream epoch lines go to is a
+runtime argument of the call, not a setting (a live stream is no setting); notes go to stdout, the bar to stderr.
 """
 
 import os
@@ -88,7 +87,7 @@ def write_epoch_line(output, stream, epoch_idx, max_epochs, epoch_start, losses_
 
 
 def note(output, text):
-    """Print text, one of the Composer's notes while training, to stdout if output.print_notes."""
+    """Print text, one of piano's notes while training, to stdout if output.print_notes."""
     if output.print_notes:
         print(text, flush=True)
 
@@ -127,7 +126,8 @@ class CheckpointFiles:
     def save_last(self, epoch_idx, network):
         """
         Save the weights of the last epoch trained (after early stopping too) to model_last.pt, whatever the options: in
-        PIANO mode the final model is the best epoch, which can be an earlier one. Weights only, as load_model reads them.
+        PIANO mode the final model is the best epoch, which can be an earlier one. Weights only, as load_weights reads
+        them.
         """
         if self.folder is None:
             return

@@ -26,7 +26,7 @@ def read_adata(path) -> ad.AnnData:
     """
     Read a .h5ad, .zarr or .loom file fully into memory as an AnnData, choosing the reader by file extension.
 
-    Composer takes AnnData objects only; the command line interface reads its input files here, so support for
+    The model classes take AnnData objects only; the command line interface reads its input files here, so support for
     other formats (or faster readers of these) can be added in one place.
     """
     suffix = Path(path).suffix.lower()

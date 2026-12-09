@@ -212,8 +212,7 @@ def sampler_device(memory_mode):
 class TrainingData:
     """
     The training AnnDatas: first the caller's, then (prepare_adatas) the AnnDatas training reads; and the training
-    dataset over them, built once for the training memory mode and kept. Not saved: a pickled or copied Composer drops
-    it.
+    dataset over them, built once for the training memory mode and kept. Saves do not hold it.
     """
 
     def __init__(self, adatas):
@@ -254,7 +253,7 @@ class TrainingData:
     def set_training_memory_mode(self, memory_mode):
         """
         Make memory_mode the training memory mode (piano.core.devices). Raises RuntimeError if a training dataset of
-        another training memory mode is kept (the Composer refuses that change after prepare_data first).
+        another training memory mode is kept.
         """
         if self.has_dataset() and memory_mode != self._training_memory_mode:
             raise RuntimeError(

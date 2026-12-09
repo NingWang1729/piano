@@ -17,7 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 # Tests that piano's warnings point at the user's line (warning.filename is this file), however deep in piano they are
-# raised: under piano.model.SCVI and piano.model.PIANO, in the training plans, and in the Composer. Also tests of
+# raised: under piano.model.SCVI and piano.model.PIANO, and in the training plans. Also tests of
 # piano._warnings.warn, the helper that finds the user's frame. Further location tests of single warnings are in the
 # test files of their features (grep "filename == __file__").
 
@@ -80,7 +80,7 @@ def warning_files(record, text):
 @NO_GPU
 @pytest.mark.parametrize('model_class', MODEL_CLASSES, ids=MODEL_CLASS_IDS)
 def test_construction_memory_mode_fallback_points_at_the_call(model_class):
-    # A GPU memory mode without a GPU falls back to the CPU one when the Composer is built
+    # A GPU memory mode without a GPU falls back to the CPU one when the model is built
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         make_model(model_class, memory_mode='GPU')
@@ -271,9 +271,6 @@ def test_load_auto_accelerator_without_gpu_points_at_the_call(tmp_path):
     assert warning_files(record, 'No CUDA GPU is available') == [__file__]
 
 
-# ---------------------------------------------------------------------------
-# Composer warnings that pointed into piano before (no or a too small stacklevel)
-# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # A warning raised in code that a library calls back
 # ---------------------------------------------------------------------------

@@ -76,7 +76,7 @@ def test_decoder_dropout_rate_is_used_by_the_decoder_only(parameterization):
 
 @pytest.mark.parametrize('model_class', [Etude, EtudeMuTheta])
 def test_model_classes_default_to_no_decoder_dropout(model_class):
-    # Users who build the model directly get the Composer's default; None gives the decoder dropout_rate
+    # Users who build the network directly get piano.model.PIANO's default; None gives the decoder dropout_rate
     model = model_class(input_size=N_GENES, **SMALL_MODEL, dropout_rate=0.2)
     assert dropout_probabilities(model.decoder_layers) == [0.0] * model.n_layers
     model = model_class(input_size=N_GENES, **SMALL_MODEL, dropout_rate=0.2, decoder_dropout_rate=None)

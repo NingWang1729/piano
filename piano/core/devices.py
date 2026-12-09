@@ -40,8 +40,7 @@ piano distinguishes four memory modes, each passed on to the next:
   requested one: None gives 'GPU' on a GPU and 'CPU' on the CPU, and on the CPU a GPU memory mode falls back to its CPU
   one with accelerator='auto' and raises with accelerator='cpu'. train() makes it the model's memory_mode setting.
 - The training memory mode: the memory_mode setting that training builds its data in. For a model class it is the device
-  memory mode. For a Composer it is the Composer's memory_mode setting, after the Composer's own fallback without a CUDA
-  GPU (available_memory_mode). TrainingData holds it (set_training_memory_mode) and keeps the training dataset it builds
+  memory mode. TrainingData holds it (set_training_memory_mode) and keeps the training dataset it builds
   in it; once that dataset is kept, the training memory mode cannot change.
 - The inference memory mode (piano.core.inference.inference_memory_mode): the memory mode one call of
   get_latent_representation or get_counterfactual reads its cells with: the call's memory_mode, or the training memory
@@ -62,7 +61,7 @@ MEMORY_MODE_FALLBACK_WARNING = (
     "on the CPU instead. Pass memory_mode='{fallback_memory_mode}' to use the CPU without this warning."
 )
 # torch.compile mode of the training step, by device type: 'max-autotune' benchmarks GPU kernels to pick the fastest;
-# on the CPU it was measured to give no faster epochs than 'default', only a longer compilation. A Composer only uses
+# on the CPU it was measured to give no faster epochs than 'default', only a longer compilation. Training only uses
 # these two device types
 TORCH_COMPILE_MODES = {'cuda': 'max-autotune', 'cpu': 'default'}
 
@@ -83,7 +82,7 @@ def cpu_fallback(memory_mode):
 def available_memory_mode(memory_mode, warning_text):
     """
     Return memory_mode, or, without a CUDA GPU, the CPU memory mode a GPU memory mode falls back to (cpu_fallback), with
-    a warning (the Composer's policy). warning_text is the caller's text of the warning, with {memory_mode} and
+    a warning. warning_text is the caller's text of the warning, with {memory_mode} and
     {fallback_memory_mode} filled in (e.g. MEMORY_MODE_FALLBACK_WARNING).
     """
     if torch.cuda.is_available() or not has_cpu_fallback(memory_mode):
@@ -221,7 +220,7 @@ def memory_mode_for_device(requested, accelerator, device):
     Return the device memory mode (see the module docstring): the model classes' memory mode to train in on device,
     from the requested memory mode requested (the one given at construction), or None's default ('GPU' on a GPU, 'CPU'
     on the CPU). On the CPU a GPU memory mode raises with accelerator='cpu'; with 'auto'
-    it fell back to the CPU one (with the Composer's warning) when the model was built, so it falls back here without
+    it fell back to the CPU one (with a warning) when the model was built, so it falls back here without
     one.
     """
     if torch.device(device).type == 'cuda':

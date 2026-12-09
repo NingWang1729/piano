@@ -56,7 +56,7 @@ TRAIN = {'max_epochs': 2, 'batch_size': BATCH_SIZE, 'accelerator': 'cpu'}
 
 
 # ---------------------------------------------------------------------------
-# Helpers: small counts, a small Composer, and a plan that records the Trainer's calls of its hooks
+# Helpers: small counts, a small model, and a plan that records the Trainer's calls of its hooks
 # ---------------------------------------------------------------------------
 def make_adata(seed=0):
     rng = np.random.default_rng(seed)
@@ -99,7 +99,7 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
     """
     A plan class whose instances record each hook call of the Trainer (in self.calls), train the network over all cells
     in order with a learning rate of 0, count every epoch as the best so far, report the epoch's cells for its epoch
-    line ("Epoch n Cells: <cells>" in the Composer's form) and ask to stop after epoch stop_after (None: never).
+    line ("Epoch n/N: Cells: <cells>, Time: ...") and ask to stop after epoch stop_after (None: never).
     """
     _, TrainingPlan, TrainingSetup, EpochSummary = trainer_api()
 

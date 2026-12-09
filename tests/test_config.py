@@ -38,7 +38,7 @@ MODES = {
     'exact': {'mode': 'scvi', 'batch_key': 'batch', 'exact': True, 'random_seed': 3},
 }
 
-# The fields of each settings group, by the Composer's argument names (design: the settings object's fields)
+# The fields of each settings group (design: the settings object's fields)
 GROUP_FIELDS = {
     'model': (
         'mode', 'exact', 'n_hidden', 'n_layers', 'latent_size', 'adversarial', 'dropout_rate', 'decoder_dropout_rate',
@@ -126,7 +126,7 @@ def test_lists_are_stored_as_tuples_of_ints_and_train_size_as_a_float(tmp_path):
     assert all(type(epoch) is int for epoch in config.output.checkpoint_epochs)
     config, _ = small_config('scvi', train_size=1)
     assert type(config.training.train_size) is float and config.training.train_size == 1.0
-    # The derived covariate keys put scVI mode's batch first, as the Composer's attribute does
+    # The derived covariate keys put scVI mode's batch first
     config, _ = small_config('scvi', categorical_covariate_keys=['donor'])
     assert config.data.categorical_covariate_keys == ('donor',)
     assert list(config.categorical_covariate_keys) == ['batch', 'donor']
@@ -156,7 +156,7 @@ def test_as_dict_and_from_dict_round_trip(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Config.replace: each name to its group, validated as configure_training validates it
+# Config.replace: each name to its group, checked as at creation
 # ---------------------------------------------------------------------------
 def test_replace_routes_each_setting_to_its_group():
     config, _ = small_config()

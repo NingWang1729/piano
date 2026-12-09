@@ -23,7 +23,7 @@ call's TrainingRun. A plan writes its notes with piano.core.training_output.note
 Trainer writes the rest.
 
 The mode's defaults and the checks of setting values alone are piano.core.config's; the checks of the settings against
-the number of training cells (scVI mode's split included) are piano.core.adata_checks'. A Composer pickle holds no
+the number of training cells (scVI mode's split included) are piano.core.adata_checks'. A saved model holds no
 plan: a plan lives for one training call. Inference never calls a plan.
 
 Exact scVI mode differs from fast scVI mode only in two hooks of its plan (ExactScviTrainingPlan: training_context and

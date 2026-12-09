@@ -71,7 +71,7 @@ TRAINER_KWARGS_ALIASES = {'early_stopping_patience': 'patience', 'early_stopping
 TRAINER_KEYWORDS = ('enable_progress_bar', 'early_stopping_monitor', *TRAINER_KWARGS_ALIASES)
 # The settings train()'s plan_kwargs take, by field name (PIANO adds its adversary's)
 PLAN_KWARGS_SETTINGS = ('lr', 'weight_decay', 'max_kld_weight', 'min_kld_weight', 'n_annealing_epochs')
-# The settings with a value (not None) that a model class's constructor does not take, at the Composer's defaults:
+# The settings with a value (not None) that a model class's constructor does not take, at their defaults:
 # the model classes build with these unless a subclass gives its own (e.g. PIANO's parameterization). Settings left
 # out are None (the mode's default, or none) or keep their field's default (e.g. decoder_dropout_rate)
 UNEXPOSED_SETTING_DEFAULTS = {
@@ -429,7 +429,7 @@ class _VAEModel:
                                        else canonical_memory_mode(requested_memory_mode))
         config, notes = self._creation_config(adatas, model_settings)
 
-        # The checks of creation, in the Composer's order: compiling on the CPU needs a C++ compiler (without a GPU
+        # The checks of creation, in order: compiling on the CPU needs a C++ compiler (without a GPU
         # training runs on the CPU), then the AnnDatas; the notes are warned once the AnnDatas passed
         if config.training.compile_model and default_device() == 'cpu':
             check_cpp_compiler()
@@ -747,7 +747,7 @@ class _VAEModel:
         """
         Return the training plan's name of the metric early_stopping_monitor names.
 
-        This is 'ref', the Composer's default, which scVI mode takes: its early stopping monitors the validation ELBO.
+        This is 'ref', the plans' default, which scVI mode takes: its early stopping monitors the validation ELBO.
         PIANO names one of its training losses.
         """
         return 'ref'

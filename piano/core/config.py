@@ -15,10 +15,11 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-The settings object: every setting of a Composer, held and checked in one place.
+The settings object: every setting of a model, held and checked in one place.
 
-Four frozen groups (ModelConfig, DataConfig, TrainingConfig, OutputConfig) make one frozen Config. Field names are the
-Composer's argument names. Each check of a setting value alone (no AnnData) lives here, in three places:
+Four frozen groups (ModelConfig, DataConfig, TrainingConfig, OutputConfig) make one frozen Config. Field names are
+piano's setting names, which the model classes take (with scvi-tools' names as aliases) and their settings view shows.
+Each check of a setting value alone (no AnnData) lives here, in three places:
 
 - each group's __post_init__: the rules of its own fields, their canonical spelling (any-case names) and builtin
   values (numpy scalars become int, float or bool; covariate key lists become tuples; outdir a str);
@@ -44,16 +45,16 @@ from piano._warnings import warn
 from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, scvi_max_epochs
 from piano.models.scvi_models import EtudeSCVI
 
-# Modes a Composer trains in (mode=..., any case): PIANO's model, or scVI's
+# Modes a model trains in (mode=..., any case): PIANO's model, or scVI's
 MODES = ('piano', 'scvi')
 # Memory modes, in their canonical spelling (memory_mode=..., any case)
 MEMORY_MODES = ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed')
-# Float32 matmul precisions a Composer accepts (torch.set_float32_matmul_precision): 'highest' is full FP32, 'high' allows
+# Float32 matmul precisions piano accepts (torch.set_float32_matmul_precision): 'highest' is full FP32, 'high' allows
 # TF32 on Ampere and newer GPUs. 'medium' (bf16, which changes results also on the CPU) is not offered
 MATMUL_PRECISIONS = ('highest', 'high')
 # PIANO mode's NB parameterizations
 PARAMETERIZATIONS = ('ksi-psi', 'mu-theta')
-# The losses of PIANO mode's training epochs, which early stopping can monitor (Composer.train(early_stopping_metric))
+# The losses of PIANO mode's training epochs, which early stopping can monitor (PIANO's early_stopping_monitor)
 LOSS_KEYS = ('total', 'elbo', 'nll', 'kld', 'adv', 'ref')
 # The losses the model classes' PIANO early stopping can monitor, by early_stopping_monitor's name, mapped to the
 # training plan's loss (LOSS_KEYS). scvi-tools' history names where the quantity is the same: the loss trained on, the
@@ -65,7 +66,7 @@ EARLY_STOPPING_MONITORS = {
     'weighted_elbo_train': 'elbo', 'unweighted_loss_train': 'ref',
 }
 
-# Composer settings in PIANO mode when left as None (their signature default); scVI mode's are scvi_mode.SCVI_DEFAULTS
+# Settings in PIANO mode when left as None; scVI mode's are scvi_mode.SCVI_DEFAULTS
 PIANO_DEFAULTS = {
     # 3 hidden layers of 256 units; for larger datasets such as whole-brain integrations, 4 x 512 is recommended
     'n_hidden': 256,
@@ -94,7 +95,7 @@ PIANO_DEFAULTS = {
     'epsilon': 1e-5,
 }
 # Settings that have no meaning in scVI mode, which has no adversary and no decoder dropout: they must keep their
-# default, which is the default of their field below (the same as the Composer's signature default)
+# default, which is the default of their field below
 SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate')
 
 # The settings left as None that each implementation fills in, by implementation name (implementation_name): the mode's
@@ -107,7 +108,7 @@ DEFAULTS_BY_IMPLEMENTATION = {
     'scvi-exact': {**EXACT_SCVI_DEFAULTS, 'compile_model': False},
 }
 
-# The settings that make up the model kwargs (Composer.model_kwargs), the network's constructor settings
+# The settings that make up the model kwargs (Config.model_kwargs), the network's constructor settings
 MODEL_KWARGS_SETTINGS = (
     'n_hidden', 'n_layers', 'latent_size', 'adversarial', 'dropout_rate', 'decoder_dropout_rate', 'batchnorm_eps',
     'batchnorm_momentum', 'epsilon', 'distribution',
@@ -115,7 +116,7 @@ MODEL_KWARGS_SETTINGS = (
 
 
 # ---------------------------------------------------------------------------
-# Value rules, each raising with the message a Composer gives for it
+# Value rules, each raising with the message piano gives for it
 # ---------------------------------------------------------------------------
 def canonical_mode(mode):
     """Return the canonical (lowercase) spelling of mode given in any case ('scVI' gives 'scvi'), raising for others."""
@@ -273,7 +274,7 @@ def _check_checkpoint_epochs(checkpoint_epochs, max_epochs):
     """
     if checkpoint_epochs is None:
         return
-    # Messages show the epochs as the list a Composer takes; a Config stores them as a tuple
+    # Messages show the epochs as the list the model classes take; a Config stores them as a tuple
     shown = list(checkpoint_epochs) if isinstance(checkpoint_epochs, tuple) else checkpoint_epochs
     if not isinstance(checkpoint_epochs, (list, tuple)) or len(checkpoint_epochs) == 0:
         raise ValueError(
@@ -318,7 +319,7 @@ def _is_train_fraction(train_size):
     """
     Return True if train_size is a number above 0 and at most 1. Only int, float and numpy integer and floating scalars
     count as numbers: bools (also numpy's) are refused, unlike in scvi-tools, which reads True as 1.0, and so are other
-    number types (e.g. fractions.Fraction), which a Composer pickle could not load.
+    number types (e.g. fractions.Fraction), which a saved model could not load.
     """
     # bool is a subclass of int; np.bool_ is not a numpy integer
     is_number = isinstance(train_size, (int, float, np.integer, np.floating)) and not isinstance(train_size, bool)
@@ -401,7 +402,7 @@ class ModelConfig:
     batchnorm_eps: float
     batchnorm_momentum: float
     epsilon: float
-    # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): its default is the Composer's, which scVI mode requires
+    # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): scVI mode requires their defaults
     decoder_dropout_rate: float | None = 0.0
 
     def __post_init__(self):
@@ -489,11 +490,11 @@ class TrainingConfig:
     matmul_precision: str
     deterministic: bool
     random_seed: int | None
-    # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): their defaults are the Composer's, which scVI mode requires
+    # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): scVI mode requires their defaults
     min_adv_weight: float = 0.50
     max_adv_weight: float = 0.50
     # The model classes' early stopping monitor (their public name), which in PIANO mode also picks the best epoch. The
-    # model classes check and translate it; None for the Composer, which gives the Trainer its own early_stopping_metric
+    # model classes check it and translate it into the Trainer's early_stopping_metric
     early_stopping_monitor: str | None = None
 
     def __post_init__(self):
@@ -522,7 +523,7 @@ class OutputConfig:
     show_minibatch_progress: bool = True
     # Notes are informational messages piano prints on stdout, such as the settings a training call uses, duplicate
     # count entries being summed or counts being stored as float32. They are not warnings, which are always shown. This
-    # setting prints the Composer's notes while training (settings, compilation, files saved, early stopping) and the
+    # setting prints piano's notes while training (settings, compilation, files saved, early stopping) and the
     # datasets' notes on the stored counts
     print_notes: bool = True
 
@@ -541,8 +542,10 @@ GROUPS = {'model': ModelConfig, 'data': DataConfig, 'training': TrainingConfig, 
 @dataclass(frozen=True)
 class Config:
     """
-    Every setting of a Composer, in four groups. Change settings with replace(), which returns a new, checked Config;
-    as_dict() and from_dict() give and take plain values (e.g. for a JSON file).
+    Hold every setting of a model, in four groups.
+
+    replace() changes settings and returns a new, checked Config. as_dict() and from_dict() give and take plain values,
+    e.g. for a JSON file.
     """
     model: ModelConfig
     data: DataConfig
@@ -698,8 +701,9 @@ def _scvi_default_max_epochs(n_cells):
 
 def build_config(n_cells, **arguments):
     """
-    The Config of a new Composer, and its creation notes: (Config, tuple of warning texts). arguments are every
-    Composer argument by name, but adata and the removed gene arguments; n_cells is the number of training cells.
+    Return the Config of a new model and its creation notes, as (Config, tuple of warning texts).
+
+    arguments are every setting by its field name, and n_cells is the number of training cells.
 
     Settings left as None take the implementation's defaults (DEFAULTS_BY_IMPLEMENTATION); in scVI mode max_epochs comes
     from n_cells (scvi_max_epochs). adversarial is turned off without categorical covariates, where it has no effect.

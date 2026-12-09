@@ -23,10 +23,9 @@ import torch
 
 from piano._warnings import warn
 
-# Composer settings in scVI mode (Composer(mode='scvi')) when not passed: those of scvi.model.SCVI and its train() in
-# scvi-tools 1.4.2, except the architecture (PIANO mode's), the batch size and the matmul precision (larger and faster,
-# with equivalent results). max_epochs is scvi_max_epochs(number of cells). The Composer trains on every gene it is
-# given in both modes, as scVI does
+# Settings in scVI mode when not passed: those of scvi.model.SCVI and its train() in scvi-tools 1.4.2, except the
+# architecture (PIANO mode's), the batch size and the matmul precision (larger and faster, with equivalent results).
+# max_epochs is scvi_max_epochs(number of cells). piano trains on every gene it is given in both modes, as scVI does
 SCVI_DEFAULTS = {
     # PIANO mode's network: 3 hidden layers of 256 units and 32 latent dimensions, larger than scvi-tools' default of
     # 1 x 128 with 10, which is rarely used as is; for larger datasets such as whole-brain integrations, 4 x 512 is
@@ -51,8 +50,8 @@ SCVI_DEFAULTS = {
     'epsilon': 1e-4,
 }
 
-# Exact scVI mode (Composer(mode='scvi', exact=True)), bit-identical to scvi-tools: its defaults are SCVI_DEFAULTS but for
-# the matmul precision, FP32 as in scvi-tools (compile_model defaults to False there too, see Composer)
+# Exact scVI mode (piano.model.SCVI(exact=True)), bit-identical to scvi-tools: its defaults are SCVI_DEFAULTS but for
+# the matmul precision, FP32 as in scvi-tools (compile_model defaults to False there too)
 EXACT_SCVI_DEFAULTS = {**SCVI_DEFAULTS, 'matmul_precision': 'highest'}
 
 # Cells per minibatch of scvi-tools' get_latent_representation (scvi.settings.batch_size), which exact scVI mode uses
@@ -81,7 +80,7 @@ def scvi_split_sizes(n_cells, train_size, batch_size, drop_last):
     Numbers of training and validation cells of scVI's split, as scvi-tools 1.4.2 splits them. train_size=None is the
     default split: SCVI_TRAIN_FRACTION of the cells (rounded up) train and the others validate, and without drop_last a
     last training batch of 1 or 2 cells, too small for batch normalisation, moves to the validation set (or, if there
-    is none, is left out). A number in (0, 1] (a float, as the Composer stores it) trains on ceil(train_size * n_cells)
+    is none, is left out). A number in (0, 1] (a float, as the settings store it) trains on ceil(train_size * n_cells)
     cells, in float arithmetic as scvi-tools (0.07 * 100 cells gives 8), and moves no batch, 0.9 included: scvi-tools
     moves it only for None.
     """

@@ -1250,7 +1250,7 @@ def test_load_leaves_the_anndata_unchanged(tmp_path, class_name):
 
 @pytest.mark.parametrize('class_name, kwargs', MODELS)
 def test_load_without_an_anndata_needs_one_for_latents(tmp_path, class_name, kwargs):
-    # Without save_anndata the folder holds no cells, so latents need an AnnData, as for a loaded Composer; the model
+    # Without save_anndata the folder holds no cells, so latents need an AnnData; the model
     # itself loads, with its trained state
     adata = make_adata()
     model = make_trained_model(class_name, adata, **kwargs)

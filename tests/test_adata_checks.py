@@ -120,8 +120,8 @@ def make_config(n_cells=N_CELLS, **changes):
 
 def make_encodings(adatas, config):
     """
-    Today's encodings of adatas for config (the Composer's obs_encoding_dict and sparse_continuous_covariates_dict),
-    under the field names of the encodings object: categorical and sparse.
+    Return the encodings of adatas for config (the categorical encoding and the sparse continuous covariates), under
+    the field names of the encodings object: categorical and sparse.
     """
     obs_list = [adata.obs for adata in adatas]
     _, categorical, _ = encode_categorical_covariates(obs_list, config.categorical_covariate_keys)
@@ -130,7 +130,7 @@ def make_encodings(adatas, config):
 
 
 def exact_checks(config):
-    """Config's extra training-AnnData checks, as the Composer looks them up (exact scVI mode's only)."""
+    """Return Config's extra training-AnnData checks, as the model classes look them up (exact scVI mode's only)."""
     return model_implementation(config.model).adata_checks
 
 

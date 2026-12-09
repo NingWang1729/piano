@@ -478,7 +478,7 @@ STATED_DEFAULTS = [
     ('adversary warm-up over 200 epochs', rf'n_adv_annealing_epochs{NEAR}\b200{END}'),
     ('PIANO batch_size 512', rf'batch_size{NEAR}\b512{END}'),
     ('PIANO max_epochs 50', rf'max_epochs{NEAR}\b50{END}'),
-    # The Composer's removed gene arguments move to piano.highly_variable_genes
+    # Gene selection is piano.highly_variable_genes'
     ('gene selection with piano.highly_variable_genes', r'piano\.highly_variable_genes'),
 ]
 

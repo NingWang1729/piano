@@ -19,7 +19,7 @@ Inference: the latent representation and counterfactual counts of a network (tra
 training cells or of a query, and what a call needs first: its memory mode and loader, the checks of its arguments and
 of a query's unseen values, and the counterfactual covariates encoded as the mask and values the decoder uses. Plain
 functions of a network, a Config and the Encodings, never of a front end. No function here prints (the dataset classes
-query_dataset builds may; the Composer prints its notes); warnings point at the caller's line.
+query_dataset builds may); warnings point at the caller's line.
 """
 
 import numbers
@@ -96,8 +96,7 @@ def inference_memory_mode(memory_mode, config):
     """
     The inference memory mode (piano.core.devices) a call of latents or counterfactuals reads its cells with: for None,
     config's memory_mode, the training memory mode (already usable on this machine); else memory_mode in its canonical
-    spelling, falling back to the CPU without a CUDA GPU with a warning, as at Composer creation
-    (available_memory_mode).
+    spelling, falling back to the CPU without a CUDA GPU with a warning (available_memory_mode).
     """
     if memory_mode is None:
         return config.data.memory_mode

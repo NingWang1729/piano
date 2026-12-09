@@ -380,7 +380,7 @@ def test_inference_dataset_in_another_memory_mode_is_new_and_not_kept():
 
 
 def test_inference_dataset_before_any_dataset_keeps_none():
-    # E.g. latents before prepare_data(): a dataset for this call only
+    # E.g. latents before any training: a dataset for this call only
     data, config = prepared_training_data([make_adata()], **PIANO)
     dataset = data.inference_dataset('CPU', config, encode([make_adata()], **PIANO))
     assert type(dataset) is AnnDataset and not data.has_dataset()

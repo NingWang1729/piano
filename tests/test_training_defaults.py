@@ -46,7 +46,7 @@ DEFAULTS = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'max_kld_weight':
             'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'lr': 2e-4, 'max_epochs': 50}
 # The default network of every mode since 0.3.0: 3 hidden layers of 256 units and 32 latent dimensions
 NETWORK = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32}
-N_ANNEALING_EPOCHS = 400  # Composer default since 0.3.0 (scVI's); 200 before, as the CLIs' --n_annealing_epochs
+N_ANNEALING_EPOCHS = 400  # Default since 0.3.0 (scVI's); 200 before, as the CLIs' --n_annealing_epochs
 # The model classes of each mode, with the batch as their covariate (exact scVI needs a seed)
 MODEL_CLASSES = {
     'piano': (piano.model.PIANO, {'categorical_covariate_keys': ['batch']}),
@@ -75,7 +75,7 @@ def make_adata(n_cells=300, seed=0):
 
 
 # ---------------------------------------------------------------------------
-# Composer and model defaults
+# Model defaults
 # ---------------------------------------------------------------------------
 def warmup_weight(*args, **kwargs):
     """The plans' warmup_weight, imported here so this file is collected where it does not exist yet."""
@@ -97,8 +97,8 @@ def test_default_network_is_3_layers_of_256_with_32_latent_dimensions(mode):
 
 
 @pytest.mark.parametrize('model_class', [Etude, EtudeMuTheta])
-def test_model_class_defaults_match_the_composer(model_class):
-    # Users who build the model directly get the Composer's default network (previously 4 x 512)
+def test_network_classes_default_to_the_model_classes_network(model_class):
+    # Users who build the network directly get the model classes' default network (previously 4 x 512)
     parameters = inspect.signature(model_class.__init__).parameters
     assert {key: parameters[key].default for key in NETWORK} == NETWORK
 

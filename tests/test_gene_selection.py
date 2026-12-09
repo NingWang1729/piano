@@ -35,7 +35,7 @@ N_CELLS = 200
 N_GENES = 60
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 IN_MEMORY_MODES = ['CPU', 'SparseCPU', pytest.param('GPU', marks=GPU), pytest.param('SparseGPU', marks=GPU)]
-# The Composer's gene selection arguments until piano 0.2, removed in 0.3.0 (written out rather than imported, so the
+# The gene selection arguments of piano 0.2's model, removed in 0.3.0 (written out rather than imported, so the
 # tests run on versions that still had them)
 REMOVED_GENE_ARGUMENTS = ('n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor')
 
@@ -226,10 +226,10 @@ def test_editing_callers_obs_after_training_leaves_training_data_unchanged():
 
 
 # ---------------------------------------------------------------------------
-# Gene selection helpers of the command-line scripts, also for users who select genes before creating the Composer
+# Gene selection helpers of the command-line scripts, also for users who select genes before creating a model
 # ---------------------------------------------------------------------------
 def test_read_gene_set_genes(tmp_path):
-    # Coverage of the public helper both CLIs use, also to subset AnnDatas to a gene set before creating the Composer
+    # Coverage of the public helper both CLIs use, also to subset AnnDatas to a gene set before creating a model
     import piano
     import piano.utils
     from piano import read_gene_set_genes

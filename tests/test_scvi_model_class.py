@@ -577,7 +577,7 @@ def test_checkpoint_dir_holds_the_checkpoint_files(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('genes', ['reordered', 'extra'])
 def test_query_with_other_genes_warns_through_the_model(genes):
-    # The model quiets the Composer's printed notes, but its warnings still reach the caller: a query whose genes are in
+    # The model prints no notes, but its warnings still reach the caller: a query whose genes are in
     # another order, or include extra genes, warns that only the model's genes are used
     model = make_model()
     if genes == 'reordered':
@@ -715,7 +715,7 @@ def test_several_anndatas_with_different_genes_raise():
 
 
 def test_exact_mode_with_several_anndatas_raises():
-    # scvi-tools trains on one AnnData; the Composer's exact mode raises a ValueError for several
+    # scvi-tools trains on one AnnData; exact mode raises a ValueError for several
     with pytest.raises(ValueError, match='one AnnData'):
         make_model([make_adata(n_cells=120, seed=1), make_adata(n_cells=80, seed=2)], exact=True)
 
@@ -1035,7 +1035,7 @@ def test_second_train_call_may_change_gpu(tmp_path, monkeypatch):
 @GPU
 @pytest.mark.parametrize('accelerator', ['gpu', 'cpu'])
 def test_training_leaves_every_cuda_generator_unchanged(tmp_path, monkeypatch, accelerator):
-    # The Composer reseeds every CUDA device at construction and when training starts; once CUDA is in use, none of that
+    # Training reseeds every CUDA device when it starts; once CUDA is in use, none of that
     # reaches the caller, whether the model trains on the GPU or on the CPU
     monkeypatch.chdir(tmp_path)
     torch.cuda.init()

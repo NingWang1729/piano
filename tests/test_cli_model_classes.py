@@ -30,8 +30,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # adversary_warmup)}). The class runs here mostly pass scvi-tools' names, which the classes take as aliases with the
 # same inputs: n_latent, gene_likelihood, early_stopping_patience, early_stopping_min_delta, and plan_kwargs'
 # max_kl_weight and n_epochs_kl_warmup.
-# get_latent_representation(adata=None), PIANO's get_counterfactual(adata=None, covariates='marginal') as the
-# Composer's, and Class.load(dir_path, adata=None, accelerator='auto') (a ValueError naming the class for the other
+# get_latent_representation(adata=None), PIANO's get_counterfactual(adata=None, covariates='marginal'), and
+# Class.load(dir_path, adata=None, accelerator='auto') (a ValueError naming the class for the other
 # class's folder).
 #
 # Each script run is shared by the tests that read it (one run per configuration and module), and all runs train small
@@ -130,7 +130,7 @@ class Configuration:
 
 
 def plan_kwargs(defaults):
-    """train()'s plan_kwargs from a dict of the Composer's mode defaults."""
+    """Return train()'s plan_kwargs from a dict of a mode's defaults, by the settings object's names."""
     return {'lr': defaults['lr'], 'weight_decay': defaults['weight_decay'], 'max_kl_weight': defaults['max_kld_weight'],
             'n_epochs_kl_warmup': defaults['n_annealing_epochs']}
 
@@ -140,7 +140,7 @@ DEFAULT_ADVERSARY_WEIGHTS = {'min_adv_weight': 0.5, 'max_adv_weight': 0.5}
 
 
 def network_of(defaults):
-    """The class's network keywords from a dict of the Composer's mode defaults."""
+    """Return the class's network keywords from a dict of a mode's defaults, by the settings object's names."""
     return {'n_hidden': defaults['n_hidden'], 'n_layers': defaults['n_layers'], 'n_latent': defaults['latent_size']}
 
 
@@ -160,7 +160,7 @@ PIANO_DEFAULTS_RUN = Configuration(
     outputs=['figures/X__Original__PIANO__UMAP__batch.png'],
 )
 
-# scVI mode, settings left to the script: ZINB, as piano.model.SCVI, and the Composer's scVI-mode defaults (one
+# scVI mode, settings left to the script: ZINB, as piano.model.SCVI, and the command line's scVI-mode defaults (one
 # dispersion per gene and batch, its batch size and TF32 matmuls), which differ from piano.model.SCVI's, so the script
 # passes them
 SCVI_DEFAULTS_RUN = Configuration(
@@ -548,7 +548,7 @@ def test_piano_only_flag_in_scvi_mode_is_an_error(tmp_path, data_paths, script_e
 def test_default_valued_piano_only_flags_in_scvi_mode_run(tmp_path, data_paths, script_env, flag_args):
     # PIANO-only flags at their defaults are not refused in scVI mode: --adversarial False asks for no adversary, which
     # scVI mode has none of (coverage: it ran before too), and the default parameterization is accepted in any case, as
-    # the Composer compares it
+    # the settings object compares it
     args = script_args(SCVI_DEFAULTS_RUN, data_paths, tmp_path / 'outdir') + [*SMALL_NETWORK_FLAGS, '--max_epochs', '1',
                                                                                *flag_args]
     result = subprocess.run(CLI_ENTRY_POINTS['piano'] + args, cwd=REPO_ROOT, capture_output=True, text=True,

@@ -493,7 +493,7 @@ def read_gene_set_genes(var_names: pd.Index, geneset_path: str) -> pd.Index:
     """Return the genes of var_names that are listed in the gene set file at geneset_path.
 
     Used by both command-line entry points, so they select the same genes and report the same problems; subset the
-    AnnDatas to these genes (adata[:, genes].copy()) before creating the Composer, which trains on all genes given.
+    AnnDatas to these genes (adata[:, genes].copy()) before creating the model, which trains on all genes given.
 
     Parameters
     ----------

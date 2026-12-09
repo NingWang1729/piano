@@ -88,7 +88,7 @@ def test_gpu_training_after_a_deterministic_training(restore_determinism):
 
 
 # ---------------------------------------------------------------------------
-# random_seed=None: the Composer seeds nothing, so results follow the caller's random state
+# random_seed=None: the model classes seed from piano.settings.seed
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 @pytest.mark.parametrize('deterministic', [True, False])
@@ -99,8 +99,7 @@ def test_model_accepts_random_seed_none(restore_determinism, tmp_path, memory_mo
         adata.write_h5ad(tmp_path / 'adata.h5ad')
         adata = ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r')
 
-    # Previously raised AttributeError: 'Composer' object has no attribute 'random_seed'. The model classes then seed
-    # from piano.settings.seed, which the settings show
+    # The model classes seed from piano.settings.seed, which the settings show
     model = make_model(deterministic=deterministic, memory_mode=memory_mode, random_seed=None, adata=adata)
     assert model.settings['random_seed'] == piano.settings.seed
 
@@ -116,7 +115,6 @@ def test_model_accepts_deterministic_none(restore_determinism, tmp_path, memory_
         adata.write_h5ad(tmp_path / 'adata.h5ad')
         adata = ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r')
 
-    # Previously raised AttributeError: 'Composer' object has no attribute 'deterministic'
     model = make_model(deterministic=None, memory_mode=memory_mode, adata=adata)
     assert model.settings['deterministic'] is False
 

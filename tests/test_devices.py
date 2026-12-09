@@ -137,7 +137,7 @@ def test_cpu_memory_modes_have_no_cpu_fallback(memory_mode, device_rules):
 
 
 # ---------------------------------------------------------------------------
-# available_memory_mode: the Composer's policy (warn and fall back without a GPU), with the caller's warning text
+# available_memory_mode: warn and fall back without a GPU, with the caller's warning text
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', list(CPU_FALLBACKS))
 def test_available_memory_mode_falls_back_with_the_given_warning(memory_mode, device_rules, no_gpu):
@@ -326,7 +326,7 @@ def test_load_with_auto_accelerator_warns_at_the_callers_line(saved_model_dir, n
 
 
 def test_train_with_auto_accelerator_falls_back_and_warns_at_the_callers_line(no_gpu):
-    # A GPU memory mode falls back when the model is built (with the Composer's warning), so training with 'auto' on
+    # A GPU memory mode falls back when the model is built (with a warning), so training with 'auto' on
     # the CPU, one epoch end to end, uses the CPU memory mode instead of raising as accelerator='cpu' does
     with pytest.warns(UserWarning, match='needs a CUDA GPU'):
         model = make_model('SparseGPU')
@@ -382,7 +382,7 @@ def test_memory_mode_for_device_on_a_gpu_keeps_the_request(requested, expected, 
 @pytest.mark.parametrize('requested, expected', [(None, 'CPU'), ('GPU', 'CPU'), ('SparseGPU', 'SparseCPU'),
                                                  ('CPU', 'CPU'), ('SparseCPU', 'SparseCPU'), ('backed', 'backed')])
 def test_memory_mode_for_device_on_the_cpu_with_auto(requested, expected, device_rules):
-    # With 'auto' the GPU memory mode already fell back (with the Composer's warning) when the model was built
+    # With 'auto' the GPU memory mode already fell back (with a warning) when the model was built
     result, messages = recorded_messages(lambda: device_rules.memory_mode_for_device(requested, 'auto', 'cpu'))
     assert (result, messages) == (expected, [])
 
@@ -429,7 +429,7 @@ def test_check_cpp_compiler_raises_without_a_compiler(device_rules, no_cpp_compi
 
 # ---------------------------------------------------------------------------
 # Each caller of the fallback rule keeps its own message, byte for byte (they name the argument or flag to change);
-# these pass before the move too. Composer.load's message: test_save_load.py
+# these pass before the move too
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', list(CPU_FALLBACKS))
 def test_model_class_fallback_message(memory_mode, no_gpu):

@@ -251,14 +251,25 @@ class PIANO(_VAEModel):
         """
         Return each cell's expected counts, decoded with other covariate values.
 
-        The counts are a cells x genes array, decoded from each cell's latent representation. This works as the
-        Composer's get_counterfactual, which documents covariates. It also works before training, from the initial
-        weights, without a warning.
+        The counts are a cells x genes array, decoded from each cell's latent representation. They are the NB mean,
+        times one minus the dropout probability for gene_likelihood='zinb'. This also works before training, from the
+        initial weights, without a warning.
 
         :param adata: None: the training cells (several AnnDatas concatenated in the order given); else an AnnData with
             the model's genes and covariate columns.
-        :param covariates: 'marginal' (default: categorical covariates averaged, batch-corrected counts), None (each
-            cell's own covariates: the reconstruction) or a dict {covariate: value(s)}.
+        :param covariates: 'marginal' (default) averages each categorical covariate over its labels and keeps each
+            cell's continuous covariates, which gives batch-corrected counts. None keeps each cell's own covariates,
+            which gives the reconstruction. A dict {covariate: value} replaces the covariates it names for every cell
+            and keeps the others.
+            A categorical covariate takes one label, several labels (a list, tuple, numpy array, pandas Series or other
+            iterable, each weighted 1/k for k labels) or 'marginal' (each of its n labels weighted 1/n). Labels match
+            the training labels as strings, so 1, 1.0 or True match '1', '1.0' or 'True'. The unlabeled value 'Unknown'
+            sets the covariate to zeros, as for unlabeled training cells. A missing value (NaN, None, pd.NA) is not a
+            label and raises.
+            A continuous covariate takes one value, which replaces each cell's own.
+            A sparse continuous covariate takes a dict {category: value}, e.g. {'A': 0.05, 'B': 0.5}, and sets its other
+            categories to 0; an empty dict or None sets all of them to 0. Query cells whose category was not seen in
+            training must have that covariate replaced this way.
         :param batch_size: Cells per minibatch.
         :param mc_samples: 0: decode each cell's posterior mean; a positive number averages that many draws from each
             cell's posterior (from torch's global generator, so they differ from call to call).

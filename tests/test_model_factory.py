@@ -117,7 +117,7 @@ CONFIGURATIONS = {
         },
     ),
 }
-# One configuration per row, for the Composer
+# One configuration per row
 ONE_PER_ROW = ['piano-ksi-psi', 'piano-mu-theta', 'scvi-gene-no-batch', 'scvi-exact-nb']
 # The model class and its arguments for each configuration of ONE_PER_ROW, with SMALL's network on the CPU
 MODEL_CLASS_ARGUMENTS = {
@@ -134,8 +134,8 @@ MODEL_CLASS_ARGUMENTS = {
 # The saved state file of a model class (the save format's), which holds the random state after building
 STATE_FILE = 'model_state.pt'
 
-# Each row's expected pieces: the network class (prepare_model) and its constructor arguments (PIANO mode's or
-# scVI mode's), the training plan (by name), the covariate numbering (initialize_features), the inference batch size and
+# Each row's expected pieces: the network class (build_network) and its constructor arguments (PIANO mode's or
+# scVI mode's), the training plan (by name), the covariate numbering (encode_covariates), the inference batch size and
 # context (get_latent_representation: scvi-tools' 128 cells under its backend settings in exact scVI mode, else 4096
 # cells), and the extra training-AnnData checks (exact scVI mode: one AnnData, a label in every cell)
 ROWS = {
@@ -253,7 +253,7 @@ def reference(name, **changes):
 
 
 def assert_same_weights(first, second):
-    """Assert that two networks have the same state dict, bit for bit, wherever each is (a Composer moves its own)."""
+    """Assert that two networks have the same state dict, bit for bit, wherever each is."""
     first, second = first.state_dict(), second.state_dict()
     assert first.keys() == second.keys()
     for key in first:

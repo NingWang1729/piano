@@ -82,7 +82,7 @@ class AnnDataset(Dataset):
     def _initialize_metadata(self, memory_mode, obs, obs_encoding_dict, obs_decoding_dict):
         self.memory_mode = memory_mode
 
-        # Must pass in both encoding and decoding dicts if creating from Composer class
+        # The encoding and decoding dicts come together, as piano's training data pass them
         if obs_encoding_dict is not None or obs_decoding_dict is not None:
             assert obs_encoding_dict is not None and obs_decoding_dict is not None
 
@@ -149,7 +149,7 @@ class AnnDataset(Dataset):
     def _get_categorical_augmented_matrix(self, covariate: str):
         num_categories = max(self.obs_encoding_dict[covariate].values()) + 1
         # A label not seen in training (query data only) is encoded as the unlabeled value (-1: zeros in every column),
-        # as missing values are; the Composer warns about or refuses it first, depending on the call
+        # as missing values are; the model classes warn about or refuse it first, depending on the call
         encoding = self.obs_encoding_dict[covariate]
         obs_encodings = np.array([encoding.get(label, -1) for label in categorical_labels(self.obs[covariate])])
         invalid_mask = (obs_encodings < 0) | (obs_encodings >= num_categories)
@@ -481,7 +481,7 @@ class BackedAnnDataset(AnnDataset):
         return self._adata
 
     def set_var_subset(self, var_subset):
-        """Read only these genes, in this order (the order Composer.var_names gives the in-memory modes too)."""
+        """Read only these genes, in this order (the order the model's var_names gives the in-memory modes too)."""
         var_indices = self.adata.var_names.get_indexer(var_subset)
         if (var_indices < 0).any():
             missing = np.asarray(var_subset)[var_indices < 0]
@@ -568,7 +568,7 @@ def _read_stored_obs(path) -> pd.DataFrame:
     """
     The obs stored in the .h5ad file at path, read alone (read_h5ad(backed='r') would also load layers, obsm and the
     rest). Possible optimization for the view check, which needs only the cell names and reads the stored obs on every
-    check (at Composer creation, when a BackedAnnDataset is built, for each query): read only obs' index, or cache it.
+    check (at model creation, when a BackedAnnDataset is built, for each query): read only obs' index, or cache it.
     """
     try:
         from anndata.io import read_elem  # anndata >= 0.11

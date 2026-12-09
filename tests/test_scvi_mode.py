@@ -197,7 +197,7 @@ OBSERVED_SPLITS = [
     (100, 0.07, 64, False, (8, 92)),
     (100, 0.55, 64, False, (56, 44)),
     (90, 0.7, 64, False, (63, 27)),
-    # np.float32(0.8) as the Composer stores it, a float64 just above 0.8
+    # np.float32(0.8) stored as a float, a float64 just above 0.8
     (200, float(np.float32(0.8)), 64, False, (161, 39)),
     # A last training minibatch of 2 cells stays
     (131, 0.5, 64, False, (66, 65)),

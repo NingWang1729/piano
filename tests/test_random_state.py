@@ -26,8 +26,7 @@ import torch
 
 from settings_helpers import config_arguments
 
-# piano.core.random_state is imported inside each test, so a missing module fails each test that needs it; the Composer
-# tests at the end do not need it and check that the Composer keeps today's behavior on top of it
+# piano.core.random_state is imported inside each test, so a missing module fails each test that needs it
 
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA device')
 
@@ -85,7 +84,7 @@ def assert_same_draws(first, second):
 
 
 def test_seed_everything_makes_draws_reproducible():
-    """The same seed gives the same Python, numpy and torch draws, as Composer.set_determinism's seeding."""
+    """The same seed gives the same Python, numpy and torch draws, as training's seeding."""
     from piano.core.random_state import seed_everything
 
     seed_everything(7)
@@ -253,7 +252,7 @@ def test_seeded_cpu_generator_with_seed_leaves_cuda_generators(restore_cuda_rand
 
 
 def test_seeded_cpu_generator_without_seed_uses_global_generator():
-    """Seed None: no fork; draws come from and advance the caller's global generator, as prepare_model today."""
+    """Seed None: no fork; draws come from and advance the caller's global generator, as build_network for seed None."""
     from piano.core.random_state import seeded_cpu_generator
 
     torch.manual_seed(5)
@@ -270,7 +269,7 @@ def test_seeded_cpu_generator_without_seed_uses_global_generator():
 def test_seeded_cpu_generator_reader_returns_state_after_building(seed):
     """
     The yielded function, called inside the block, returns the CPU generator's state then as a numpy uint8 array (as the
-    Composer keeps it): setting it reproduces the next draws.
+    model state keeps it): setting it reproduces the next draws.
     """
     from piano.core.random_state import seeded_cpu_generator
 
@@ -291,7 +290,7 @@ def test_seeded_cpu_generator_reader_returns_state_after_building(seed):
 
 
 def exact_build_state():
-    """A CPU generator state as prepare_model keeps it in exact mode: a numpy copy, after some draws from seed 3."""
+    """A CPU generator state as the model state keeps it: a numpy copy, after some draws from seed 3."""
     generator = torch.Generator().manual_seed(3)
     torch.rand(10, generator=generator)
     return generator.get_state().numpy()
