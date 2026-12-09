@@ -33,7 +33,7 @@ import pandas as pd
 import torch
 
 from piano import __version__
-from piano._settings import settings
+from piano._settings import _prints_notes, settings
 from piano._warnings import warn
 from piano.model import _files
 from piano.core.adata_checks import (
@@ -66,10 +66,10 @@ PLAN_KWARGS_SETTINGS = {
 }
 # scvi-tools' trainer keywords (train(**trainer_kwargs)) that set a setting
 TRAINER_KWARGS_SETTINGS = {'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta'}
-# The output settings every train() call gives (with print_epoch_lines and show_minibatch_progress, from the call's
-# arguments): epoch lines in the model classes' form, numbered from 1, training files in checkpoint_dir itself, and
-# none of the Composer's notes
-MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None, 'print_notes': False}
+# The fixed output settings of every model-class call (train() adds print_epoch_lines and show_minibatch_progress from
+# its arguments): epoch lines in the model classes' form, numbered from 1, and training files in checkpoint_dir itself.
+# Whether piano's notes print is not fixed: _model_class_output reads it from the notes switch at each call
+MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None}
 # The settings with a value (not None) that a model class's constructor does not take, at the Composer's defaults:
 # the model classes build with these unless a subclass gives its own (e.g. PIANO's parameterization). Settings left
 # out are None (the mode's default, or none) or keep their field's default (e.g. batchnorm_eps)
@@ -173,6 +173,16 @@ def _check_arguments_not_none(arguments):
     for name, value in arguments.items():
         if value is None:
             raise ValueError(f"{name}=None is not a value: give a value, or leave {name} out for its default")
+
+
+def _model_class_output():
+    """
+    Return the output settings of a model-class call: MODEL_CLASS_OUTPUT and print_notes, read from the notes switch.
+
+    The switch is private and off by default, so the model classes stay quiet; the command-line scripts turn it on to
+    print piano's notes. It is read at each call, so a call follows the switch as it is then.
+    """
+    return {**MODEL_CLASS_OUTPUT, 'print_notes': _prints_notes()}
 
 
 def _chooses_device(accelerator, devices):
@@ -385,7 +395,7 @@ class _VAEModel:
         return build_config(n_cells, **_settings_for_build_config({
             **model_settings, 'mode': self._mode, 'memory_mode': memory_mode, 'random_seed': random_seed,
             'batch_size': self._DEFAULT_BATCH_SIZE, 'early_stopping_monitor': self._early_stopping_monitor,
-            'outdir': None, **MODEL_CLASS_OUTPUT,
+            'outdir': None, **_model_class_output(),
         }))
 
     @staticmethod
@@ -506,7 +516,7 @@ class _VAEModel:
         # torch's determinism flags, in every mode (also exact scVI mode, whose training never reseeds and runs under
         # scvi-tools' own flags), before anything starts CUDA: deterministic=True sets CUBLAS_WORKSPACE_CONFIG, which
         # torch reads only at the first GPU matrix product of the process
-        set_determinism_flags(self._model_state.config.training, self._model_state.config.output)
+        set_determinism_flags(self._model_state.config.training, self._call_config().output)
         device = train_device(accelerator, devices)
         device_memory_mode = memory_mode_for_device(self._requested_memory_mode, accelerator, device)
         self._check_device_memory_mode_matches_training(device_memory_mode)
@@ -547,7 +557,7 @@ class _VAEModel:
         # enable_progress_bar (show_training_output) is taken by its truth value (it is not checked to be a bool)
         return self._model_state.config.replace(
             **changes, memory_mode=memory_mode, outdir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs,
-            **MODEL_CLASS_OUTPUT, print_epoch_lines=bool(show_training_output),
+            **_model_class_output(), print_epoch_lines=bool(show_training_output),
             show_minibatch_progress=show_minibatch_progress,
         )
 
@@ -746,7 +756,7 @@ class _VAEModel:
         if adata is None:
             self._check_has_adata('get the latent representation of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')
-        config, encodings = self._model_state.config, self._model_state.encodings
+        config, encodings = self._call_config(), self._model_state.encodings
         memory_mode = inference_memory_mode(memory_mode, config)
         self._check_memory_mode_reads_sparse_covariates(memory_mode)
         if adata is not None:
@@ -769,6 +779,10 @@ class _VAEModel:
             raise ValueError(f"memory_mode={memory_mode!r} cannot read this model's sparse continuous covariates, "
                              "which only memory_mode='SparseCPU' reads: pass memory_mode='SparseCPU' or None")
 
+    def _call_config(self):
+        """Return the model's settings with this call's output settings, print_notes read from the notes switch now."""
+        return self._model_state.config.replace(**_model_class_output())
+
     def _inference_loader(self, adata, batch_size, memory_mode):
         """
         Return the loader for latents and counterfactuals.
@@ -778,7 +792,7 @@ class _VAEModel:
         caller has checked. With adata=None, it reads the training cells, reusing the kept training dataset when the
         training memory mode is the same.
         """
-        config, encodings = self._model_state.config, self._model_state.encodings
+        config, encodings = self._call_config(), self._model_state.encodings
         if adata is None:
             dataset = self._training_data.inference_dataset(memory_mode, config, encodings)
         else:

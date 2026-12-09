@@ -13,6 +13,7 @@ import scanpy as sc
 import torch
 from piano import time_code, read_gene_set_genes, plot_umaps
 from piano.model import PIANO, SCVI
+from piano._settings import _set_print_notes  # Private: the notes switch
 from piano.model._base import save_composer_pickle  # Private: writes pianist.pkl from a model
 from piano.utils.io import read_adata  # Reads .h5ad, .zarr or .loom files by extension
 from piano.core.config import EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
@@ -211,6 +212,10 @@ def save_model(model, outdir):
 
 
 def main(args):
+    # The scripts print piano's notes (compilation, training start, early stopping, saved files), which the model
+    # classes keep quiet by default
+    _set_print_notes(True)
+
     # scib_metrics (an optional extra, built on JAX) is slow to import, so load it only when benchmarking;
     # import it before anything else so that a missing package fails at startup, not after training
     if args.scib_benchmarking:

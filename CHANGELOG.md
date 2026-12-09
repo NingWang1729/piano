@@ -178,7 +178,8 @@ leads with the model classes. In short (the detailed entries follow):
   within each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction
   and KL parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
   `piano.model.PIANO`: the Composer's total, ELBO, reconstruction, KL, adversary and unweighted losses), the KL (and
-  adversary) weight and the epoch's time in seconds; the Composer's other notes stay quiet.
+  adversary) weight and the epoch's time in seconds; the Composer's other notes stay quiet. The error raised when
+  scVI-mode training diverges counts epochs from 1, as the epoch lines and `best_epoch` do.
   `train(enable_progress_bar=False)` turns off all training output. The progress bar over each epoch's minibatches is
   off by default and shown, on stderr with the same `Epoch n/N` label, with the new
   `train(show_minibatch_progress=True)`, which raises a `ValueError` with `enable_progress_bar=False` or for a value
@@ -292,9 +293,10 @@ leads with the model classes. In short (the detailed entries follow):
   after the data were loaded.
 - The command-line scripts print each epoch's losses on one line, as `train()` of the model classes does (`Epoch n/N:`
   counted from 1, the mode's losses, the KL (and in PIANO mode the adversary) weight and the epoch's time; in scVI mode
-  also the training loss, and the validation ELBO on epochs that score it), and no longer print the Composer's other
-  training and inference notes: the device and settings line, the early stopping and best epoch notes, the paths of
-  saved checkpoints and the compiling note. The progress bar over each epoch's minibatches is off by default:
+  also the training loss, and the validation ELBO on epochs that score it), and print piano's notes, which the model
+  classes keep quiet: the device and settings line, the compiling note, the early stopping and best epoch notes, the
+  paths of saved checkpoints and the notes on how the counts are stored, with epochs counted from 1 as in the epoch
+  lines. The progress bar over each epoch's minibatches is off by default:
   `--show_minibatch_progress True` shows it.
 - The UMAP plots made after training (of the latent and counterfactual representations) shuffle their points in
   another order than in 0.2.3, reproducible for a `--random_seed`.

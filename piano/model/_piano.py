@@ -255,7 +255,7 @@ class PIANO(_VAEModel):
         if adata is None:
             self._check_has_adata('get the counterfactuals of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')
-        config, encodings = self._model_state.config, self._model_state.encodings
+        config, encodings = self._call_config(), self._model_state.encodings
         # Each categorical covariate's labels as a list, read once: a generator would be used up by the first check
         covariates = canonical_counterfactual_covariates(covariates, config)
         # The arguments first, before any data are read, so typos fail fast; the decoder needs the covariates the model

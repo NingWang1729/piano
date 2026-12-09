@@ -775,8 +775,8 @@ OUTPUT_RUNS = {
 
 
 def script_epoch_lines(stdout):
-    """The lines of a script's stdout that start with 'Epoch '."""
-    return [line for line in stdout.splitlines() if line.startswith('Epoch ')]
+    """The epoch lines of a script's stdout: those that start with 'Epoch n/N:' (notes may start with 'Epoch ' too)."""
+    return [line for line in stdout.splitlines() if re.match(r'Epoch \d+/\d+:', line)]
 
 
 @pytest.mark.parametrize('name', list(RUNS))
