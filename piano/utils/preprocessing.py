@@ -354,7 +354,7 @@ def highly_variable_genes(
     if inplace and subset and any(one_adata.isbacked for one_adata in adata_list):
         raise ValueError(
             "Backed AnnDatas cannot be subset in place: use subset=False, which annotates their var, and then subset, "
-            "e.g. adata = adata[:, adata.var['highly_variable']], a view the Composer reads in backed mode "
+            "e.g. adata = adata[:, adata.var['highly_variable']], a view the model classes read in backed mode "
             "(or .to_memory() it)"
         )
     for index, one_adata in enumerate(adata_list):

@@ -480,8 +480,8 @@ def _check_same_training_genes(adatas):
     for index, adata in enumerate(adatas[1:], start=1):
         if not adata.var_names.equals(adatas[0].var_names):
             raise ValueError(
-                f"adata {index} has other genes than adata 0, or the same genes in another order, but the Composer "
-                "trains on all genes of the training AnnDatas: subset every AnnData to the same genes in the same "
+                f"adata {index} has other genes than adata 0, or the same genes in another order, but piano trains "
+                "on all genes of the training AnnDatas: subset every AnnData to the same genes in the same "
                 "order, e.g. adata = adata[:, genes].copy() (for a backed AnnData, the view adata[:, genes])"
             )
 
@@ -497,7 +497,7 @@ def _warn_unapplied_hvg_mask(adatas):
         return
     which = f'AnnData {masked[0]} has' if len(masked) == 1 else f'AnnDatas {masked} have'
     warn(
-        f"Training {which} a boolean var['highly_variable'] column with False values, but the Composer trains on all "
+        f"Training {which} a boolean var['highly_variable'] column with False values, but piano trains on all "
         f"{adatas[0].n_vars} genes of the AnnDatas it is given: to train on the highly variable genes only, subset "
         "first, e.g. adata = adata[:, adata.var['highly_variable']].copy() (for a backed AnnData, the view "
         "adata[:, adata.var['highly_variable']])"
@@ -518,7 +518,7 @@ def _check_query_has_model_genes(adata, var_names):
     if len(missing) > 0:
         raise ValueError(
             f"adata query is missing {len(missing)} of the {len(var_names)} selected genes, e.g. "
-            f"{list(missing[:5])}: a query must have all of the model's genes (Composer.var_names)"
+            f"{list(missing[:5])}: a query must have all of the model's genes (model.var_names)"
         )
 
 
