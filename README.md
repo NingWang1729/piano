@@ -179,6 +179,7 @@ What the classes take, by scvi-tools argument or method ("raises" means a `NotIm
 | `module` (the torch network, live) | yes | yes |
 | `best_epoch` (PIANO extension) | the epoch of `model_best.pt` (None without `checkpoint_epochs`) | the epoch of the final weights |
 | `settings` (PIANO extension: the model's settings, read-only, by their field names, as saves store them) | yes | yes; batch as the first categorical covariate key |
+| `load_weights(path)` (PIANO extension: a weights file of training's `checkpoint_dir`, or `torch.save(model.module.state_dict(), path)`) | yes | yes |
 | `save`, `load` | yes (see below); folders saved by scvi-tools raise | the same |
 | `get_normalized_expression` | not yet | raises, pointing to `get_counterfactual` |
 | `get_counterfactual` (PIANO's own) | no | batch-corrected or counterfactual expected counts |
@@ -359,6 +360,12 @@ pianist.prepare_data()
 pianist.prepare_model(**pianist.model_kwargs)
 pianist.load_model('./results/checkpoints/model_last.pt')  # Or model_epochs=200.pt
 pianist.train()  # 50 more epochs, from the loaded weights
+```
+The model classes do the same with `load_weights`, which checks that the file fits the model (and its genes, against the `var_names.csv` beside it):
+```python
+model = piano.model.PIANO(adata, ...)  # The same settings and genes as the first run
+model.load_weights('./results/checkpoints/model_last.pt')  # Or model_epochs=200.pt
+model.train(max_epochs=50, checkpoint_dir='./results_more_epochs/')  # 50 more epochs, from the loaded weights
 ```
 
 #### scVI mode

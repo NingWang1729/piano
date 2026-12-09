@@ -236,6 +236,29 @@ def _model_state_from_saved_state(values):
     return ModelState.from_saved_state(Config.from_dict(values['config']), values)
 
 
+def _check_weights_fit_network(weights, network, path):
+    """
+    Raise a ValueError unless weights, read from the file path, hold a tensor for each of network's tensors, of the same
+    shape, and no others.
+
+    torch's load_state_dict copies the tensors that fit before it raises, so this check runs first and a refused file
+    changes no weight.
+    """
+    fix = "build the model with the settings and genes of the run that wrote the weights, then load them"
+    if not isinstance(weights, dict) or not all(isinstance(value, torch.Tensor) for value in weights.values()):
+        raise ValueError(f"{path} holds a {type(weights).__name__} that is not a network's weights (tensors by name): "
+                         "give a weights file that training or torch.save(model.module.state_dict(), path) wrote")
+    expected = network.state_dict()
+    missing, extra = sorted(set(expected) - set(weights)), sorted(set(weights) - set(expected))
+    if missing or extra:
+        raise ValueError(f"{path} does not hold this model's weights (missing: {missing[:5]}, not in this model: "
+                         f"{extra[:5]}): {fix}")
+    for name, tensor in expected.items():
+        if weights[name].shape != tensor.shape:
+            raise ValueError(f"{path} does not fit this model: its {name} has shape {tuple(weights[name].shape)}, this "
+                             f"model's {tuple(tensor.shape)}: {fix}")
+
+
 def save_composer_pickle(model, path):
     """
     Save model, a piano.model.SCVI or PIANO, to path as a Composer pickle.
@@ -401,7 +424,8 @@ class _VAEModel:
             NotImplementedError.
         :param checkpoint_dir: PIANO extension: a folder for the weights of the last epoch (model_last.pt), the final
             model (model_checkpoint.pt), the genes (var_names.csv) and those of checkpoint_epochs (model_epochs=N.pt and
-            model_best.pt). None (default): no files at all.
+            model_best.pt). None (default): no files at all. load_weights() reads each of these weights files back into
+            a model built with the same settings on the same genes.
         :param checkpoint_epochs: PIANO extension: numbers of trained epochs after which to save the weights; needs
             checkpoint_dir.
         :param show_minibatch_progress: PIANO extension: True shows a progress bar over each epoch's minibatches, on
@@ -414,16 +438,17 @@ class _VAEModel:
             datamodule and trainer_config raise NotImplementedError unless left at their defaults (train_size: see
             above).
 
-        Each call trains the model for more epochs, starting from the current weights, which carry over, but with a
-        fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted from epoch 0 of that call, as
-        scvi-tools' train() does; a second call's epochs are appended to history. It reuses the first call's training
-        data, so it trains in that call's training memory mode (see piano.core.devices). With memory_mode=None or a GPU
-        memory mode, later calls must train on the first call's kind of device; another device of it is fine. Training
-        randomness comes from the model's seed of construction, so changing piano.settings.seed or building other models
-        afterwards does not change it. Python's, numpy's and torch's CPU random generators, and the CUDA ones once CUDA
-        is in use, are left as they were. train() sets torch's determinism flags from deterministic, for the
-        rest of the process. Every call starts from that seed's random state again (unlike scvi-tools, whose second call
-        goes on drawing from its generators), so a second call is not bit-identical to scvi-tools' even with exact=True.
+        Each call trains the model for more epochs, starting from the current weights (also those load_weights() gave
+        it), which carry over, but with a fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted
+        from epoch 0 of that call, as scvi-tools' train() does; a second call's epochs are appended to history. It
+        reuses the first call's training data, so it trains in that call's training memory mode (see
+        piano.core.devices). With memory_mode=None or a GPU memory mode, later calls must train on the first call's
+        kind of device; another device of it is fine. Training randomness comes from the model's seed of construction,
+        so changing piano.settings.seed or building other models afterwards does not change it. Python's, numpy's and
+        torch's CPU random generators, and the CUDA ones once CUDA is in use, are left as they were. train() sets
+        torch's determinism flags from deterministic, for the rest of the process. Every call starts from that seed's
+        random state again (unlike scvi-tools, whose second call goes on drawing from its generators), so a second call
+        is not bit-identical to scvi-tools' even with exact=True.
         On a loaded model, train() trains it for more epochs, starting from its saved weights, on the AnnData given to
         load() (or the saved one; without either, train() raises a ValueError; so do labels of a categorical covariate
         it was not trained on). A save holds no training data, so the first train() after load() may use any
@@ -713,6 +738,61 @@ class _VAEModel:
             dataset = query_dataset(adata, memory_mode, config, encodings)
         return inference_loader(dataset, batch_size, memory_mode, config.data.num_workers)
 
+    def load_weights(self, path):
+        """
+        Replace the model's weights with those of the weights file path, for inference and further training.
+
+        The file is a weights file that training writes (model_checkpoint.pt, model_best.pt, model_last.pt or
+        model_epochs=N.pt in checkpoint_dir), or one written by torch.save(model.module.state_dict(), path). It must
+        come from a model with the same settings and genes: its tensor names and shapes must equal this model's, and if
+        a var_names.csv lies next to it, its genes must equal var_names. The file holds neither the categories of the
+        covariates nor the settings that hold no tensor (the dropout rates, the batch normalization constants and
+        epsilon), so these cannot be checked and must be those this model was built with. A file that does not fit
+        raises a ValueError before any weight changes, as do a missing or unreadable file and one holding other objects
+        than tensors (it is read with torch.load(weights_only=True)). The weights go to the model's device.
+
+        Only the weights are loaded. A later train() starts from them as a second train() call starts from the current
+        weights: its optimizer state, KL and adversary warm-ups and random state start again, so it fine-tunes the
+        loaded weights rather than resuming the run that wrote them. Afterwards is_trained is True, while best_epoch,
+        train_indices and validation_indices are None, since no train() call of this model gave these weights; history
+        is unchanged.
+        """
+        path = os.fspath(path)
+        self._check_weights_path_is_no_folder(path)
+        # read_weights_only's errors name the file and their own fix
+        weights = read_weights_only(path)
+        network = self._model_state.network
+        # The genes first: a file of a run on other genes would also fail the shapes, with a less clear fix
+        self._check_genes_file_matches(os.path.join(os.path.dirname(path), 'var_names.csv'), path)
+        _check_weights_fit_network(weights, network, path)
+        network.load_state_dict(weights, strict=True)
+        self._model_state.keep_loaded_weights()
+
+    def _check_weights_path_is_no_folder(self, path):
+        """Raise a ValueError if path is a folder, such as one that save() wrote, naming load() for those."""
+        if os.path.isdir(path):
+            raise ValueError(f"{path} is a folder, not a weights file: give a weights file such as checkpoint_dir's "
+                             f"model_checkpoint.pt; for a folder that save() wrote, use "
+                             f"piano.model.{type(self).__name__}.load(dir_path)")
+
+    def _check_genes_file_matches(self, genes_path, weights_path):
+        """
+        Raise a ValueError if the genes file genes_path that training wrote next to the weights file weights_path lists
+        other genes than var_names.
+
+        A missing genes file passes.
+        """
+        if not os.path.isfile(genes_path):
+            return
+        # As written by training (one gene per line, no header); every gene name stays as written, so genes named 'NA',
+        # 'None' or '1' are not read as missing values or numbers, and an empty name is not skipped as a blank line
+        genes = pd.read_csv(genes_path, header=None, dtype=str, keep_default_na=False,
+                            skip_blank_lines=False).iloc[:, 0].tolist()
+        if genes != self.var_names.tolist():
+            raise ValueError(f"{genes_path}, beside {weights_path}, lists other genes than this model's ({len(genes)} "
+                             f"genes, the model has {len(self.var_names)}, or another order): build the model on the "
+                             "genes of the run that wrote the weights, in its order, then load them")
+
     def _check_has_adata(self, action, fix):
         """Raise a ValueError naming fix if the model has no AnnData (loaded without one), which action needs."""
         if self._adata is None:
@@ -988,7 +1068,7 @@ class _VAEModel:
 
     @property
     def is_trained(self):
-        """Whether train() has run."""
+        """Return True if the model holds trained weights, from train(), load_weights() or load() of a trained model."""
         return self._model_state.is_trained
 
     @property

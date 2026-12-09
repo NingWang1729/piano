@@ -22,6 +22,7 @@ leads with the model classes. In short (the detailed entries follow):
   - `module`, the model's torch network, as in scvi-tools
   - `best_epoch`, the epoch of the best weights of the last `train()` call
   - `settings`, a read-only view of the model's settings by piano's setting names
+  - `load_weights(path)`, which loads a weights file that training or `torch.save` wrote
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
   200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
@@ -35,6 +36,12 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Added
 
+- `load_weights(path)` of `piano.model.SCVI` and `PIANO` replaces the model's weights with those of a weights file
+  that training wrote to `checkpoint_dir` (`model_checkpoint.pt`, `model_best.pt`, `model_last.pt`,
+  `model_epochs=N.pt`) or that `torch.save(model.module.state_dict(), path)` wrote, read weights-only. A file that
+  does not fit the model (other tensor names or shapes, or a `var_names.csv` beside it with other genes) raises a
+  `ValueError` before any weight changes. A later `train()` fine-tunes the loaded weights: the optimizer, warm-ups and
+  random state start again, as for a second `train()` call.
 - `settings` of `piano.model.SCVI` and `PIANO`: the settings the class takes as a read-only flat mapping, by their
   field names in piano's settings object, as saves store them (e.g. `latent_size` for `n_latent`, `distribution`,
   `max_epochs`, `lr`, `max_kld_weight` for `max_kl_weight`), as resolved (e.g. the seed used for `random_seed=None`),
@@ -249,7 +256,10 @@ leads with the model classes. In short (the detailed entries follow):
   `torch.save(pianist.model.state_dict(), path)` (or use the training run's `model_checkpoint.pt`), then create a
   Composer with the same settings (including the network: `n_hidden`, `n_layers`, `latent_size`, as in the old
   `pianist.model_kwargs`) on the same training data subset to the model's genes (the old `pianist.var_names`), call
-  `pianist.prepare_model()` and then `pianist.load_model(path)`.
+  `pianist.prepare_model()` and then `pianist.load_model(path)`. For a PIANO-mode model, whose network is unchanged,
+  `piano.model.PIANO` does the same: build it on the same genes with the same settings, including the network
+  (`n_hidden`, `n_layers`, `n_latent`), the same `categorical_covariate_keys` in the same order without `batch_key`
+  (in 0.2 the batch was one of them) and the same category labels, and call `model.load_weights(path)`.
 - PIANO mode's KL schedule is scVI's: `max_kld_weight` defaults to 1.0 (was 0.5) and `n_annealing_epochs` to 400 (was
   200), in the Composer and the command-line scripts. With both left at their defaults and `min_kld_weight` 0 (its
   default), the slope is the same, so training up to 200 epochs, including the default 50, is unchanged; runs past 200
