@@ -21,6 +21,7 @@ leads with the model classes. In short (the detailed entries follow):
   - `var_names`, the model's genes in order
   - `module`, the model's torch network, as in scvi-tools
   - `best_epoch`, the epoch of the best weights of the last `train()` call
+  - `settings`, a read-only view of the model's settings by piano's setting names
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
   200 epochs; the Composer trains on all genes it is given; the command-line scripts train through the model classes,
@@ -34,6 +35,11 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Added
 
+- `settings` of `piano.model.SCVI` and `PIANO`: the settings the class takes as a read-only flat mapping, by their
+  field names in piano's settings object, as saves store them (e.g. `latent_size` for `n_latent`, `distribution`,
+  `max_epochs`, `lr`, `max_kld_weight` for `max_kl_weight`), as resolved (e.g. the seed used for `random_seed=None`),
+  with the last `train()` call's training settings; no output settings. PIANO's view has its batch as the first
+  categorical covariate key and no `batch_key`.
 - `best_epoch` of `piano.model.SCVI` and `PIANO`: the best epoch of the last finished `train()` call, counted from 1
   (PIANO: the epoch of the final weights; SCVI: the epoch of `model_best.pt`, scored with `checkpoint_epochs`, None
   without); None before training. Saves keep it.

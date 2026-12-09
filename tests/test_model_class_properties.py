@@ -16,8 +16,10 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of the model classes' read-only properties for inspecting a model: its genes (var_names), its network (module)
-# and the best epoch of its last training call (best_epoch).
+# Tests of the model classes' read-only properties for inspecting a model: its genes (var_names), its network (module),
+# the best epoch of its last training call (best_epoch) and its settings (settings).
+
+import inspect
 
 import anndata as ad
 import numpy as np
@@ -26,7 +28,10 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+import piano
 import piano.model
+from piano.core.config import MEMORY_MODES
+from piano.model._base import SCVI_TOOLS_TO_SETTING_NAMES, TRAINER_KWARGS_SETTINGS
 
 N_CELLS = 64
 N_GENES = 12
@@ -208,3 +213,122 @@ def test_best_epoch_cannot_be_set(model_class):
     model = make_model(model_class)
     with pytest.raises(AttributeError):
         model.best_epoch = 1
+
+
+# ---------------------------------------------------------------------------
+# settings: a read-only view of the settings, by their field names in the settings object
+# ---------------------------------------------------------------------------
+# Settings only one class takes
+PIANO_ONLY = ('adversarial', 'parameterization', 'decoder_dropout_rate', 'sparse_continuous_covariate_keys',
+              'stratify_column', 'samples_per_class', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs')
+SCVI_ONLY = ('exact', 'dispersion', 'train_size')
+# scvi-tools' names, which the view never shows (it shows the field names), and the settings no class takes
+SCVI_TOOLS_NAMES = ('n_latent', 'gene_likelihood', 'max_kl_weight', 'min_kl_weight', 'n_epochs_kl_warmup',
+                    'early_stopping_patience', 'early_stopping_min_delta')
+NOT_TAKEN = ('mode', 'unlabeled', 'copy_adata', 'shuffle', 'drop_last', 'run_name', 'outdir')
+# The constructor argument of each field name that scvi-tools names otherwise
+CONSTRUCTOR_NAMES = {setting: argument for argument, setting in SCVI_TOOLS_TO_SETTING_NAMES.items()}
+
+
+def constructor_part(model_class, settings):
+    """The settings the class's constructor takes, by its argument names."""
+    parameters = inspect.signature(model_class.__init__).parameters
+    arguments = {CONSTRUCTOR_NAMES.get(name, name): value for name, value in settings.items()}
+    return {name: value for name, value in arguments.items() if name in parameters}
+
+
+def test_settings_show_the_given_values_by_field_names(model_class):
+    model = make_model(model_class, n_latent=3, dropout_rate=0.2)
+    settings = model.settings
+
+    assert settings['latent_size'] == 3 and settings['dropout_rate'] == 0.2 and settings['n_hidden'] == 8
+    assert settings['distribution'] == ('nb' if model_class is piano.model.PIANO else 'zinb')
+    if model_class is piano.model.SCVI:
+        assert settings['batch_key'] == 'batch' and settings['categorical_covariate_keys'] == ()
+    assert not (set(SCVI_TOOLS_NAMES) | set(NOT_TAKEN)) & set(settings)
+    left_out = SCVI_ONLY if model_class is piano.model.PIANO else PIANO_ONLY
+    assert not set(left_out) & set(settings)
+
+
+def test_piano_settings_show_its_own_values():
+    adata = make_adata()
+    adata.obs['donor'] = np.resize(['x', 'y', 'z'], N_CELLS)
+    model = make_model(piano.model.PIANO, adata, decoder_dropout_rate=0.3, categorical_covariate_keys=['donor'])
+    settings = model.settings
+    # PIANO holds batch_key as the first categorical covariate key, and shows no batch_key
+    assert 'batch_key' not in settings and settings['categorical_covariate_keys'] == ('batch', 'donor')
+    assert settings['decoder_dropout_rate'] == 0.3
+    assert settings['early_stopping_monitor'] == 'unweighted_loss_train'
+
+
+def test_settings_show_resolved_values_for_none(model_class, monkeypatch):
+    monkeypatch.setattr(piano.settings, 'seed', 11)
+    model = make_model(model_class, random_seed=None, memory_mode=None, compile_model=None)
+
+    assert model.settings['random_seed'] == 11
+    # Without a GPU, None picks the CPU; with one, a memory mode that depends on the data's layout
+    if torch.cuda.is_available():
+        assert model.settings['memory_mode'] in MEMORY_MODES
+    else:
+        assert model.settings['memory_mode'] == 'CPU'
+    # Compiled unless exact
+    assert model.settings['compile_model'] is True
+
+
+def test_settings_show_the_last_train_calls_training_settings(model_class):
+    model = make_model(model_class)
+    before = model.settings
+    model.train(max_epochs=3, batch_size=8, accelerator='cpu', plan_kwargs={'lr': 0.005, 'max_kl_weight': 0.5},
+                early_stopping_patience=7)
+    after = model.settings
+
+    assert (after['max_epochs'], after['batch_size'], after['lr'], after['max_kld_weight']) == (3, 8, 0.005, 0.5)
+    assert after['patience'] == 7
+    # Each call starts from train()'s defaults: the next call without them shows the defaults again
+    model.train(max_epochs=1, batch_size=8, accelerator='cpu')
+    for name in ('lr', 'max_kld_weight', 'patience'):
+        assert model.settings[name] == before[name], name
+
+
+def test_settings_are_equal_after_save_and_load(model_class, tmp_path):
+    model = make_model(model_class)
+    model.train(**TRAINING, plan_kwargs={'lr': 0.005})
+    model.save(tmp_path / 'model')
+    loaded = model_class.load(tmp_path / 'model', accelerator='cpu')
+
+    assert dict(loaded.settings) == dict(model.settings)
+
+
+def test_settings_cannot_be_changed(model_class):
+    model = make_model(model_class)
+    with pytest.raises(TypeError):
+        model.settings['latent_size'] = 8
+    copied = dict(model.settings)
+    copied['latent_size'] = 8
+    with pytest.raises(AttributeError):
+        model.settings = {}
+    assert model.settings['latent_size'] == 4
+
+
+def test_settings_constructor_part_builds_the_same_model(model_class):
+    # Passing the view's constructor part back (by the constructor's names) builds a model with the same settings and
+    # the same initial weights
+    adata = make_adata()
+    model = make_model(model_class, adata, n_latent=3)
+    again = model_class(adata, **constructor_part(model_class, model.settings))
+
+    assert dict(again.settings) == dict(model.settings)
+    np.testing.assert_array_equal(again.get_latent_representation(), model.get_latent_representation())
+
+
+def test_settings_show_only_what_the_class_takes(model_class):
+    # Each key is a constructor argument, a train() argument, a plan_kwargs setting or a trainer keyword's setting, so
+    # a new settings field cannot leak into the view
+    model = make_model(model_class)
+    taken = {
+        *constructor_part(model_class, model.settings), *inspect.signature(model_class.train).parameters,
+        *model_class._plan_kwargs_settings.values(), *TRAINER_KWARGS_SETTINGS.values(), 'early_stopping_monitor',
+    }
+    shown = {CONSTRUCTOR_NAMES.get(name, name) for name in model.settings}
+
+    assert shown <= taken, shown - taken

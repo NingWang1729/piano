@@ -132,6 +132,9 @@ class PIANO(_VAEModel):
     # By default PIANO's early stopping monitors the unweighted sum of its reconstruction, KL and adversary losses on
     # the training cells; there are no validation cells
     _early_stopping_monitor = 'unweighted_loss_train'
+    # scVI's settings, which PIANO takes no argument for (dispersion only None, train_size only None), and the settings'
+    # batch_key, which is scVI mode's: PIANO holds its batch_key as the first categorical covariate key
+    _settings_not_taken = ('exact', 'dispersion', 'train_size', 'batch_key')
 
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,

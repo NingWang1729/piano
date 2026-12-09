@@ -25,6 +25,7 @@ import dataclasses
 import numbers
 import os
 import sys
+import types
 
 import anndata as ad
 import numpy as np
@@ -76,6 +77,11 @@ UNEXPOSED_SETTING_DEFAULTS = {
     'unlabeled': 'Unknown', 'shuffle': True, 'min_kld_weight': 0.0, 'run_name': 'piano_integration',
     'save_initial_weights': False,
 }
+# The settings that no model class takes an argument for, which the settings views leave out: the mode is the class,
+# cells without a label are always 'Unknown', and the data, network and loader settings keep their defaults
+SETTINGS_NO_CLASS_TAKES = (
+    'mode', 'unlabeled', 'copy_adata', 'shuffle', 'drop_last', 'batchnorm_eps', 'batchnorm_momentum', 'epsilon',
+)
 # scvi-tools' names of the model classes' constructor arguments whose setting is named otherwise
 SCVI_TOOLS_TO_SETTING_NAMES = {'n_latent': 'latent_size', 'gene_likelihood': 'distribution'}
 # Warning of load() on the CPU for a model built with a GPU memory mode, filled in with that memory mode and its CPU
@@ -260,6 +266,9 @@ class _VAEModel:
     _has_validation_split = False
     # The keys train()'s plan_kwargs takes, mapped to the settings they set
     _plan_kwargs_settings = PLAN_KWARGS_SETTINGS
+    # The settings the class takes no argument for, by field name, which its settings view leaves out. A setting that
+    # becomes an argument must leave this list (and SETTINGS_NO_CLASS_TAKES)
+    _settings_not_taken = ()
     # The model class's own attributes that save() keeps in the state file, by their key there; subclasses add theirs
     _saved_attributes = {'history': '_history', 'requested_memory_mode': '_requested_memory_mode'}
 
@@ -924,6 +933,29 @@ class _VAEModel:
     def adata(self):
         """The AnnData (or list of AnnDatas) the model was built with, as given."""
         return self._adata
+
+    @property
+    def settings(self):
+        """
+        The model's settings by their field names in piano's settings object, read-only, as saves store them.
+
+        The view is a flat mapping such as {'latent_size': 32, 'distribution': 'nb', 'max_epochs': 50, 'lr': 0.0002,
+        ...}. Arguments that scvi-tools names otherwise show under their field names: n_latent as latent_size,
+        gene_likelihood as distribution, plan_kwargs' max_kl_weight, min_kl_weight and n_epochs_kl_warmup as
+        max_kld_weight, min_kld_weight and n_annealing_epochs, and early_stopping_patience and early_stopping_min_delta
+        as patience and min_delta. Only the settings the class takes are shown, and no output settings such as
+        checkpoint_dir. PIANO holds its batch_key as the first categorical covariate key: its view shows the batch first
+        in categorical_covariate_keys and has no batch_key entry. The values are as resolved (e.g. random_seed=None
+        shows the seed used, memory_mode=None the memory mode). The training settings are those of the last train()
+        call, or before training train()'s defaults. Writing raises a TypeError; dict(model.settings) gives a copy.
+        """
+        return types.MappingProxyType(self._settings_view())
+
+    def _settings_view(self):
+        """Return the model's settings that the class takes, by their field names, in a new dict."""
+        values = self._model_state.config.as_dict()
+        return {name: value for group in GROUPS if group != 'output' for name, value in values[group].items()
+                if name not in SETTINGS_NO_CLASS_TAKES and name not in self._settings_not_taken}
 
     @property
     def var_names(self):

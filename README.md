@@ -178,6 +178,7 @@ What the classes take, by scvi-tools argument or method ("raises" means a `NotIm
 | `var_names` (the model's genes, in order) | yes | yes |
 | `module` (the torch network, live) | yes | yes |
 | `best_epoch` (PIANO extension) | the epoch of `model_best.pt` (None without `checkpoint_epochs`) | the epoch of the final weights |
+| `settings` (PIANO extension: the model's settings, read-only, by their field names, as saves store them) | yes | yes; batch as the first categorical covariate key |
 | `save`, `load` | yes (see below); folders saved by scvi-tools raise | the same |
 | `get_normalized_expression` | not yet | raises, pointing to `get_counterfactual` |
 | `get_counterfactual` (PIANO's own) | no | batch-corrected or counterfactual expected counts |

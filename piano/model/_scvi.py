@@ -89,6 +89,11 @@ class SCVI(_VAEModel):
     # scVI's split of the cells into training and validation cells, by train()'s train_size
     _has_validation_split = True
     _saved_attributes = {**_VAEModel._saved_attributes, 'kl_weight_history_rows': '_kl_weight_history_rows'}
+    # PIANO's settings, which SCVI takes no argument for
+    _settings_not_taken = (
+        'adversarial', 'parameterization', 'decoder_dropout_rate', 'sparse_continuous_covariate_keys',
+        'stratify_column', 'samples_per_class', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
+    )
 
     def __init__(self, adata, *, layer=None, batch_key=None, labels_key=None, size_factor_key=None,
                  categorical_covariate_keys=None, continuous_covariate_keys=None,

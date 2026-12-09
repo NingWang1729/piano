@@ -129,6 +129,7 @@ def test_default_monitor_trains_as_the_unweighted_loss(tmp_path, capsys):
     assert unweighted[chosen[0] - 1] == min(unweighted)
     assert total[chosen[0] - 1] > min(total)
     np.testing.assert_array_equal(default.get_latent_representation(), explicit.get_latent_representation())
+    assert default.settings['early_stopping_monitor'] == 'unweighted_loss_train'
 
 
 @pytest.mark.parametrize('monitor', ['ref', 'elbo', 'elbo_train', 'elbo_validation', 'TRAIN_LOSS', 'loss', None, 1,
@@ -149,13 +150,13 @@ def test_monitor_is_a_per_call_training_setting_kept_by_save(tmp_path):
     # Each call starts from the default, as the other training settings; the last call's monitor is saved
     model = make_model()
     model.train(max_epochs=1, early_stopping_monitor='kl_local_train', **TRAINING)
-    assert model._model_state.config.training.early_stopping_monitor == 'kl_local_train'
+    assert model.settings['early_stopping_monitor'] == 'kl_local_train'
     model.save(tmp_path / 'model')
     loaded = piano.model.PIANO.load(tmp_path / 'model', adata=make_adata(), accelerator='cpu')
-    assert loaded._model_state.config.training.early_stopping_monitor == 'kl_local_train'
+    assert loaded.settings['early_stopping_monitor'] == 'kl_local_train'
 
     loaded.train(max_epochs=1, **TRAINING)
-    assert loaded._model_state.config.training.early_stopping_monitor == 'unweighted_loss_train'
+    assert loaded.settings['early_stopping_monitor'] == 'unweighted_loss_train'
 
 
 def test_non_default_monitor_trains_and_infers():

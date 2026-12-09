@@ -307,7 +307,7 @@ def test_decoder_dropout_rate_is_kept_by_save_and_load(tmp_path):
     model.save(tmp_path / 'model')
     loaded = piano.model.PIANO.load(tmp_path / 'model', adata=make_adata(), accelerator='cpu')
 
-    assert loaded._model_state.config.model.decoder_dropout_rate == 0.5
+    assert loaded.settings['decoder_dropout_rate'] == 0.5
     # Further training of the loaded model uses the decoder dropout, as the original's second call does
     model.train(**SMALL_TRAINING)
     loaded.train(**SMALL_TRAINING)
