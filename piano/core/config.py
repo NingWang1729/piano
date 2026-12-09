@@ -488,7 +488,6 @@ class DataConfig:
     continuous_covariate_keys: tuple
     # Pairs (category column, value column)
     sparse_continuous_covariate_keys: tuple
-    unlabeled: str
     memory_mode: str
     num_workers: int
     stratify_column: str | None

@@ -124,8 +124,7 @@ def make_encodings(adatas, config):
     under the field names of the encodings object: categorical and sparse.
     """
     obs_list = [adata.obs for adata in adatas]
-    keys, unlabeled = config.categorical_covariate_keys, config.data.unlabeled
-    _, categorical, _ = encode_categorical_covariates(obs_list, keys, unlabeled)
+    _, categorical, _ = encode_categorical_covariates(obs_list, config.categorical_covariate_keys)
     sparse = encode_sparse_continuous_covariates(obs_list, config.data.sparse_continuous_covariate_keys)
     return types.SimpleNamespace(categorical=categorical, sparse=sparse)
 

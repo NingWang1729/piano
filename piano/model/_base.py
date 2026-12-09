@@ -79,13 +79,11 @@ MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder'
 # the model classes build with these unless a subclass gives its own (e.g. PIANO's parameterization). Settings left
 # out are None (the mode's default, or none) or keep their field's default (e.g. decoder_dropout_rate)
 UNEXPOSED_SETTING_DEFAULTS = {
-    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch',
-    'unlabeled': 'Unknown', 'shuffle': True, 'min_kld_weight': 0.0, 'run_name': 'piano_integration',
-    'save_initial_weights': False,
+    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch', 'shuffle': True, 'min_kld_weight': 0.0,
+    'run_name': 'piano_integration', 'save_initial_weights': False,
 }
-# The settings that no model class takes an argument for, which the settings views leave out: the mode is the class,
-# and cells without a label are always 'Unknown'
-SETTINGS_NO_CLASS_TAKES = ('mode', 'unlabeled')
+# The setting that no model class takes an argument for, which the settings views leave out: the mode is the class
+SETTINGS_NO_CLASS_TAKES = ('mode',)
 # Warning of load() on the CPU for a model built with a GPU memory mode, filled in with that memory mode and its CPU
 # fallback
 LOAD_ON_CPU_MEMORY_MODE_WARNING = (

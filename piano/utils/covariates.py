@@ -3,8 +3,12 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+# The label of a cell without a label for a categorical covariate: it is not a category, and the cell's columns for
+# that covariate are all zeros
+UNLABELED = 'Unknown'
 
-def encode_categorical_covariates(obs_list: pd.DataFrame | Iterable[pd.DataFrame], categorical_covariate_keys, unlabeled: str = 'Unknown'):
+
+def encode_categorical_covariates(obs_list: pd.DataFrame | Iterable[pd.DataFrame], categorical_covariate_keys):
     """
     This function encodes categorical covariates from category strings into integer encodings.
     For a given column, a mapping is retrieved between the category and an integer encoding.
@@ -26,20 +30,20 @@ def encode_categorical_covariates(obs_list: pd.DataFrame | Iterable[pd.DataFrame
             assert categorical_covariate_key in obs.columns, f"Error: Categorical covariate {categorical_covariate_key} not found in obs[{idx}]: {obs}"
             # Missing values are left out, so they never become categories such as 'nan', 'None' or '<NA>'
             labels |= set([str(_) for _ in obs[categorical_covariate_key].dropna().unique()])
-        labels -= {unlabeled}
-        assert len(labels) > 0, f"Error: Categorical covariate {categorical_covariate_key} has no labeled values besides possibly unlabeled: {unlabeled}"
+        labels -= {UNLABELED}
+        assert len(labels) > 0, f"Error: Categorical covariate {categorical_covariate_key} has no labeled values besides possibly unlabeled: {UNLABELED}"
 
         # Encode from string to integer encodings (for PyTorch)
         sorted_labels = sorted(labels)
         codes, uniques = pd.factorize(np.asarray(sorted_labels, dtype=object))
-        obs_encoding_dict[categorical_covariate_key] = {unlabeled: -1} | dict(zip(uniques, codes))
-        obs_decoding_dict[categorical_covariate_key] = {-1: unlabeled} | dict(zip(codes, uniques))
+        obs_encoding_dict[categorical_covariate_key] = {UNLABELED: -1} | dict(zip(uniques, codes))
+        obs_decoding_dict[categorical_covariate_key] = {-1: UNLABELED} | dict(zip(codes, uniques))
         counterfactual_categorical_covariates_list.extend([1 / len(codes)] * len(codes))
     counterfactual_categorical_covariates = np.array(counterfactual_categorical_covariates_list, dtype=np.float32)
 
     return counterfactual_categorical_covariates, obs_encoding_dict, obs_decoding_dict
 
-def encode_categorical_covariates_as_pandas(obs_list: pd.DataFrame | Iterable[pd.DataFrame], categorical_covariate_keys, unlabeled: str = 'Unknown'):
+def encode_categorical_covariates_as_pandas(obs_list: pd.DataFrame | Iterable[pd.DataFrame], categorical_covariate_keys):
     """
     encode_categorical_covariates' encodings (counterfactual covariates, encoding and decoding dicts), but numbering the
     categories of one obs as scvi-tools does, in pandas' category order (Series.astype('category')): a pandas Categorical
@@ -55,14 +59,14 @@ def encode_categorical_covariates_as_pandas(obs_list: pd.DataFrame | Iterable[pd
     obs_decoding_dict = {}
     for categorical_covariate_key in categorical_covariate_keys:
         labels = [str(category) for category in obs_list[0][categorical_covariate_key].astype('category').cat.categories]
-        obs_encoding_dict[categorical_covariate_key] = {unlabeled: -1} | {label: code for code, label in enumerate(labels)}
-        obs_decoding_dict[categorical_covariate_key] = {-1: unlabeled} | dict(enumerate(labels))
+        obs_encoding_dict[categorical_covariate_key] = {UNLABELED: -1} | {label: code for code, label in enumerate(labels)}
+        obs_decoding_dict[categorical_covariate_key] = {-1: UNLABELED} | dict(enumerate(labels))
         counterfactual_categorical_covariates_list.extend([1 / len(labels)] * len(labels))
     counterfactual_categorical_covariates = np.array(counterfactual_categorical_covariates_list, dtype=np.float32)
 
     return counterfactual_categorical_covariates, obs_encoding_dict, obs_decoding_dict
 
-def categorical_labels(values: pd.Series, unlabeled: str = 'Unknown') -> list[str]:
+def categorical_labels(values: pd.Series) -> list[str]:
     """
     The categorical label of each cell, as a key into the encoding of encode_categorical_covariates.
     The encoding's labels are str() of the values Series.unique() returns, so each cell is looked up by its unique value
@@ -74,7 +78,7 @@ def categorical_labels(values: pd.Series, unlabeled: str = 'Unknown') -> list[st
     labels = {value: str(value) for value in values.dropna().unique()}
     # Missing values are not keys (NaN is not equal to itself), so they are found with isna() once for the whole column
     missing = values.isna().to_numpy()
-    return [unlabeled if is_missing else labels[value] for value, is_missing in zip(values, missing)]
+    return [UNLABELED if is_missing else labels[value] for value, is_missing in zip(values, missing)]
 
 def encode_sparse_continuous_covariates(obs_list: pd.DataFrame | Iterable[pd.DataFrame], sparse_continuous_covariate_keys):
     """

@@ -46,8 +46,8 @@ GROUP_FIELDS = {
     ),
     'data': (
         'layer', 'copy_adata', 'batch_key', 'categorical_covariate_keys', 'continuous_covariate_keys',
-        'sparse_continuous_covariate_keys', 'unlabeled', 'memory_mode', 'num_workers', 'stratify_column',
-        'samples_per_class', 'shuffle', 'drop_last',
+        'sparse_continuous_covariate_keys', 'memory_mode', 'num_workers', 'stratify_column', 'samples_per_class',
+        'shuffle', 'drop_last',
     ),
     'training': (
         'max_epochs', 'batch_size', 'train_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight',

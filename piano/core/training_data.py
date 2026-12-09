@@ -129,7 +129,7 @@ def encode_covariates(adatas, config, encode_categorical):
     """
     obs_list = [adata.obs for adata in adatas]
     keys = list(config.categorical_covariate_keys)
-    _, categorical, decoding = encode_categorical(obs_list, keys, config.data.unlabeled)
+    _, categorical, decoding = encode_categorical(obs_list, keys)
     sparse = encode_sparse_continuous_covariates(obs_list, list(config.data.sparse_continuous_covariate_keys))
     return Encodings(
         var_names=tuple(str(name) for name in adatas[0].var_names),
@@ -181,7 +181,6 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     notes = config.output.print_notes
     dataset_kwargs = dict(
         memory_mode=memory_mode,
-        unlabeled=config.data.unlabeled,  # The datasets otherwise default to 'Unknown'
         categorical_covariate_keys=list(config.categorical_covariate_keys),
         continuous_covariate_keys=list(config.data.continuous_covariate_keys),
         obs_encoding_dict=encodings.categorical,

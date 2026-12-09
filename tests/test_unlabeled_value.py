@@ -27,6 +27,7 @@ from piano.core.config import build_config
 from piano.core.inference import query_dataset
 from piano.core.training_data import TrainingData, encode_covariates
 from piano.utils.covariates import encode_categorical_covariates
+from piano.utils.data import AnnDataset, BackedAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset
 from settings_helpers import config_arguments
 
 UNLABELED = 'Unknown'  # The label of cells with no label, fixed
@@ -98,3 +99,18 @@ def test_unlabeled_cells_encoded_as_zeros_backed(tmp_path):
     datasets = training_and_query_datasets(write_backed_adata(tmp_path), write_backed_adata(query_directory), 'backed')
     for adataset in datasets:
         assert_unlabeled_cells_are_zeros(adataset)
+
+
+# ---------------------------------------------------------------------------
+# 'Unknown' is fixed: the dataset classes and the encoding take no unlabeled keyword
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('dataset_class', [AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset])
+def test_datasets_take_no_unlabeled_keyword(dataset_class):
+    # The keyword is refused when the call binds its arguments, before any data are read
+    with pytest.raises(TypeError, match='unlabeled'):
+        dataset_class(make_adata(), categorical_covariate_keys=['batch'], unlabeled='none')
+
+
+def test_encoding_takes_no_unlabeled_keyword():
+    with pytest.raises(TypeError, match='unlabeled'):
+        encode_categorical_covariates(make_adata().obs, ['batch'], unlabeled='none')

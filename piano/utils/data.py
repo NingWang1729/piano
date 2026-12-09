@@ -45,9 +45,9 @@ class AnnDataset(Dataset):
         self, adata, memory_mode: Literal['GPU', 'CPU'] = 'GPU',
         categorical_covariate_keys=(), continuous_covariate_keys=(),
         obs_encoding_dict=None, obs_decoding_dict=None,
-        stratify_column=None, unlabeled='Unknown', notes=True,
+        stratify_column=None, notes=True,
     ):
-        self._initialize_metadata(memory_mode, adata.obs, unlabeled, obs_encoding_dict, obs_decoding_dict)
+        self._initialize_metadata(memory_mode, adata.obs, obs_encoding_dict, obs_decoding_dict)
         self._initialize_stratification(stratify_column)
 
         # Counts are stored densely as uint16 when they are integers, else as float32 (see to_stored_dense, which
@@ -79,7 +79,7 @@ class AnnDataset(Dataset):
 
         return aug_data
 
-    def _initialize_metadata(self, memory_mode, obs, unlabeled, obs_encoding_dict, obs_decoding_dict):
+    def _initialize_metadata(self, memory_mode, obs, obs_encoding_dict, obs_decoding_dict):
         self.memory_mode = memory_mode
 
         # Must pass in both encoding and decoding dicts if creating from Composer class
@@ -88,7 +88,6 @@ class AnnDataset(Dataset):
 
         self.length = len(obs.index)
         self.obs = obs
-        self.unlabeled = unlabeled
 
     def _initialize_covariates(
         self, aug_data_list: list,
@@ -99,7 +98,7 @@ class AnnDataset(Dataset):
         self.categorical_covariate_keys = categorical_covariate_keys
         self.continuous_covariate_keys = continuous_covariate_keys
         if obs_encoding_dict is None or obs_decoding_dict is None:
-            _, self.obs_encoding_dict, self.obs_decoding_dict = encode_categorical_covariates(self.obs, self.categorical_covariate_keys, self.unlabeled)
+            _, self.obs_encoding_dict, self.obs_decoding_dict = encode_categorical_covariates(self.obs, self.categorical_covariate_keys)
         else:
             self.obs_encoding_dict, self.obs_decoding_dict = obs_encoding_dict, obs_decoding_dict
         for covariate in self.categorical_covariate_keys:
@@ -152,7 +151,7 @@ class AnnDataset(Dataset):
         # A label not seen in training (query data only) is encoded as the unlabeled value (-1: zeros in every column),
         # as missing values are; the Composer warns about or refuses it first, depending on the call
         encoding = self.obs_encoding_dict[covariate]
-        obs_encodings = np.array([encoding.get(label, -1) for label in categorical_labels(self.obs[covariate], self.unlabeled)])
+        obs_encodings = np.array([encoding.get(label, -1) for label in categorical_labels(self.obs[covariate])])
         invalid_mask = (obs_encodings < 0) | (obs_encodings >= num_categories)
         obs_encodings = np.mod(obs_encodings, num_categories)
         aug_matrix = F.one_hot(torch.tensor(obs_encodings), num_categories).to(torch.float32)
@@ -309,11 +308,11 @@ class SparseGPUAnnDataset(AnnDataset):
         self, adata, memory_mode: Literal['SparseGPU'] = 'SparseGPU',
         categorical_covariate_keys=(), continuous_covariate_keys=(),
         obs_encoding_dict=None, obs_decoding_dict=None,
-        stratify_column=None, unlabeled='Unknown', notes=True,
+        stratify_column=None, notes=True,
     ):
         assert memory_mode == 'SparseGPU', "ERROR: SparseGPUAnnDataset only supports SparseGPU memory mode"
         assert torch.cuda.is_available(), "ERROR: SparseGPUAnnDataset requires having a CUDA GPU available"
-        self._initialize_metadata(memory_mode, adata.obs, unlabeled, obs_encoding_dict, obs_decoding_dict)
+        self._initialize_metadata(memory_mode, adata.obs, obs_encoding_dict, obs_decoding_dict)
         self._initialize_stratification(stratify_column)
 
         # Initialize augmented data tensor with adata.obs
@@ -346,14 +345,14 @@ class SparseCPUAnnDataset(AnnDataset):
         sparse_continuous_covariate_keys=(),
         obs_encoding_dict=None, obs_decoding_dict=None,
         sparse_continuous_covariates_dict=None,
-        stratify_column=None, unlabeled='Unknown', notes=True,
+        stratify_column=None, notes=True,
     ):
         """
         Only SparseCPUAnnDataset supports sparse_continuous_covariate_keys!
         If necessary for other memory modes, then the data is too big, and will need SparseCPUAnnDataset 
         """
         assert memory_mode == 'SparseCPU', "ERROR: SparseCPUAnnDataset only supports SparseCPU memory mode"
-        self._initialize_metadata(memory_mode, adata.obs, unlabeled, obs_encoding_dict, obs_decoding_dict)
+        self._initialize_metadata(memory_mode, adata.obs, obs_encoding_dict, obs_decoding_dict)
         self._initialize_stratification(stratify_column)
 
         # Initialize augmented data tensor with adata.obs
@@ -455,7 +454,7 @@ class BackedAnnDataset(AnnDataset):
         self, adata, memory_mode: Literal['backed'] = 'backed',
         categorical_covariate_keys=(), continuous_covariate_keys=(),
         obs_encoding_dict=None, obs_decoding_dict=None,
-        stratify_column=None, unlabeled='Unknown',
+        stratify_column=None,
     ):
         assert memory_mode == 'backed', "ERROR: BackedAnnDataset only supports backed memory mode"
         self.filename = backed_h5ad_path(adata)
@@ -465,7 +464,7 @@ class BackedAnnDataset(AnnDataset):
                 f"{self.filename} stores X as CSC, so reading any cell would read the whole matrix. "
                 "Rewrite it as CSR (adata.X = adata.X.tocsr(); adata.write_h5ad(...)), or use an in-memory memory mode"
             )
-        self._initialize_metadata(memory_mode, self.adata.obs, unlabeled, obs_encoding_dict, obs_decoding_dict)
+        self._initialize_metadata(memory_mode, self.adata.obs, obs_encoding_dict, obs_decoding_dict)
         self._initialize_stratification(stratify_column)
         self.var_indices = None  # All genes, in file order
         self._warned_about_clipping = False  # Clipped counts are reported once per dataset (and per DataLoader worker)

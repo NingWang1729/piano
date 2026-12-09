@@ -501,7 +501,7 @@ def add_a_setting(values):
 
 def drop_a_setting(values):
     """Drop a setting this version needs, as a save of a version without it would lack it."""
-    del values['config']['data']['unlabeled']
+    del values['config']['data']['copy_adata']
 
 
 @pytest.mark.parametrize('edit', [add_a_setting, drop_a_setting])
