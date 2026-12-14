@@ -17,39 +17,43 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 from piano._warnings import warn
-from piano.core.config import PIANO_DEFAULTS, check_sparse_continuous_covariate_keys
+from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
-    counterfactual_mask_and_values, validate_counterfactual_query,
+    counterfactual_mask_and_values, inference_memory_mode, validate_counterfactual_query,
 )
-from piano.model._base import PLAN_KWARGS_SETTINGS, _VAEModel, _settings_from_constructor_arguments
+from piano.model._base import PLAN_KWARGS_SETTINGS, _VAEModel, _is_real_number, _settings_from_constructor_arguments
 
-# The adversary's schedule in train()'s plan_kwargs, named like scvi-tools' KL schedule keys, mapped to its settings
-ADVERSARY_PLAN_KWARGS_SETTINGS = {
-    'min_adv_weight': 'min_adv_weight', 'max_adv_weight': 'max_adv_weight',
-    'n_epochs_adv_warmup': 'n_adv_annealing_epochs',
-}
+# The adversary's schedule in train()'s plan_kwargs, by field name. scvi-tools has no adversary, so these have no
+# scvi-tools aliases
+ADVERSARY_PLAN_KWARGS_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs')
 
 
 def _check_constructor_keywords(keywords):
     """
     Raise a TypeError for the first keyword PIANO's constructor does not take.
 
-    For a setting of the adversary's schedule, the message names its train(plan_kwargs=...) key. For None, it says to
-    leave the setting out, since plan_kwargs takes no None.
+    For a setting of the adversary's schedule, the message names the same train(plan_kwargs=...) key. For None, it says
+    to leave the setting out, since plan_kwargs takes no None.
     """
     if not keywords:
         return
     name, value = next(iter(keywords.items()))
-    plan_kwargs_keys = {setting: key for key, setting in ADVERSARY_PLAN_KWARGS_SETTINGS.items()}
-    if name not in plan_kwargs_keys:
+    if name not in ADVERSARY_PLAN_KWARGS_SETTINGS:
         raise TypeError(f"piano.model.PIANO got an unexpected keyword argument {name!r}")
-    key = plan_kwargs_keys[name]
     if value is None:
-        fix = f"leave it out for PIANO's default, or give a number as train(plan_kwargs={{{key!r}: ...}})"
+        fix = f"leave it out for PIANO's default, or give a number as train(plan_kwargs={{{name!r}: ...}})"
     else:
-        fix = f"pass train(plan_kwargs={{{key!r}: {value!r}}}) instead"
+        fix = f"pass train(plan_kwargs={{{name!r}: {value!r}}}) instead"
     raise TypeError(f"{name} is a training setting, which the constructor does not take: {fix}")
+
+
+def _check_decoder_dropout_probability(decoder_dropout_rate):
+    """Raise a ValueError unless decoder_dropout_rate is a dropout probability, a number in [0, 1)."""
+    # NaN fails the comparisons
+    if not _is_real_number(decoder_dropout_rate) or not 0 <= decoder_dropout_rate < 1:
+        raise ValueError(f"decoder_dropout_rate must be a number in [0, 1), not {decoder_dropout_rate!r}: give the "
+                         "dropout probability of the decoder's hidden layers (0.0 for none)")
 
 
 class PIANO(_VAEModel):
@@ -77,27 +81,43 @@ class PIANO(_VAEModel):
     piano.model.SCVI: nothing is written into the AnnData and no files are written. history is None: PIANO's training
     keeps no per-epoch metrics.
 
+    A cell whose value of batch_key or of a categorical covariate is 'Unknown' (this exact string, case-sensitive) has
+    no label for that covariate: the covariate is all zeros for it. A missing value (NaN, None, pd.NA) is encoded the
+    same way, with a warning. At inference, labels not seen in training are encoded as zeros too, with a warning.
+
     :param adata: An AnnData with raw counts, or a list of AnnDatas with the same genes.
     :param layer: The layer holding the raw counts; None: X.
     :param batch_key: The batch column of obs, used as the first categorical covariate; None: none. Also listed in
         categorical_covariate_keys, it is used once, first, with a warning.
-    :param categorical_covariate_keys: Other categorical covariates (obs columns).
+    :param categorical_covariate_keys: Other categorical covariates (obs columns). 'Unknown' and missing values: no
+        label, see above.
     :param continuous_covariate_keys: Continuous covariates (obs columns).
     :param sparse_continuous_covariate_keys: Sparse continuous covariates, (category column, value column) pairs; need
         memory_mode='SparseCPU'.
     :param n_hidden: Units per hidden layer.
-    :param n_latent: Latent dimensions.
+    :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.
     :param dropout_rate: Dropout of the encoder layers.
-    :param gene_likelihood: 'nb' or 'zinb'.
+    :param decoder_dropout_rate: Dropout of the decoder's hidden layers, a number in [0, 1); 0.0 (default) has none.
+    :param batchnorm_eps: The batch normalization layers' eps, added to the variance, a number above 0; None (default):
+        1e-5, torch's default.
+    :param batchnorm_momentum: The weight of each new minibatch in the batch normalization layers' running statistics,
+        a number in [0, 1]; None (default): 0.1, torch's default. 0 freezes the running statistics. torch's cumulative
+        average (torch's momentum=None) is not available.
+    :param epsilon: The floor of the latent posterior's standard deviation, a number above 0; None (default): 1e-5.
+        piano.model.SCVI instead adds its epsilon to the posterior variance (default 1e-4, scvi-tools' var_eps).
+    :param distribution: The count distribution, 'nb' or 'zinb' (alias gene_likelihood); None: 'nb'.
     :param parameterization: 'ksi-psi' or 'mu-theta', the parameterization of the likelihood.
     :param adversarial: Train the adversary on the categorical covariates (without batch_key or
         categorical_covariate_keys it has nothing to predict, so it is turned off, with a warning). The adversary's
         weight and warm-up are training settings, given in train(plan_kwargs=...).
     :param stratify_column: The obs column of the classes for stratified sampling; needs samples_per_class.
     :param samples_per_class: Cells drawn per class of stratify_column in each epoch; None: no stratified sampling.
+        It needs train(shuffle=True): with shuffle=False train() raises a ValueError.
     :param dispersion: scVI's inverse dispersion setting, which PIANO's model does not have: any value but None raises a
         ValueError (use piano.model.SCVI).
+    :param copy_adata: As in piano.model.SCVI: False (default) shares the counts of adata, True copies them; with
+        memory_mode='backed' it has no effect, with a warning.
     :param memory_mode: Where the training data are held ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'); None picks
         'GPU' when training on a GPU and 'CPU' on the CPU.
     :param num_workers: DataLoader workers (CPU memory modes only, as in piano.model.SCVI).
@@ -106,26 +126,36 @@ class PIANO(_VAEModel):
     :param deterministic: Use torch's deterministic algorithms. train() sets torch's flags, process-wide. Off by
         default: deterministic algorithms can make training slightly slower, mostly on a GPU without compiling.
     :param random_seed: The seed of this model; None: piano.settings.seed.
-    :param other_keywords: Any other keyword raises a TypeError. For min_adv_weight, max_adv_weight or
-        n_adv_annealing_epochs, the message names the train(plan_kwargs=...) key to use.
+    :param n_latent: scvi-tools' name of latent_size.
+    :param gene_likelihood: scvi-tools' name of distribution.
+    :param other_keywords: Any other keyword raises a TypeError. For the adversary's schedule (min_adv_weight,
+        max_adv_weight, n_adv_annealing_epochs), the message names the train(plan_kwargs=...) key to use.
     """
     _mode = 'piano'
-    _plan_kwargs_settings = {**PLAN_KWARGS_SETTINGS, **ADVERSARY_PLAN_KWARGS_SETTINGS}
+    _plan_kwargs_settings = (*PLAN_KWARGS_SETTINGS, *ADVERSARY_PLAN_KWARGS_SETTINGS)
     _DEFAULT_BATCH_SIZE = 512
-    # PIANO's early stopping monitors its training loss 'ref' (the unweighted sum of the reconstruction, KL and
-    # adversary losses); there are no validation cells
-    _early_stopping_monitor = 'ref'
+    # By default PIANO's early stopping monitors the unweighted sum of its reconstruction, KL and adversary losses on
+    # the training cells; there are no validation cells
+    _early_stopping_monitor = 'unweighted_loss_train'
+    # The class's defaults of the constructor settings that have an alias (their arguments default to None)
+    _setting_defaults = {'latent_size': 32, 'distribution': 'nb'}
+    # scVI's settings, which PIANO takes no argument for (dispersion only None, train_size only None), and the settings'
+    # batch_key, which is scVI mode's: PIANO holds its batch_key as the first categorical covariate key
+    _settings_not_taken = ('exact', 'dispersion', 'train_size', 'batch_key')
 
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
-                 n_hidden=256, n_latent=32, n_layers=3, dropout_rate=0.1, gene_likelihood='nb',
-                 parameterization='ksi-psi', adversarial=True, stratify_column=None, samples_per_class=None,
-                 dispersion=None, memory_mode=None, num_workers=0, compile_model=None, matmul_precision='high',
-                 deterministic=False, random_seed=None, **other_keywords):
+                 n_hidden=256, latent_size=None, n_layers=3, dropout_rate=0.1, decoder_dropout_rate=0.0,
+                 batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
+                 distribution=None, parameterization='ksi-psi', adversarial=True, stratify_column=None,
+                 samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None, num_workers=0,
+                 compile_model=None, matmul_precision='high', deterministic=False, random_seed=None, n_latent=None,
+                 gene_likelihood=None, **other_keywords):
         # First, so that locals() holds only the arguments; other_keywords are only refused, never recorded
         init_args = self._get_init_args(locals())
         del init_args['other_keywords']
         _check_constructor_keywords(other_keywords)
+        _check_decoder_dropout_probability(decoder_dropout_rate)
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")
@@ -138,7 +168,7 @@ class PIANO(_VAEModel):
             adversarial = False
         # Every argument as a setting, but batch_key (in the categorical covariates, first) and dispersion (None)
         arguments = {name: value for name, value in init_args.items() if name not in ('batch_key', 'dispersion')}
-        model_settings = {**_settings_from_constructor_arguments(arguments),
+        model_settings = {**_settings_from_constructor_arguments(arguments, self._setting_defaults),
                           'categorical_covariate_keys': categorical_keys, 'adversarial': adversarial}
         super().__init__(adata, init_args, model_settings)
 
@@ -166,7 +196,8 @@ class PIANO(_VAEModel):
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
               shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE, early_stopping=False,
               datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
-              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, **trainer_kwargs):
+              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=True, drop_last=None,
+              patience=None, min_delta=None, **trainer_kwargs):
         """
         Train the model, as piano.model.SCVI.train, which documents the arguments: accelerator and devices (and the
         rule that accelerator='cpu' never uses a GPU memory mode), checkpoint_dir and checkpoint_epochs, the training
@@ -176,14 +207,27 @@ class PIANO(_VAEModel):
 
         :param max_epochs: None: PIANO's 50 epochs.
         :param batch_size: Cells per training minibatch (PIANO's 512); PIANO drops the last incomplete minibatch of an
-            epoch, so an epoch with fewer cells than batch_size raises a ValueError: lower batch_size.
-        :param early_stopping: Stop early on the training loss (early_stopping_monitor may only be 'ref', the
-            unweighted sum of the reconstruction, KL and adversary losses), with early_stopping_patience and
-            early_stopping_min_delta (PIANO's 5 and 1.0 by default).
-        :param plan_kwargs: lr, weight_decay, the KL weight (min_kl_weight, max_kl_weight, warmed up over
-            n_epochs_kl_warmup epochs) and the adversary's weight (min_adv_weight, max_adv_weight, warmed up over
-            n_epochs_adv_warmup epochs), PIANO's by default. The adversary's weight is 0.5 throughout by default, and
-            warms up over 200 epochs when min_adv_weight is below max_adv_weight. Other keys raise NotImplementedError.
+            epoch, so an epoch with fewer cells than batch_size raises a ValueError: lower batch_size, or pass
+            drop_last=False.
+        :param drop_last: None (default) and True drop an epoch's last incomplete minibatch; False keeps it.
+        :param early_stopping: Stop early when the training loss that early_stopping_monitor names has not improved by
+            min_delta for patience epochs (PIANO's 1.0 and 5 by default).
+            min_delta is in the monitored loss's units, so set it for the loss chosen.
+        :param trainer_kwargs: As in piano.model.SCVI.train, with early_stopping_monitor naming one of PIANO's epoch
+            losses on the training cells (no cells are held out, so scvi-tools' validation metrics are not available).
+            The names follow scvi-tools' history keys where the quantity is the same; each epoch line shows the loss
+            under its label in brackets: 'train_loss' (Total: reconstruction + KL weight x KL + adversary weight x
+            adversary loss, the loss trained on), 'reconstruction_loss_train' (Nll), 'kl_local_train' (Kld, the
+            unweighted KL divergence), 'weighted_elbo_train' (Elbo: reconstruction + KL weight x KL, not scvi-tools'
+            unweighted ELBO) and 'unweighted_loss_train' (Ref: reconstruction + KL + adversary loss, the default).
+            Exact names only; others raise a ValueError. The monitored loss also picks the final
+            weights, with or without early stopping: the epoch with its lowest value. Losses that rise with the KL
+            warm-up ('train_loss', 'weighted_elbo_train') tend to pick early epochs.
+        :param plan_kwargs: lr, weight_decay, the KL weight (min_kld_weight, max_kld_weight, warmed up over
+            n_annealing_epochs epochs; or scvi-tools' aliases min_kl_weight, max_kl_weight and n_epochs_kl_warmup) and
+            the adversary's weight (min_adv_weight, max_adv_weight, warmed up over n_adv_annealing_epochs epochs),
+            PIANO's by default. The adversary's weight is 0.5 throughout by default, and warms up
+            over 200 epochs when min_adv_weight is below max_adv_weight. Other keys raise NotImplementedError.
         :param train_size: Only None: all cells train, none are held out for validation, so train_indices and
             validation_indices stay None.
         """
@@ -193,7 +237,17 @@ class PIANO(_VAEModel):
                      if name not in ('self', 'trainer_kwargs', '__class__')}
         super().train(**arguments, **trainer_kwargs)
 
-    def get_counterfactual(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0):
+    def _check_early_stopping_monitor(self, early_stopping_monitor):
+        """Raise a ValueError unless early_stopping_monitor names a training loss PIANO's early stopping can monitor."""
+        if not isinstance(early_stopping_monitor, str) or early_stopping_monitor not in EARLY_STOPPING_MONITORS:
+            raise ValueError(f"early_stopping_monitor={early_stopping_monitor!r} is not one of PIANO's training "
+                             f"losses: use one of {', '.join(map(repr, EARLY_STOPPING_MONITORS))}")
+
+    def _early_stopping_metric(self, early_stopping_monitor):
+        """Return the training plan's name (LOSS_KEYS) of the loss early_stopping_monitor names."""
+        return EARLY_STOPPING_MONITORS[early_stopping_monitor]
+
+    def get_counterfactual(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0, memory_mode=None):
         """
         Return each cell's expected counts, decoded with other covariate values.
 
@@ -208,23 +262,25 @@ class PIANO(_VAEModel):
         :param batch_size: Cells per minibatch.
         :param mc_samples: 0: decode each cell's posterior mean; a positive number averages that many draws from each
             cell's posterior (from torch's global generator, so they differ from call to call).
+        :param memory_mode: Where this call reads its cells from, as in get_latent_representation; None (default): the
+            model's memory mode.
         """
         if adata is None:
             self._check_has_adata('get the counterfactuals of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')
-        config, encodings = self._model_state.config, self._model_state.encodings
-        memory_mode = config.data.memory_mode
+        config, encodings = self._call_config(), self._model_state.encodings
         # Each categorical covariate's labels as a list, read once: a generator would be used up by the first check
         covariates = canonical_counterfactual_covariates(covariates, config)
         # The arguments first, before any data are read, so typos fail fast; the decoder needs the covariates the model
-        # was trained with
+        # was trained with. The memory mode after them, as its GPU fallback warns
         check_counterfactual_covariates(covariates, config)
         check_mc_samples(mc_samples)
-        check_sparse_continuous_covariate_keys(config.data.sparse_continuous_covariate_keys, memory_mode)
+        memory_mode = inference_memory_mode(memory_mode, config)
+        self._check_memory_mode_reads_sparse_covariates(memory_mode)
         if adata is not None:
             validate_counterfactual_query(adata, covariates, memory_mode, config, encodings)
 
-        loader = self._inference_loader(adata, batch_size)
+        loader = self._inference_loader(adata, batch_size, memory_mode)
         # covariates=None decodes the cells' own covariates (a reconstruction): no mask and values
         mask, values = None, None
         if covariates is not None:

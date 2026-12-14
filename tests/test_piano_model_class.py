@@ -184,9 +184,15 @@ def test_constructor_defaults_are_piano_mode_defaults():
     composer_parameters = inspect.signature(Composer).parameters
     defaults = {key: parameters[key].default for key in parameters}
 
-    assert {key: defaults[key] for key in DEFAULT_NETWORK} == DEFAULT_NETWORK
+    network = {key: value for key, value in DEFAULT_NETWORK.items() if key != 'n_latent'}
+    assert {key: defaults[key] for key in network} == network
     assert defaults['adversarial'] == PIANO_DEFAULTS['adversarial']
-    assert defaults['gene_likelihood'] == composer_parameters['distribution'].default
+    # latent_size and distribution, and their aliases, default to None, the class's default
+    for key in ['latent_size', 'distribution', 'n_latent', 'gene_likelihood']:
+        assert defaults[key] is None, key
+    settings = piano.model.PIANO(make_adata(), batch_key='batch', **SMALL_SETUP).settings
+    assert settings['latent_size'] == DEFAULT_NETWORK['n_latent']
+    assert settings['distribution'] == composer_parameters['distribution'].default
     assert defaults['matmul_precision'] == PIANO_DEFAULTS['matmul_precision']
     for key in ['dropout_rate', 'parameterization']:
         assert defaults[key] == composer_parameters[key].default, key
@@ -243,7 +249,7 @@ PLAN_DEFAULTS = {
     'n_epochs_kl_warmup': (PIANO_DEFAULTS['n_annealing_epochs'], 1),
     'min_adv_weight': (COMPOSER_PARAMETERS['min_adv_weight'].default, 0.0),
     'max_adv_weight': (COMPOSER_PARAMETERS['max_adv_weight'].default, 5.0),
-    'n_epochs_adv_warmup': (PIANO_DEFAULTS['n_adv_annealing_epochs'], None),
+    'n_adv_annealing_epochs': (PIANO_DEFAULTS['n_adv_annealing_epochs'], None),
 }
 
 
@@ -276,6 +282,7 @@ OPTIONS = {
     'zinb': ({'gene_likelihood': 'zinb'}, None),
     'kl_weight': ({}, {'min_kl_weight': 0.5, 'max_kl_weight': 0.5}),
     'stratified_sampling': ({'stratify_column': 'cell_type', 'samples_per_class': 180}, None),
+    'decoder_dropout': ({'decoder_dropout_rate': 0.5}, None),
 }
 
 
@@ -286,15 +293,41 @@ def test_option_changes_the_trained_model(option, default_latent):
     assert not np.array_equal(trained_latent(plan_kwargs=plan_kwargs, **kwargs), default_latent)
 
 
-@pytest.mark.parametrize('kwargs', [{'adversarial': True}, {'parameterization': 'ksi-psi'}, {'gene_likelihood': 'nb'}],
-                         ids=['adversary', 'ksi_psi', 'nb'])
+@pytest.mark.parametrize('kwargs', [{'adversarial': True}, {'parameterization': 'ksi-psi'}, {'gene_likelihood': 'nb'},
+                                    {'decoder_dropout_rate': 0.0}],
+                         ids=['adversary', 'ksi_psi', 'nb', 'no_decoder_dropout'])
 def test_explicit_default_option_trains_as_the_default(kwargs, default_latent):
     np.testing.assert_array_equal(trained_latent(**kwargs), default_latent)
 
 
+@pytest.mark.parametrize('rate', [-0.1, 1.0, 1.5, float('nan'), True, '0.1', None])
+def test_decoder_dropout_rate_outside_zero_to_one_raises_at_construction(rate):
+    # A dropout probability is a number in [0, 1); None (the Composer's "same as dropout_rate") is refused too
+    with pytest.raises(ValueError, match='decoder_dropout_rate must be a number in \\[0, 1\\)'):
+        make_model(decoder_dropout_rate=rate)
+
+
+def test_decoder_dropout_rate_is_kept_by_save_and_load(tmp_path):
+    model = make_model(decoder_dropout_rate=0.5)
+    model.train(**SMALL_TRAINING)
+    model.save(tmp_path / 'model')
+    loaded = piano.model.PIANO.load(tmp_path / 'model', adata=make_adata(), accelerator='cpu')
+
+    assert loaded.settings['decoder_dropout_rate'] == 0.5
+    # Further training of the loaded model uses the decoder dropout, as the original's second call does
+    model.train(**SMALL_TRAINING)
+    loaded.train(**SMALL_TRAINING)
+    np.testing.assert_array_equal(loaded.get_latent_representation(), model.get_latent_representation())
+
+
+def test_scvi_takes_no_decoder_dropout_rate():
+    with pytest.raises(TypeError, match='decoder_dropout_rate'):
+        piano.model.SCVI(make_adata(), decoder_dropout_rate=0.1, **SMALL_SETUP, **SMALL_NETWORK)
+
+
 def test_adversary_warm_up_changes_the_trained_model():
     # A one-epoch warm-up to a larger adversary weight trains otherwise than the default warm-up
-    latent = trained_latent(plan_kwargs={'min_adv_weight': 0.0, 'max_adv_weight': 5.0, 'n_epochs_adv_warmup': 1})
+    latent = trained_latent(plan_kwargs={'min_adv_weight': 0.0, 'max_adv_weight': 5.0, 'n_adv_annealing_epochs': 1})
     slow = trained_latent(plan_kwargs={'min_adv_weight': 0.0, 'max_adv_weight': 5.0})
 
     assert not np.array_equal(latent, slow)
@@ -383,16 +416,16 @@ def test_stratified_epoch_below_the_default_batch_size_builds_and_trains():
 # ---------------------------------------------------------------------------
 # Early stopping monitors PIANO's training loss
 # ---------------------------------------------------------------------------
-def test_early_stopping_monitor_ref_trains():
+def test_early_stopping_monitor_default_name_trains():
     model = make_model()
-    model.train(**SMALL_TRAINING, early_stopping=True, early_stopping_monitor='ref')
+    model.train(**SMALL_TRAINING, early_stopping=True, early_stopping_monitor='unweighted_loss_train')
     assert model.is_trained
 
 
 def test_early_stopping_monitor_of_scvi_raises():
     # PIANO holds no validation cells, so scvi-tools' default monitor cannot be honored
     model = make_model()
-    with pytest.raises(NotImplementedError, match='early_stopping_monitor'):
+    with pytest.raises(ValueError, match='early_stopping_monitor'):
         model.train(**SMALL_TRAINING, early_stopping=True, early_stopping_monitor='elbo_validation')
     assert not model.is_trained
 
@@ -427,11 +460,11 @@ def test_gpu_memory_mode_with_cpu_accelerator_raises(model_class, memory_mode):
     assert not model.is_trained
 
 
-# The adversary's schedule is a training setting, given in train(plan_kwargs=...) under names like scvi-tools' KL
-# schedule keys; its former constructor arguments, by the key that replaces each
+# The adversary's schedule is a training setting, given in train(plan_kwargs=...) by its field names; each name given
+# to the constructor, by the key that replaces it
 ADVERSARY_SCHEDULE_ARGUMENTS = {'min_adv_weight': 'min_adv_weight', 'max_adv_weight': 'max_adv_weight',
-                                'n_adv_annealing_epochs': 'n_epochs_adv_warmup'}
-ADVERSARY_SCHEDULE_PLAN_KWARGS = {'min_adv_weight': 0.1, 'max_adv_weight': 0.9, 'n_epochs_adv_warmup': 1}
+                                'n_adv_annealing_epochs': 'n_adv_annealing_epochs'}
+ADVERSARY_SCHEDULE_PLAN_KWARGS = {'min_adv_weight': 0.1, 'max_adv_weight': 0.9, 'n_adv_annealing_epochs': 1}
 
 
 @pytest.mark.parametrize('name', ADVERSARY_SCHEDULE_ARGUMENTS)
@@ -487,7 +520,7 @@ def test_plain_call_after_an_adversary_schedule_uses_the_default_weight(capsys, 
     assert printed_adversary_weights(loaded, capsys) == ['0.500000']
 
 
-@pytest.mark.parametrize('key', ['min_adv_weight', 'max_adv_weight', 'n_epochs_adv_warmup'])
+@pytest.mark.parametrize('key', ['min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs'])
 def test_scvi_refuses_the_adversary_schedule_in_plan_kwargs(key):
     # Coverage: scVI's model has no adversary
     model = piano.model.SCVI(make_adata(), batch_key='batch', **SMALL_SETUP, **SMALL_NETWORK)

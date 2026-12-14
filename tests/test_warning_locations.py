@@ -102,7 +102,7 @@ def test_construction_missing_covariate_values_point_at_the_call(model_class):
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         make_model(model_class, adata)
-    assert warning_files(record, 'missing values, encoded as unlabeled') == [__file__]
+    assert warning_files(record, "missing values, encoded as 'Unknown' (no label)") == [__file__]
 
 
 @pytest.mark.parametrize('model_class', MODEL_CLASSES, ids=MODEL_CLASS_IDS)
@@ -219,7 +219,7 @@ def test_latents_missing_covariate_values_point_at_the_call(model_class):
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         model.get_latent_representation(query)
-    assert warning_files(record, 'missing values, encoded as unlabeled') == [__file__]
+    assert warning_files(record, "missing values, encoded as 'Unknown' (no label)") == [__file__]
 
 
 @pytest.mark.parametrize('model_class', MODEL_CLASSES, ids=MODEL_CLASS_IDS)

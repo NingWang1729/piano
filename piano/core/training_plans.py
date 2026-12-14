@@ -45,7 +45,7 @@ from piano.core.random_state import exact_random_state
 from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_split
 from piano.core.torch_settings import scvi_tools_backend_settings
 from piano.core.training_data import sampler_device
-from piano.core.training_output import format_piano_losses, format_scvi_losses, note
+from piano.core.training_output import epoch_number, format_piano_losses, format_scvi_losses, note
 from piano.utils.data import SubsetAnnDataset, TensorBatchSampler
 
 
@@ -338,7 +338,8 @@ class PianoTrainingPlan(TrainingPlan):
         return self._best_weights
 
     def describe_final_weights(self, last_epoch_idx):
-        return f'Best model at epoch {self._best_epoch_idx}'
+        # Numbered as the output's epoch lines: in the model classes' output the same number as best_epoch
+        return f'Best model at epoch {epoch_number(self._best_epoch_idx, self.run.config.output)}'
 
     def best_weights(self):
         return self._best_weights
@@ -449,9 +450,10 @@ class ScviTrainingPlan(TrainingPlan):
         """
         means = sums.compute('train', n_cells=len(self.train_indices))
         if not all(math.isfinite(v) for v in means.values()):
+            # Numbered as the output's epoch lines
             raise RuntimeError(
-                f"Training diverged in epoch {epoch_idx}: the loss is not finite ({means}). Check that counts are finite, "
-                "or lower lr"
+                f"Training diverged in epoch {epoch_number(epoch_idx, self.run.config.output)}: the loss is not finite "
+                f"({means}). Check that counts are finite, or lower lr"
             )
         return means
 
@@ -546,7 +548,7 @@ class ScviTrainingPlan(TrainingPlan):
         return copy.deepcopy(self.run.network.state_dict())
 
     def describe_final_weights(self, last_epoch_idx):
-        return f'Model of the last epoch ({last_epoch_idx})'
+        return f'Model of the last epoch ({epoch_number(last_epoch_idx, self.run.config.output)})'
 
     def best_weights(self):
         """

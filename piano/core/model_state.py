@@ -310,6 +310,19 @@ class ModelState:
         self.n_obs = result.n_obs
         self.is_trained = True
 
+    def keep_loaded_weights(self):
+        """
+        Record that the network holds weights loaded from a weights file, which the caller has copied into it.
+
+        The model counts as trained. The best epoch and scVI's split belonged to the last training call, whose weights
+        are gone, so they are cleared. history and checkpoint_path are kept: they record past training calls.
+        """
+        self.is_trained = True
+        self.best_epoch = None
+        self.train_indices = None
+        self.validation_indices = None
+        self.n_obs = None
+
     def as_saved_state(self):
         """
         Return this ModelState's entries of the saved state, without the settings, which the caller adds.

@@ -22,6 +22,7 @@ functions of a network, a Config and the Encodings, never of a front end. No fun
 query_dataset builds may; the Composer prints its notes); warnings point at the caller's line.
 """
 
+import numbers
 from collections.abc import Iterable
 from contextlib import contextmanager
 
@@ -167,10 +168,16 @@ def inference_loader(dataset, batch_size, memory_mode, num_workers):
 # Checks of a call's arguments, before any data are read
 # ---------------------------------------------------------------------------
 def check_mc_samples(mc_samples):
-    """Raise unless mc_samples is 0 (use each cell's posterior mean) or a positive number of posterior draws."""
-    if mc_samples < 0:
+    """
+    Raise a ValueError unless mc_samples is 0 (use each cell's posterior mean) or a positive number of posterior draws.
+
+    The number is an integer, numpy's included; bools and floats are refused.
+    """
+    # bool is a subclass of int, but True is no number of draws
+    is_integer = isinstance(mc_samples, numbers.Integral) and not isinstance(mc_samples, bool)
+    if not is_integer or mc_samples < 0:
         raise ValueError(
-            f"mc_samples must be 0 (posterior mean) or a positive number of posterior draws, not {mc_samples}"
+            f"mc_samples must be 0 (posterior mean) or a positive number of posterior draws, not {mc_samples!r}"
         )
 
 

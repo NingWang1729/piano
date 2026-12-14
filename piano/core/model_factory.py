@@ -40,8 +40,11 @@ from piano.utils.covariates import encode_categorical_covariates, encode_categor
 # scvi_mode.SCVI_INFERENCE_BATCH_SIZE, scvi-tools' own)
 DEFAULT_INFERENCE_BATCH_SIZE = 4096
 
-# The model kwargs scVI mode's networks take; the others have scVI's fixed values and are not passed
-SCVI_NETWORK_SETTINGS = ('n_hidden', 'latent_size', 'n_layers', 'dropout_rate', 'distribution')
+# The model kwargs scVI mode's networks take; the others have no meaning in scVI's model and are not passed
+SCVI_NETWORK_SETTINGS = (
+    'n_hidden', 'latent_size', 'n_layers', 'dropout_rate', 'distribution', 'batchnorm_eps', 'batchnorm_momentum',
+    'epsilon',
+)
 
 
 def piano_network_arguments(model_kwargs, config, encodings):

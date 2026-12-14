@@ -207,10 +207,21 @@ def test_fewer_cells_than_default_batch_raise_at_creation(tmp_path):
 # ---------------------------------------------------------------------------
 # Both CLI entry points show the same defaults in their --help
 # ---------------------------------------------------------------------------
+def options_text(help_text):
+    """
+    Return an argparse --help text without its usage paragraph, joined into one line.
+
+    The usage paragraph is skipped because there a flag and its alias flag read '[--flag FLAG | --alias ALIAS]', which
+    a search for an option's help would match first.
+    """
+    # The usage paragraph runs from 'usage:' to the first blank line (any notes printed at import come before it)
+    return ' '.join(help_text.split('usage:', 1)[1].split('\n\n', 1)[1].split())
+
+
 def get_help_default(help_text, option):
     """Return the 'Default = <value>' of option in an argparse --help text, or None if its help names no default."""
     # Argparse wraps the help over several lines; join them, then take the text from the option to the next option
-    text = ' '.join(help_text.split())
+    text = options_text(help_text)
     match = re.search(rf'--{option} {option.upper()} (.*?)(?= --|$)', text)
     assert match, f'--{option} is not in the help'
     default = re.search(r'Default = ([^\s.]+(?:\.\d+)?)', match.group(1))
@@ -239,7 +250,7 @@ def test_cli_help_shows_the_new_defaults(cli_help, option):
 def test_cli_help_shows_the_scvi_mode_network(cli_help, option):
     # scVI mode has PIANO mode's network too (previously 4 x 512 with 10 latent dimensions). The help is joined into
     # one line and searched up to the next option
-    text = ' '.join(cli_help.split())
+    text = options_text(cli_help)
     match = re.search(rf'--{option} {option.upper()} (?:(?! --).)*?\(scVI mode: (\d+)\)', text)
     assert match, f'the help of --{option} names no scVI-mode default'
     assert int(match.group(1)) == NETWORK[option]

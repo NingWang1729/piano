@@ -36,6 +36,9 @@ class EtudeSCVI(ModuleDevice, nn.Module):
     to the input of every decoder layer, the continuous covariates (raw values, not rescaled) to the latent only, at the
     decoder's input.
 
+    batchnorm_eps, batchnorm_momentum and epsilon default to scvi-tools' values; other values no longer match
+    scvi-tools.
+
     has_batch_column=False (with n_batch=1) is for data without a batch column: PIANO's augmented matrix then has no
     batch block, and every cell is in the one batch, as in scvi-tools when setup_anndata gets no batch_key.
 
@@ -79,6 +82,9 @@ class EtudeSCVI(ModuleDevice, nn.Module):
         n_continuous_cov: int = 0,
         dispersion: str = 'gene-batch',
         has_batch_column: bool = True,
+        batchnorm_eps: float = 1e-3,       # scvi-tools' batch normalization eps
+        batchnorm_momentum: float = 1e-2,  # scvi-tools' batch normalization momentum
+        epsilon: float = 1e-4,             # scvi-tools' var_eps, added to the posterior variance
     ):
         super().__init__()
 
@@ -116,12 +122,13 @@ class EtudeSCVI(ModuleDevice, nn.Module):
         # block (single-category ones included)
         self.continuous_start = self.input_size + self._n_batch_columns() + sum(self.n_cats_per_cov)
 
-        # Batch normalisation settings of scvi-tools
-        self.bn_eps = 1e-3
-        self.bn_moment = 1e-2
+        # Batch normalisation settings, scvi-tools' by default
+        self.bn_eps = batchnorm_eps
+        self.bn_moment = batchnorm_momentum
 
-        # Numerical stability: scvi-tools' var_eps (posterior variance) and the eps of its NB log likelihood
-        self.var_eps = 1e-4
+        # Numerical stability: the posterior variance's epsilon (scvi-tools' var_eps by default), and the eps of the NB
+        # log likelihood, scvi-tools' own
+        self.var_eps = epsilon
         self.nb_eps = 1e-8
 
         # Log inverse dispersion per gene and batch, or per gene; a standard normal draw, the first, as in scvi-tools

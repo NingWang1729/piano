@@ -51,3 +51,25 @@ class Settings:
 
 
 settings = Settings()
+
+# Whether the model classes print piano's notes to stdout, such as compilation, training start, early stopping and saved
+# files. It is read at each train() and inference call, and the epoch lines do not depend on it.
+# Private, not a piano.settings field: the command-line scripts turn it on with _set_print_notes
+_print_notes = False
+
+
+def _set_print_notes(print_notes):
+    """
+    Make the model classes print piano's notes if print_notes is True, or keep them quiet if it is False.
+
+    Raise a ValueError for anything but True or False, so that a string such as 'False' does not turn the notes on.
+    """
+    global _print_notes
+    if not isinstance(print_notes, bool):
+        raise ValueError(f"print_notes must be True or False, not {print_notes!r}")
+    _print_notes = print_notes
+
+
+def _prints_notes():
+    """Return True if the model classes print piano's notes."""
+    return _print_notes

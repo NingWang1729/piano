@@ -387,8 +387,8 @@ def test_composer_keeps_the_state_after_building_through_save_and_load(tmp_path)
 
 def test_composer_prepare_model_overrides_in_scvi_mode():
     """
-    In scVI mode prepare_model's keyword arguments override the network settings it uses (n_hidden), those scVI mode
-    does not use (epsilon, fixed in scVI mode) are ignored, and the Composer's own settings are unchanged.
+    In scVI mode prepare_model's keyword arguments override the network settings it uses (n_hidden, and epsilon, which
+    draws no weight), and the Composer's own settings are unchanged.
     """
     expected, _ = reference('scvi', n_hidden=16)
     pianist = make_composer('scvi', random_seed=SEED)
@@ -396,5 +396,7 @@ def test_composer_prepare_model_overrides_in_scvi_mode():
     network = pianist.prepare_model(n_hidden=16, epsilon=1e-3)
 
     assert_same_weights(network, expected)
+    assert network.var_eps == 1e-3
     assert pianist.model_kwargs['n_hidden'] == 8
-    assert pianist.model_kwargs['epsilon'] == 1e-5
+    # scVI mode's own epsilon, scvi-tools' var_eps
+    assert pianist.model_kwargs['epsilon'] == 1e-4

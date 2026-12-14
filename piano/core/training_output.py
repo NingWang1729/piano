@@ -36,13 +36,20 @@ from piano.core.config import LOSS_KEYS
 # ---------------------------------------------------------------------------
 # Epoch lines and the minibatch progress bar
 # ---------------------------------------------------------------------------
-def epoch_label(epoch_idx, max_epochs, output):
+def epoch_number(epoch_idx, output):
     """
-    The epoch's label, "Epoch n/N" with N = max_epochs: n counted from 0 in the Composer's form, as the plain Composer
-    always has, and from 1 in the model classes' form, as their epoch lines are.
+    Return the number the output shows for the epoch of index epoch_idx, which counts from 0.
+
+    The Composer's form counts epochs from 0, as the Composer always has. The model classes' form counts them from 1, as
+    their best_epoch does.
     """
     first_epoch_number = 1 if output.epoch_line_format == 'model class' else 0
-    return f"Epoch {epoch_idx + first_epoch_number}/{max_epochs}"
+    return epoch_idx + first_epoch_number
+
+
+def epoch_label(epoch_idx, max_epochs, output):
+    """Return the epoch's label, "Epoch n/N" with n = epoch_number and N = max_epochs."""
+    return f"Epoch {epoch_number(epoch_idx, output)}/{max_epochs}"
 
 
 def minibatches(loader, label, output):

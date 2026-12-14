@@ -213,6 +213,15 @@ def signature_default(function, name):
     return inspect.signature(function).parameters[name].default
 
 
+def class_default(model_class, name):
+    """
+    The class's default of latent_size or distribution, whose arguments (and aliases) default to None in the signature.
+
+    Private: the class applies it after resolving the aliases.
+    """
+    return model_class._setting_defaults[name]
+
+
 def piano_train_default_epochs():
     """
     The number of epochs piano.model.PIANO.train() trains by default: its max_epochs default, where None stands for
@@ -405,10 +414,10 @@ CODE_DEFAULTS = [
     # Every default network is 3 x 256 with 32 latent dimensions
     ('SCVI n_layers', lambda: signature_default(model_class('SCVI'), 'n_layers'), 3),
     ('SCVI n_hidden', lambda: signature_default(model_class('SCVI'), 'n_hidden'), 256),
-    ('SCVI n_latent', lambda: signature_default(model_class('SCVI'), 'n_latent'), 32),
+    ('SCVI n_latent', lambda: class_default(model_class('SCVI'), 'latent_size'), 32),
     ('PIANO n_layers', lambda: signature_default(model_class('PIANO'), 'n_layers'), 3),
     ('PIANO n_hidden', lambda: signature_default(model_class('PIANO'), 'n_hidden'), 256),
-    ('PIANO n_latent', lambda: signature_default(model_class('PIANO'), 'n_latent'), 32),
+    ('PIANO n_latent', lambda: class_default(model_class('PIANO'), 'latent_size'), 32),
     ('scVI mode n_layers', lambda: SCVI_DEFAULTS['n_layers'], 3),
     ('scVI mode n_hidden', lambda: SCVI_DEFAULTS['n_hidden'], 256),
     ('scVI mode latent_size', lambda: SCVI_DEFAULTS['latent_size'], 32),
@@ -417,7 +426,7 @@ CODE_DEFAULTS = [
     ('PIANO mode latent_size', lambda: PIANO_DEFAULTS['latent_size'], 32),
     # scvi-tools' defaults otherwise: ZINB, batches of 128, early stopping after 45 epochs without a validation
     # ELBO gain above 0; and the default fast mode
-    ('SCVI gene_likelihood', lambda: signature_default(model_class('SCVI'), 'gene_likelihood'), 'zinb'),
+    ('SCVI gene_likelihood', lambda: class_default(model_class('SCVI'), 'distribution'), 'zinb'),
     ('SCVI exact', lambda: signature_default(model_class('SCVI'), 'exact'), False),
     ('SCVI train batch_size', lambda: signature_default(model_class('SCVI').train, 'batch_size'), 128),
     ('SCVI train train_size', lambda: signature_default(model_class('SCVI').train, 'train_size'), None),
@@ -466,7 +475,7 @@ STATED_DEFAULTS = [
     ('train_size a number in (0, 1]', r'train_size[^;\n]{0,80}?\(0, 1\]'),
     ('KL weight 1.0', rf'{KL}{NEAR}\b1(\.0)?{END}'),
     ('KL warm-up over 400 epochs', rf'{KL}{NEAR}\b400{END}'),
-    ('adversary warm-up over 200 epochs', rf'n_epochs_adv_warmup{NEAR}\b200{END}'),
+    ('adversary warm-up over 200 epochs', rf'n_adv_annealing_epochs{NEAR}\b200{END}'),
     ('PIANO batch_size 512', rf'batch_size{NEAR}\b512{END}'),
     ('PIANO max_epochs 50', rf'max_epochs{NEAR}\b50{END}'),
     # The Composer's removed gene arguments move to piano.highly_variable_genes

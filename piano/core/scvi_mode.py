@@ -45,6 +45,10 @@ SCVI_DEFAULTS = {
     'min_delta': 0.0,
     'patience': 45,
     'matmul_precision': 'high',  # TF32 on Ampere and newer GPUs; scvi-tools trains in FP32
+    # scvi-tools' batch normalization constants, and its var_eps, added to the posterior variance
+    'batchnorm_eps': 1e-3,
+    'batchnorm_momentum': 0.01,
+    'epsilon': 1e-4,
 }
 
 # Exact scVI mode (Composer(mode='scvi', exact=True)), bit-identical to scvi-tools: its defaults are SCVI_DEFAULTS but for
