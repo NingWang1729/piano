@@ -244,8 +244,9 @@ def test_exact_mode_refuses_compiling_from_the_command_line(tmp_path):
 # ---------------------------------------------------------------------------
 # End to end: both scripts run in scVI mode and in exact scVI mode, with small settings
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('entry_point, exact', [('piano', 'False'), ('run_piano_integration', 'True')],
-                         ids=['piano-scvi_mode', 'run_piano_integration-exact_scvi_mode'])
+@pytest.mark.parametrize('entry_point, exact',
+                         [('piano', 'False'), ('piano', 'True'), ('run_piano_integration', 'True')],
+                         ids=['piano-scvi_mode', 'piano-exact_scvi_mode', 'run_piano_integration-exact_scvi_mode'])
 def test_scvi_mode_end_to_end(tmp_path, entry_point, exact):
     # The CPU memory mode, as the scripts use it (with data loading workers); compiling is left to the mode's default,
     # off in exact mode, and passed as False otherwise so no C++ compiler is needed
@@ -263,8 +264,9 @@ def test_scvi_mode_end_to_end(tmp_path, entry_point, exact):
     assert (run_dir / 'figures/X__Original__PIANO__UMAP__batch.png').exists()
 
 
-@pytest.mark.parametrize('entry_point, exact', [('piano', 'False'), ('run_piano_integration', 'True')],
-                         ids=['piano-scvi_mode', 'run_piano_integration-exact_scvi_mode'])
+@pytest.mark.parametrize('entry_point, exact',
+                         [('piano', 'False'), ('piano', 'True'), ('run_piano_integration', 'True')],
+                         ids=['piano-scvi_mode', 'piano-exact_scvi_mode', 'run_piano_integration-exact_scvi_mode'])
 def test_scvi_mode_without_batch_key_end_to_end(tmp_path, entry_point, exact):
     # Without --batch_key all cells are one batch, in scVI and exact scVI mode; genes are selected across all cells
     compile_args = [] if exact == 'True' else ['--compile_model', 'False']

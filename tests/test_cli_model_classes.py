@@ -276,10 +276,11 @@ CONFIGURATIONS = {
     'scvi_flags': scvi_flags_run(exact=False),
     'exact_scvi_flags': scvi_flags_run(exact=True),
 }
-# The script runs: each configuration through one entry point, the PIANO options through both. Each mode runs through
-# both entry points, so that a mapping changed in one script only is caught
+# The script runs: every configuration through python -m piano, and some through run_piano_integration.py too, so
+# that a mapping changed in one script only is caught
 RUNS = {
     'piano-piano_defaults': ('piano', 'piano_defaults'),
+    'piano-scvi_defaults': ('piano', 'scvi_defaults'),
     'run_piano_integration-scvi_defaults': ('run_piano_integration', 'scvi_defaults'),
     'piano-piano_flags': ('piano', 'piano_flags'),
     'run_piano_integration-piano_flags': ('run_piano_integration', 'piano_flags'),
@@ -287,9 +288,10 @@ RUNS = {
     'run_piano_integration-piano_adversary_warmup': ('run_piano_integration', 'piano_adversary_warmup'),
     'piano-piano_files': ('piano', 'piano_files'),
     'piano-scvi_flags': ('piano', 'scvi_flags'),
+    'piano-exact_scvi_flags': ('piano', 'exact_scvi_flags'),
     'run_piano_integration-exact_scvi_flags': ('run_piano_integration', 'exact_scvi_flags'),
 }
-DEFAULTS_RUNS = ['piano-piano_defaults', 'run_piano_integration-scvi_defaults']
+DEFAULTS_RUNS = ['piano-piano_defaults', 'piano-scvi_defaults', 'run_piano_integration-scvi_defaults']
 COUNTERFACTUAL_RUNS = [name for name in RUNS if '--plot_counterfactual' in CONFIGURATIONS[RUNS[name][1]].flags]
 
 
@@ -708,7 +710,7 @@ MODE_NETWORK_CONSTANTS = {
 }
 
 
-@pytest.mark.parametrize('name', DEFAULTS_RUNS + ['run_piano_integration-exact_scvi_flags'])
+@pytest.mark.parametrize('name', DEFAULTS_RUNS + ['piano-exact_scvi_flags', 'run_piano_integration-exact_scvi_flags'])
 def test_model_folder_holds_the_modes_network_constants(name, script_run):
     # The scripts leave the network's constants to the class, so each mode keeps its own
     configuration = CONFIGURATIONS[RUNS[name][1]]
@@ -745,9 +747,11 @@ FIRST_EPOCH_FIELD = {'scvi': 'Loss', 'piano': 'Total'}
 PROGRESS_BAR = re.compile(r'\d+/\d+ \[')
 # The epochs trained by the runs with early stopping (SHARED_FLAGS: patience 1 and an unreachable min_delta)
 EARLY_STOPPING_EPOCHS = 2
-# One script run per mode, each mode through another script, for the runs of their own
+# One script run per mode through python -m piano, and scVI mode through run_piano_integration.py too, for the runs of
+# their own
 OUTPUT_RUNS = {
     'piano-piano': ('piano', PIANO_DEFAULTS_RUN),
+    'piano-scvi': ('piano', SCVI_DEFAULTS_RUN),
     'run_piano_integration-scvi': ('run_piano_integration', SCVI_DEFAULTS_RUN),
 }
 
