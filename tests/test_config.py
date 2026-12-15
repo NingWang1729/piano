@@ -214,6 +214,57 @@ def test_bool_setting_takes_bools_and_its_none(name):
         small_config(**{name: value})
 
 
+# Integer settings: (minimum, maximum or None, whether None is taken)
+INT_SETTINGS = {
+    'n_hidden': (1, None, True), 'n_layers': (1, None, True), 'latent_size': (1, None, True),
+    'num_workers': (0, None, False), 'samples_per_class': (1, None, True), 'max_epochs': (1, None, False),
+    'batch_size': (1, None, False), 'n_annealing_epochs': (0, None, False), 'n_adv_annealing_epochs': (0, None, True),
+    'patience': (0, None, False), 'random_seed': (0, 2**32 - 1, True),
+}
+# Values that are no int: a float (even a whole one), a str, and a bool (Python's or numpy's)
+NOT_INTS = [2.0, 2.5, '2', True, np.True_]
+
+
+def int_setting_changes(name, value):
+    """Return the settings that build a small model with the integer setting name at value."""
+    # Stratified sampling needs its column
+    return {name: value, **({'stratify_column': 'batch'} if name == 'samples_per_class' else {})}
+
+
+@pytest.mark.parametrize('name', INT_SETTINGS)
+def test_int_setting_that_is_no_int_raises_naming_the_setting(name):
+    for value in NOT_INTS:
+        with pytest.raises(ValueError, match=f'{name} must be an integer'):
+            small_config(**int_setting_changes(name, value))
+
+
+@pytest.mark.parametrize('name', INT_SETTINGS)
+def test_int_setting_outside_its_range_raises_naming_the_setting(name):
+    minimum, maximum, _ = INT_SETTINGS[name]
+    outside = [minimum - 1] if maximum is None else [minimum - 1, maximum + 1]
+    for value in outside:
+        with pytest.raises(ValueError, match=f'{name} must be'):
+            small_config(**int_setting_changes(name, value))
+
+
+@pytest.mark.parametrize('name', INT_SETTINGS)
+def test_int_setting_takes_its_bounds_numpy_integers_and_its_none(name):
+    minimum, maximum, takes_none = INT_SETTINGS[name]
+    values = [minimum, np.int64(minimum + 1), *([] if maximum is None else [maximum]), *([None] if takes_none else [])]
+    for value in values:
+        config, _ = small_config(**int_setting_changes(name, value))
+        if value is not None:
+            stored = get_field(config, name)
+            assert type(stored) is int and stored == value
+
+
+def test_exact_mode_without_a_seed_raises_naming_random_seed():
+    # The model classes always pass a seed; a Config built directly may not, and exact training cannot reproduce
+    # scvi-tools without one
+    with pytest.raises(ValueError, match='random_seed'):
+        small_config('exact', random_seed=None)
+
+
 def test_sparse_covariate_pairs_read_back_from_json_lists_as_tuples():
     from piano.core.config import Config
 
@@ -267,7 +318,7 @@ def test_replace_routes_each_setting_to_its_group():
 # Changes that raise a ValueError, with the mode they need and the message (build_config gives the same ones)
 INVALID_CHANGES = [
     ('piano', {'max_epochs': 0}, 'max_epochs must be at least 1, not 0'),
-    ('piano', {'n_annealing_epochs': -1}, 'n_annealing_epochs must be 0 (no annealing) or more, not -1'),
+    ('piano', {'n_annealing_epochs': -1}, 'n_annealing_epochs must be at least 0, not -1'),
     ('piano', {'train_size': 0.5},
      "train_size is for mode='scvi': PIANO mode trains on all cells and holds none out for validation, so it cannot "
      "take train_size=0.5: leave train_size as None or set mode='scvi'"),

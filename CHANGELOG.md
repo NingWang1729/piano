@@ -204,6 +204,11 @@ leads with the model classes. In short (the detailed entries follow):
     such as 'False', or 0 and 1, raise a `ValueError`.
   - `train(enable_progress_bar=...)` must be True or False too; None raises a `ValueError` rather than turning the
     training output off.
+  - Integer arguments must be integers (numpy's included; floats, even whole ones, and bools raise a `ValueError`)
+    within their ranges: `n_hidden`, `n_layers` and `latent_size` (or its alias `n_latent`) at least 1, `num_workers`
+    at least 0, `samples_per_class` at least 1, `random_seed` from 0 to 2**32 - 1 in every mode, and in `train()`
+    `max_epochs` and `batch_size` at least 1, and `n_annealing_epochs` and `patience` (or their aliases) and PIANO's
+    `n_adv_annealing_epochs` at least 0.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
@@ -241,6 +246,9 @@ leads with the model classes. In short (the detailed entries follow):
   means `python -m piano`.
 - `python -m piano` refuses a covariate key listed twice, or a column given as both kinds of covariate, with a usage
   error before reading any data (0.2.3 took either).
+- The command-line scripts stop before training, with an error naming the setting, for numbers out of their range that
+  0.2.3 trained on or failed on during training, such as `--batch_size 0`, `--n_hidden 0` or a negative
+  `--n_annealing_epochs`.
 - The command-line scripts' scVI mode (`--mode scvi`) now defaults to the ZINB likelihood, as `piano.model.SCVI` and
   scvi-tools do (previously 'nb'); pass `--distribution nb` for the old default. The scripts pass each setting by
   piano's name, and accept scvi-tools' names as alias flags (`--n_latent`, `--gene_likelihood`, `--max_kl_weight`,

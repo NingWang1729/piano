@@ -157,7 +157,8 @@ def test_load_that_raises_gives_no_cpu_warning(tmp_path):
 # Errors name the argument as typed
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('make_model, key, value, message, setting', [
-    (make_scvi_model, 'n_epochs_kl_warmup', -1, 'must be', 'n_annealing_epochs'),
+    (make_scvi_model, 'n_epochs_kl_warmup', -1, 'must be at least 0', 'n_annealing_epochs'),
+    (make_piano_model, 'n_epochs_kl_warmup', 1.5, 'must be an integer', 'n_annealing_epochs'),
 ])
 def test_model_class_plan_kwargs_errors_name_the_key(make_model, key, value, message, setting):
     model = make_model()
@@ -418,3 +419,170 @@ def test_enable_progress_bar_takes_numpy_bools(make_model, capsys):
     model = make_model()
     model.train(**SMALL_TRAINING, enable_progress_bar=np.True_)
     assert 'Epoch 1/1' in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Integer arguments must be integers within their bounds (numpy's integers are taken)
+# ---------------------------------------------------------------------------
+# Values that are no int: a float (even a whole one), a str, and a bool (Python's or numpy's), which Python counts as
+# an int
+NOT_INTS = [2.0, 2.5, '2', True, np.True_]
+# Integer constructor arguments of both classes, and of PIANO only (with what they need)
+CONSTRUCTOR_INTS = ['n_hidden', 'n_layers', 'n_latent', 'random_seed', 'num_workers']
+PIANO_CONSTRUCTOR_INTS = {'samples_per_class': {'stratify_column': 'cell_type'}}
+
+
+@pytest.mark.parametrize('value', NOT_INTS)
+@pytest.mark.parametrize('make_model, name, needed', [
+    *[(make_model, name, {}) for make_model in MAKE_MODELS for name in CONSTRUCTOR_INTS],
+    *[(make_piano_model, name, needed) for name, needed in PIANO_CONSTRUCTOR_INTS.items()],
+])
+def test_constructor_argument_that_is_no_int_raises(make_model, name, needed, value):
+    # Before, a float was truncated or failed deep in torch
+    with pytest.raises(ValueError, match=f'{name} must be an integer'):
+        make_model(**needed, **{name: value})
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('value', NOT_INTS)
+@pytest.mark.parametrize('name', ['max_epochs', 'batch_size'])
+def test_train_argument_that_is_no_int_raises_before_training(make_model, name, value):
+    assert_train_raises_before_training(make_model(), f'{name} must be an integer', **{name: value})
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('value', NOT_INTS)
+def test_train_keyword_that_is_no_int_raises_before_training(make_model, value):
+    for key in ('n_epochs_kl_warmup', 'n_annealing_epochs'):
+        assert_train_raises_before_training(make_model(), f'{key} must be an integer', plan_kwargs={key: value})
+    for key in ('early_stopping_patience', 'patience'):
+        assert_train_raises_before_training(make_model(), f'{key} must be an integer', early_stopping=True,
+                                            **{key: value})
+
+
+@pytest.mark.parametrize('value, message', [(1.5, 'must be an integer'), (-1, 'must be at least 0')])
+def test_piano_adversary_warm_up_that_is_no_count_raises_before_training(value, message):
+    # n_adv_annealing_epochs is a plan_kwargs key of PIANO's, without an alias
+    assert_train_raises_before_training(make_piano_model(), f'n_adv_annealing_epochs {message}',
+                                        plan_kwargs={'n_adv_annealing_epochs': value})
+
+
+@pytest.mark.parametrize('batch_size', [0, -1])
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_batch_size_below_one_raises_before_training(make_model, batch_size):
+    # 0 divided by zero deep in training, and a negative value trained
+    assert_train_raises_before_training(make_model(), 'batch_size must be at least 1', batch_size=batch_size)
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('name', ['n_hidden', 'n_layers', 'n_latent'])
+def test_network_size_below_one_raises(make_model, name):
+    # n_layers=0 built one layer before
+    with pytest.raises(ValueError, match=f'{name} must be at least 1'):
+        make_model(**{name: 0})
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('random_seed', [-1, 2**32])
+def test_random_seed_outside_its_range_raises(make_model, random_seed):
+    with pytest.raises(ValueError, match=r'random_seed must be an integer from 0 to 2\*\*32 - 1'):
+        make_model(random_seed=random_seed)
+
+
+@pytest.mark.parametrize('make_model, name, needed, minimum', [
+    (make_scvi_model, 'num_workers', {}, 0), (make_piano_model, 'num_workers', {}, 0),
+    (make_piano_model, 'samples_per_class', {'stratify_column': 'cell_type'}, 1),
+])
+def test_constructor_argument_below_its_minimum_raises(make_model, name, needed, minimum):
+    with pytest.raises(ValueError, match=f'{name} must be at least {minimum}'):
+        make_model(**needed, **{name: minimum - 1})
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_negative_early_stopping_patience_raises_before_training(make_model):
+    assert_train_raises_before_training(make_model(), 'early_stopping_patience must be at least 0',
+                                        early_stopping=True, early_stopping_patience=-1)
+
+
+@pytest.mark.parametrize('value, message', [(2.0, 'must be an integer'), (0, 'must be at least 1')])
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_model_class_n_latent_errors_name_n_latent(make_model, value, message):
+    assert_error_names(lambda: make_model(n_latent=value), ValueError, f'n_latent {message}', 'latent_size')
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_both_names_of_a_setting_raise_the_type_error_whatever_their_values(make_model):
+    # Coverage: a setting given by its field name and its alias raises the same TypeError, also for values its rule
+    # refuses, so neither name is checked before the other
+    with pytest.raises(TypeError, match=r'latent_size\b.*n_latent'):
+        make_model(latent_size=0, n_latent=2.0)
+    model = make_model()
+    with pytest.raises(TypeError, match=r'n_annealing_epochs\b.*n_epochs_kl_warmup'):
+        model.train(**SMALL_TRAINING, plan_kwargs={'n_annealing_epochs': -1, 'n_epochs_kl_warmup': 1.5})
+
+
+@pytest.mark.parametrize('key, value, message, setting', [
+    ('early_stopping_patience', -1, 'must be at least 0', 'patience'),
+    ('early_stopping_patience', 1.5, 'must be an integer', 'patience'),
+])
+def test_model_class_early_stopping_errors_name_the_keyword(key, value, message, setting):
+    model = make_scvi_model()
+    assert_error_names(lambda: model.train(**SMALL_TRAINING, early_stopping=True, **{key: value}),
+                       ValueError, f'{key} {message}', setting)
+    assert not model.is_trained
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_numpy_integers_are_taken_as_ints(make_model):
+    model = make_model(n_hidden=np.int64(16), random_seed=np.uint32(3), num_workers=np.int8(0))
+    for name, value in (('n_hidden', 16), ('random_seed', 3), ('num_workers', 0)):
+        assert type(model.settings[name]) is int and model.settings[name] == value, name
+    model.train(**{**SMALL_TRAINING, 'batch_size': np.int32(64), 'max_epochs': np.int64(1)},
+                plan_kwargs={'n_epochs_kl_warmup': np.int16(2)})
+    assert model.is_trained
+    assert type(model.settings['batch_size']) is int
+
+
+# ---------------------------------------------------------------------------
+# The command-line scripts pass their numbers to the model classes, so a bad one stops them before training
+# ---------------------------------------------------------------------------
+def assert_script_stops_before_training(tmp_path, entry_point, flags, message):
+    """
+    Assert that a script run with flags exits with an error matching message and writes no weights file.
+    """
+    from test_cli_scvi_mode import cli_args, run_cli, write_adata
+
+    args = cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU', '--n_top_genes', '-1',
+                    '--compile_model', 'False', '--max_epochs', '1', *flags)
+    result = run_cli(entry_point, args)
+    assert result.returncode != 0
+    assert re.search(message, result.stderr), result.stderr[-2000:]
+    assert not list((tmp_path / 'outdir').rglob('*.pt'))
+
+
+@pytest.mark.parametrize('entry_point', ['piano'])
+def test_script_with_batch_size_zero_stops_before_training(tmp_path, entry_point):
+    assert_script_stops_before_training(tmp_path, entry_point, ['--batch_size', '0'], 'batch_size must be at least 1')
+
+
+@pytest.mark.parametrize('call, message', [
+    (lambda model: model.train(**SMALL_TRAINING, plan_kwargs={'n_annealing_epochs': -1}),
+     'n_annealing_epochs must be at least 0'),
+    (lambda model: model.train(**SMALL_TRAINING, early_stopping=True, patience=-1), 'patience must be at least 0'),
+])
+def test_train_errors_name_the_field_name_when_it_is_typed(call, message):
+    # piano's names are the main ones; the aliases' errors name the alias (test_model_class_plan_kwargs_errors_...)
+    model = make_scvi_model()
+    with pytest.raises(ValueError, match=message):
+        call(model)
+    assert not model.is_trained
+
+
+@pytest.mark.parametrize('name, value, message', [
+    ('latent_size', 0, 'latent_size must be at least 1'), ('n_latent', 0, 'n_latent must be at least 1'),
+])
+def test_constructor_errors_name_the_name_typed(name, value, message):
+    # SMALL_MODEL gives the size as n_latent, so it is left out here
+    small = {key: setting for key, setting in SMALL_MODEL.items() if key != 'n_latent'}
+    with pytest.raises(ValueError, match=message):
+        piano.model.SCVI(make_adata(), batch_key='batch', **small, **{name: value})

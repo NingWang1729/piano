@@ -79,7 +79,8 @@ def named_by_field(result, alias, setting):
     """
     kind, value = result
     error_type, message = value if kind == 'raised' else (None, '')
-    if kind == 'accepted' or setting in message:
+    # The setting's name may be part of the alias (patience in early_stopping_patience), so it is looked for elsewhere
+    if kind == 'accepted' or setting in message.replace(alias, ''):
         return result
     return kind, (error_type, message.replace(alias, setting))
 

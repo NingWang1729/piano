@@ -18,10 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 Package-wide settings, as piano.settings (the counterpart of scvi.settings).
 """
 
-import numbers
-
-# Largest seed numpy's legacy generator (and scvi.settings.seed) accepts; the model classes seed it with this value
-MAX_SEED = 2**32 - 1
+from piano.core.config import MAX_SEED, validate_integer
 
 
 class Settings:
@@ -44,9 +41,7 @@ class Settings:
 
     @seed.setter
     def seed(self, seed):
-        # bool is an Integral too, but True or False is no seed
-        if not isinstance(seed, numbers.Integral) or isinstance(seed, bool) or not 0 <= seed <= MAX_SEED:
-            raise ValueError(f"piano.settings.seed must be an integer from 0 to 2**32 - 1, not {seed!r}")
+        validate_integer('piano.settings.seed', seed, 0, MAX_SEED)
         self._seed = int(seed)
 
 

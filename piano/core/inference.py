@@ -22,7 +22,6 @@ functions of a network, a Config and the Encodings, never of a front end. No fun
 query_dataset builds may); warnings point at the caller's line.
 """
 
-import numbers
 from collections.abc import Iterable
 from contextlib import contextmanager
 
@@ -37,7 +36,7 @@ from piano.core.adata_checks import (
     unseen_sparse_categories, warn_missing_categorical_values, warn_unseen_categorical_values,
     warn_unseen_sparse_categories,
 )
-from piano.core.config import canonical_memory_mode
+from piano.core.config import canonical_memory_mode, is_integer
 from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mode
 from piano.core.model_factory import model_implementation
 from piano.core.torch_settings import matmul_precision
@@ -173,9 +172,7 @@ def check_mc_samples(mc_samples):
 
     The number is an integer, numpy's included; bools and floats are refused.
     """
-    # bool is a subclass of int, but True is no number of draws
-    is_integer = isinstance(mc_samples, numbers.Integral) and not isinstance(mc_samples, bool)
-    if not is_integer or mc_samples < 0:
+    if not is_integer(mc_samples) or mc_samples < 0:
         raise ValueError(
             f"mc_samples must be 0 (posterior mean) or a positive number of posterior draws, not {mc_samples!r}"
         )

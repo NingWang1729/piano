@@ -53,6 +53,8 @@ MEMORY_MODES = ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed')
 # Float32 matmul precisions piano accepts (torch.set_float32_matmul_precision): 'highest' is full FP32, 'high' allows
 # TF32 on Ampere and newer GPUs. 'medium' (bf16, which changes results also on the CPU) is not offered
 MATMUL_PRECISIONS = ('highest', 'high')
+# Largest seed numpy's legacy generator (and scvi.settings.seed) accepts; the model classes seed it with this value
+MAX_SEED = 2**32 - 1
 # PIANO mode's NB parameterizations
 PARAMETERIZATIONS = ('ksi-psi', 'mu-theta')
 # scVI mode's inverse dispersions, and scvi-tools' others, which scVI mode could have later
@@ -259,29 +261,31 @@ def _check_decoder_dropout_rate(decoder_dropout_rate):
         )
 
 
-def _check_max_epochs(name, max_epochs):
-    """
-    Raise a ValueError if training would run no epochs, which leaves no trained weights to save.
-
-    The message names name, the setting or argument as typed.
-    """
-    if max_epochs < 1:
-        raise ValueError(f"{name} must be at least 1, not {max_epochs}")
-
-
-def _check_annealing_epochs(name, n_epochs):
-    """
-    Raise a ValueError for a negative number of annealing epochs, naming name, the setting or argument as typed.
-
-    0 means no annealing (the maximum weight from the start).
-    """
-    if n_epochs < 0:
-        raise ValueError(f"{name} must be 0 (no annealing) or more, not {n_epochs}")
-
-
 def is_integer(value):
     """Return True if value is an integer (Python's or numpy's), not a bool (which Python counts as an integer)."""
     return isinstance(value, numbers.Integral) and not isinstance(value, (bool, np.bool_))
+
+
+def _shown_integer(value):
+    """Return the text of the integer value in a message, with the largest seed written as 2**32 - 1."""
+    return '2**32 - 1' if value == MAX_SEED else str(value)
+
+
+def validate_integer(name, value, minimum, maximum=None, allow_none=False):
+    """
+    Raise a ValueError naming name unless value is an integer from minimum up to maximum (None: no maximum).
+
+    numpy's integers are taken. Floats are refused, even whole ones, as are bools. With allow_none, None is taken too,
+    as the setting's default.
+    """
+    if value is None and allow_none:
+        return
+    if maximum is not None and not (is_integer(value) and minimum <= value <= maximum):
+        raise ValueError(f"{name} must be an integer from {minimum} to {_shown_integer(maximum)}, not {value!r}")
+    if not is_integer(value):
+        raise ValueError(f"{name} must be an integer, not {value!r}")
+    if value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}, not {value!r}")
 
 
 def _check_checkpoint_epochs(checkpoint_epochs, max_epochs):
@@ -333,10 +337,13 @@ def _check_checkpoint_epochs_have_outdir(outdir, checkpoint_epochs):
 
 
 def _check_exact_random_seed(random_seed):
-    """Raise unless random_seed is a seed scvi-tools accepts (scvi.settings.seed): an integer from 0 to 2**32 - 1."""
-    if not is_integer(random_seed) or not 0 <= random_seed < 2**32:
-        raise ValueError(f"exact=True reproduces a seeded scvi-tools run, so random_seed must be an integer from 0 to "
-                         f"2**32 - 1 (scvi.settings.seed), not {random_seed!r}")
+    """Raise a ValueError for random_seed=None, since exact scVI mode reproduces a seeded scvi-tools run."""
+    # The model classes turn None into piano.settings.seed, but a Config built directly keeps it. Exact training would
+    # then skip the reseeding (reseed_for_training), split the cells with an unseeded generator (scvi_split) and seed
+    # the CUDA generator with None (exact_random_state), so it would match no scvi-tools run, which always has a seed
+    if random_seed is None:
+        raise ValueError("exact=True reproduces a seeded scvi-tools run, so it needs a random_seed: give an integer "
+                         "from 0 to 2**32 - 1")
 
 
 def _is_train_fraction(train_size):
@@ -469,15 +476,30 @@ def check_covariate_kinds(batch_key, categorical_keys, continuous_keys, sparse_p
 # ---------------------------------------------------------------------------
 MODEL_VALUE_RULES = {
     'exact': validate_bool,
+    # The network's size: None until build_config fills in the mode's default
+    'n_hidden': functools.partial(validate_integer, minimum=1, allow_none=True),
+    'n_layers': functools.partial(validate_integer, minimum=1, allow_none=True),
+    'latent_size': functools.partial(validate_integer, minimum=1, allow_none=True),
     # None until build_config fills in the mode's default
     'adversarial': functools.partial(validate_bool, allow_none=True),
 }
 DATA_VALUE_RULES = {
     'batch_key': validate_column_name,
     'copy_adata': validate_bool, 'shuffle': validate_bool, 'drop_last': validate_bool,
+    'num_workers': functools.partial(validate_integer, minimum=0),
+    # None: no stratified sampling
+    'samples_per_class': functools.partial(validate_integer, minimum=1, allow_none=True),
 }
 TRAINING_VALUE_RULES = {
-    'max_epochs': _check_max_epochs, 'n_annealing_epochs': _check_annealing_epochs, 'early_stopping': validate_bool,
+    'max_epochs': functools.partial(validate_integer, minimum=1),
+    'batch_size': functools.partial(validate_integer, minimum=1),
+    # 0: no warm-up, the maximum weight from the start. The adversary's is None in scVI mode, which has no adversary
+    'n_annealing_epochs': functools.partial(validate_integer, minimum=0),
+    'n_adv_annealing_epochs': functools.partial(validate_integer, minimum=0, allow_none=True),
+    'patience': functools.partial(validate_integer, minimum=0),
+    # A seed numpy's legacy generator and scvi-tools take; None until the model classes resolve it
+    'random_seed': functools.partial(validate_integer, minimum=0, maximum=MAX_SEED, allow_none=True),
+    'early_stopping': validate_bool,
     # None: the mode's default (compile_model) or False (deterministic)
     'compile_model': functools.partial(validate_bool, allow_none=True),
     'deterministic': functools.partial(validate_bool, allow_none=True),
@@ -757,9 +779,8 @@ class Config:
         _check_scvi_fixed_settings(self.training)
 
     def _check_piano_settings(self):
-        """Raise for a train_size, which PIANO mode cannot apply, and a negative adversary warm-up."""
+        """Raise for a train_size, which PIANO mode cannot apply."""
         _check_piano_train_size(self.training.train_size)
-        _check_annealing_epochs('n_adv_annealing_epochs', self.training.n_adv_annealing_epochs)
 
     def _check_exact_settings(self):
         """Raise for settings that exact scVI mode cannot honor (it reproduces a seeded, uncompiled scvi-tools run)."""
