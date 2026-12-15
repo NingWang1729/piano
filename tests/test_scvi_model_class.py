@@ -321,6 +321,13 @@ def test_unsupported_model_options_raise_at_construction(kwargs, name):
         make_model(**kwargs)
 
 
+@pytest.mark.parametrize('dispersion', ['bogus', 5])
+def test_unknown_dispersion_raises_naming_the_dispersions(dispersion):
+    # Coverage: guards the move of the dispersion values into the settings
+    with pytest.raises(ValueError, match=r"dispersion must be one of \('gene-batch', 'gene'\)"):
+        make_model(dispersion=dispersion)
+
+
 @pytest.mark.parametrize('kwargs, name', [
     ({'validation_size': 0.1}, 'validation_size'),
     ({'shuffle_set_split': False}, 'shuffle_set_split'),

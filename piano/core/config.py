@@ -43,7 +43,6 @@ import numpy as np
 
 from piano._warnings import warn
 from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, scvi_max_epochs
-from piano.models.scvi_models import EtudeSCVI
 
 # Modes a model trains in (mode=..., any case): PIANO's model, or scVI's
 MODES = ('piano', 'scvi')
@@ -54,6 +53,9 @@ MEMORY_MODES = ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed')
 MATMUL_PRECISIONS = ('highest', 'high')
 # PIANO mode's NB parameterizations
 PARAMETERIZATIONS = ('ksi-psi', 'mu-theta')
+# scVI mode's inverse dispersions, and scvi-tools' others, which scVI mode could have later
+DISPERSIONS = ('gene-batch', 'gene')
+SCVI_ONLY_DISPERSIONS = ('gene-label', 'gene-cell')
 # The losses of PIANO mode's training epochs, which early stopping can monitor (PIANO's early_stopping_monitor)
 LOSS_KEYS = ('total', 'elbo', 'nll', 'kld', 'adv', 'ref')
 # The losses the model classes' PIANO early stopping can monitor, by early_stopping_monitor's name, mapped to the
@@ -138,12 +140,14 @@ def canonical_memory_mode(memory_mode):
 
 def canonical_dispersion(dispersion):
     """
-    Return the canonical (lowercase) spelling of a dispersion given in any case ('Gene' gives 'gene'), raising for one
-    EtudeSCVI does not have (NotImplementedError for scvi-tools' others, ValueError otherwise).
+    Return the canonical (lowercase) spelling of a dispersion given in any case ('Gene' gives 'gene').
+
+    scvi-tools' other dispersions raise NotImplementedError, and any other value a ValueError.
     """
-    if not isinstance(dispersion, str):
-        raise ValueError(f'dispersion must be one of {EtudeSCVI.DISPERSIONS} (in any case), not {dispersion!r}')
-    EtudeSCVI._check_dispersion(dispersion.lower())
+    if isinstance(dispersion, str) and dispersion.lower() in SCVI_ONLY_DISPERSIONS:
+        raise NotImplementedError(f"dispersion={dispersion.lower()!r} is not supported yet: use one of {DISPERSIONS}")
+    if not isinstance(dispersion, str) or dispersion.lower() not in DISPERSIONS:
+        raise ValueError(f'dispersion must be one of {DISPERSIONS} (in any case), not {dispersion!r}')
     return dispersion.lower()
 
 
@@ -189,7 +193,7 @@ def check_exact_needs_scvi_mode(mode, exact):
                          "leave exact=False")
 
 
-def check_layer_memory_mode(layer, memory_mode):
+def validate_layer_fits_memory_mode(layer, memory_mode):
     """Raise if memory_mode cannot read counts from layer: backed mode reads them from X on disk."""
     if layer is not None and memory_mode == 'backed':
         raise ValueError(
@@ -198,7 +202,7 @@ def check_layer_memory_mode(layer, memory_mode):
         )
 
 
-def check_sparse_continuous_covariate_keys(sparse_continuous_covariate_keys, memory_mode):
+def validate_sparse_covariates_fit_memory_mode(sparse_continuous_covariate_keys, memory_mode):
     """
     Raise an error if sparse continuous covariates are used in a memory mode other than SparseCPU.
 
@@ -460,7 +464,7 @@ class DataConfig:
     def __post_init__(self):
         object.__setattr__(self, 'memory_mode', canonical_memory_mode(self.memory_mode))
         _check_layer_name(self.layer)
-        check_layer_memory_mode(self.layer, self.memory_mode)
+        validate_layer_fits_memory_mode(self.layer, self.memory_mode)
         _check_num_workers(self.num_workers, self.memory_mode)
         # None (no covariates) is stored as an empty tuple
         for name in ('categorical_covariate_keys', 'continuous_covariate_keys', 'sparse_continuous_covariate_keys'):
@@ -561,7 +565,7 @@ class Config:
         if self.model.exact:
             self._check_exact_settings()
         self._check_stratified_sampling()
-        check_sparse_continuous_covariate_keys(self.data.sparse_continuous_covariate_keys, self.data.memory_mode)
+        validate_sparse_covariates_fit_memory_mode(self.data.sparse_continuous_covariate_keys, self.data.memory_mode)
         _check_checkpoint_epochs(self.output.checkpoint_epochs, self.training.max_epochs)
         _check_checkpoint_epochs_have_outdir(self.output.outdir, self.output.checkpoint_epochs)
         self._store_canonical_values()

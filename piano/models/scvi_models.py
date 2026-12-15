@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from torch import nn
 from torch.distributions import Normal, kl_divergence
 
+from piano.core.config import DISPERSIONS, canonical_dispersion
 from piano.models.base_models import Etude
 from piano.models.base_modules import ModuleDevice
 
@@ -50,10 +51,6 @@ class EtudeSCVI(ModuleDevice, nn.Module):
 
     # Whether the model computes bit for bit as scvi-tools (ExactEtudeSCVI); read by tests; never branched on
     exact = False
-
-    # Inverse dispersions this model has, and scvi-tools' others, which it could have later
-    DISPERSIONS = ('gene-batch', 'gene')
-    SCVI_ONLY_DISPERSIONS = ('gene-label', 'gene-cell')
 
     # scvi-tools key prefixes and this model's names for them
     SCVI_RENAMES = {
@@ -420,12 +417,9 @@ class EtudeSCVI(ModuleDevice, nn.Module):
         """
         Raise unless dispersion is one this model has: NotImplementedError for scvi-tools' others, ValueError otherwise.
         """
-        if dispersion in EtudeSCVI.SCVI_ONLY_DISPERSIONS:
-            raise NotImplementedError(
-                f"dispersion={dispersion!r} is not supported yet: use one of {EtudeSCVI.DISPERSIONS}"
-            )
-        if dispersion not in EtudeSCVI.DISPERSIONS:
-            raise ValueError(f"dispersion must be one of {EtudeSCVI.DISPERSIONS}, not {dispersion!r}")
+        # The settings' rule, which also takes other spellings: the network takes only the canonical one
+        if canonical_dispersion(dispersion) != dispersion:
+            raise ValueError(f"dispersion must be one of {DISPERSIONS}, not {dispersion!r}")
 
     @staticmethod
     def state_dict_from_scvi(state_dict, distribution='nb', dispersion='gene-batch'):

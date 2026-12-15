@@ -34,7 +34,7 @@ import pandas as pd
 from scipy.sparse import issparse
 
 from piano._warnings import warn
-from piano.core.config import check_layer_memory_mode
+from piano.core.config import validate_layer_fits_memory_mode
 from piano.core.scvi_mode import SCVI_TRAIN_FRACTION, scvi_split_sizes
 from piano.utils.covariates import UNLABELED, get_unseen_values
 from piano.utils.data import (
@@ -694,7 +694,8 @@ def check_query_adata(adata, config, var_names, memory_mode):
     about a categorical covariate's values, naming the query.
     """
     layer = config.data.layer
-    check_layer_memory_mode(layer, memory_mode)  # First: a backed query cannot read the layer, whatever adata is
+    # First: a backed query cannot read the layer, whatever adata is
+    validate_layer_fits_memory_mode(layer, memory_mode)
     _check_adata(adata, 'query', memory_mode, layer)
     # The query must have every training gene, checked here so the message is the same in every memory mode
     # (backed's BackedAnnDataset.set_var_subset stays as a fallback for the dataset used on its own)
