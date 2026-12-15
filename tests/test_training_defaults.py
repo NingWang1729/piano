@@ -29,6 +29,7 @@ import pytest
 from scipy.sparse import csr_matrix
 import torch
 
+import piano.model
 from piano import Composer
 from piano.models.base_models import Etude, EtudeMuTheta
 from test_trainer import training_run
@@ -56,6 +57,20 @@ MODE_KWARGS = {
     'exact_scvi': {'mode': 'scvi', 'exact': True, 'batch_key': 'batch', 'random_seed': 0},
 }
 N_ANNEALING_EPOCHS = 400  # Composer default since 0.3.0 (scVI's); 200 before, as the CLIs' --n_annealing_epochs
+# The model classes of each mode, with the batch as their covariate (exact scVI needs a seed)
+MODEL_CLASSES = {
+    'piano': (piano.model.PIANO, {'categorical_covariate_keys': ['batch']}),
+    'scvi': (piano.model.SCVI, {'batch_key': 'batch'}),
+    'exact_scvi': (piano.model.SCVI, {'exact': True, 'batch_key': 'batch', 'random_seed': 0}),
+}
+# A tiny network on the CPU, uncompiled, for the tests of training defaults other than the network
+SMALL = {'n_hidden': 8, 'n_layers': 1, 'n_latent': 4, 'memory_mode': 'CPU', 'compile_model': False}
+SMALL_TRAINING = {'batch_size': SMALL_BATCH, 'accelerator': 'cpu'}
+
+
+def make_piano(**kwargs):
+    """Return a small PIANO model on make_adata() with the batch as its categorical covariate."""
+    return piano.model.PIANO(make_adata(), categorical_covariate_keys=['batch'], **SMALL, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -78,16 +93,17 @@ def warmup_weight(*args, **kwargs):
     return warmup_weight(*args, **kwargs)
 
 
-@pytest.mark.parametrize('mode', list(MODE_KWARGS))
-def test_default_network_is_3_layers_of_256_with_32_latent_dimensions(tmp_path, mode):
-    # In every mode (previously 4 x 512, with 32 latent dimensions in PIANO mode and 10 in scVI mode). batch_size is
-    # passed so the 300 cells give batches; only the network is left to its default. One epoch, for the latent's width
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH, max_epochs=1,
-                       deterministic=False, outdir=str(tmp_path), **MODE_KWARGS[mode])
-    assert {key: pianist.model_kwargs[key] for key in NETWORK} == NETWORK
-    pianist.run_pipeline()
-    assert (pianist.model.n_hidden, pianist.model.n_layers, pianist.model.latent_size) == (256, 3, 32)
-    assert pianist.get_latent_representation().shape == (300, 32)
+@pytest.mark.parametrize('mode', list(MODEL_CLASSES))
+def test_default_network_is_3_layers_of_256_with_32_latent_dimensions(mode):
+    # In every mode (previously 4 x 512, with 32 latent dimensions in PIANO mode and 10 in scVI mode). Only the network
+    # is left to its default. One epoch, for the latent's width
+    model_class, covariates = MODEL_CLASSES[mode]
+    model = model_class(make_adata(), memory_mode='CPU', compile_model=False, **covariates)
+    assert {key: model.settings[key] for key in ('n_hidden', 'n_layers', 'latent_size')} == {
+        'n_hidden': 256, 'n_layers': 3, 'latent_size': 32}
+    model.train(max_epochs=1, **SMALL_TRAINING)
+    assert (model.module.n_hidden, model.module.n_layers, model.module.latent_size) == (256, 3, 32)
+    assert np.asarray(model.get_latent_representation()).shape == (300, 32)
 
 
 @pytest.mark.parametrize('model_class', [Etude, EtudeMuTheta])
@@ -113,81 +129,77 @@ def test_saved_composer_keeps_its_network(tmp_path, mode):
         assert loaded.get_latent_representation(make_adata()).shape == (300, expected['latent_size'])
 
 
-def test_default_max_kld_weight_is_1(tmp_path):
+def test_default_max_kl_weight_is_1():
     # The annealing schedule itself is tested in test_training_schedule.py; here only the default maximum
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
-                       deterministic=False, outdir=str(tmp_path))
     # Previously 0.5 (0.25 before 0.2.0)
-    assert pianist.max_kld_weight == DEFAULTS['max_kld_weight']
+    assert make_piano().settings['max_kld_weight'] == DEFAULTS['max_kld_weight']
 
 
 @pytest.mark.parametrize('max_epochs, epoch, expected', [(50, 49, 0.1225), (200, 100, 0.25), (400, 300, 0.75)])
-def test_kl_weight_reaches_its_maximum_at_epoch_400_whatever_max_epochs(tmp_path, max_epochs, epoch, expected):
+def test_kl_weight_reaches_its_maximum_at_epoch_400_whatever_max_epochs(max_epochs, epoch, expected):
     # Before 0.2.0 the annealing ran over max_epochs, so 50 epochs reached the maximum; in 0.2.x it reached 0.5 at epoch 200
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
-                       max_epochs=max_epochs, deterministic=False, outdir=str(tmp_path))
-    assert pianist.n_annealing_epochs == N_ANNEALING_EPOCHS
-    weight = warmup_weight(epoch, 0, 10, pianist.min_kld_weight, pianist.max_kld_weight, pianist.n_annealing_epochs)
+    training = training_run(make_piano(), max_epochs=max_epochs, **SMALL_TRAINING).config.training
+    assert training.n_annealing_epochs == N_ANNEALING_EPOCHS
+    weight = warmup_weight(epoch, 0, 10, training.min_kld_weight, training.max_kld_weight, training.n_annealing_epochs)
     assert weight == pytest.approx(expected)
 
 
-def test_n_annealing_epochs_none_gives_the_default(tmp_path):
-    # None means the default schedule (400 epochs), no longer max_epochs
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
-                       max_epochs=50, n_annealing_epochs=None, deterministic=False, outdir=str(tmp_path))
-    assert pianist.n_annealing_epochs == N_ANNEALING_EPOCHS
+def test_kl_warm_up_left_out_gives_the_default():
+    # Leaving n_epochs_kl_warmup out means the default schedule (400 epochs), not max_epochs
+    run = training_run(make_piano(), max_epochs=50, plan_kwargs={'lr': 1e-3}, **SMALL_TRAINING)
+    assert run.config.training.n_annealing_epochs == N_ANNEALING_EPOCHS
 
 
-def test_default_adversary_weight_is_a_constant_05(tmp_path):
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       batch_size=SMALL_BATCH, deterministic=False, outdir=str(tmp_path))
+# The adversary weights given to PIANO, in one place
+ADVERSARY_WEIGHTS = {'min_adv_weight': 1.0, 'max_adv_weight': 1.0}
+
+
+def test_default_adversary_weight_is_a_constant_05():
+    settings = make_piano().settings
     # Previously 1 and 1; equal ends make the annealed weight constant (the schedule is tested in test_training_schedule.py)
-    assert (pianist.min_adv_weight, pianist.max_adv_weight) == (DEFAULTS['min_adv_weight'], DEFAULTS['max_adv_weight'])
+    assert (settings['min_adv_weight'], settings['max_adv_weight']) == (
+        DEFAULTS['min_adv_weight'], DEFAULTS['max_adv_weight'])
 
 
-def test_explicit_adversary_weights_are_kept(tmp_path):
-    # Users who relied on the old default pass it explicitly
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       batch_size=SMALL_BATCH, min_adv_weight=1.0, max_adv_weight=1.0, deterministic=False,
-                       outdir=str(tmp_path))
-    assert (pianist.min_adv_weight, pianist.max_adv_weight) == (1.0, 1.0)
+def test_explicit_adversary_weights_are_kept():
+    # Users who relied on the old default pass it explicitly; training gets them
+    training = training_run(make_piano(), max_epochs=1, plan_kwargs=ADVERSARY_WEIGHTS, **SMALL_TRAINING).config.training
+    assert (training.min_adv_weight, training.max_adv_weight) == (1.0, 1.0)
 
 
-def test_default_optimizer_settings(tmp_path):
+def test_default_optimizer_settings():
     # AdamW with lr 2e-4 (unchanged), torch's default eps (1e-8) and no weight decay
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
-                       deterministic=False, outdir=str(tmp_path))
-    pianist.prepare_data()
-    pianist.prepare_model()
+    run = training_run(make_piano(), **SMALL_TRAINING)
     from piano.core.training_plans import PianoTrainingPlan  # Here, so this file is collected where it does not exist
-    optimizer = PianoTrainingPlan(training_run(pianist), 'ref').optimizer()
+    optimizer = PianoTrainingPlan(run, 'ref').optimizer()
     settings = optimizer.param_groups[0]
     assert isinstance(optimizer, torch.optim.AdamW)
     assert (settings['lr'], settings['eps'], settings['weight_decay']) == (DEFAULTS['lr'], 1e-8, 0.0)
 
 
-def test_default_training_runs_50_epochs_and_ends_at_kl_weight_0125(tmp_path, capsys):
+def epoch_lines(capsys):
+    """The epoch lines that training printed ("Epoch n/N: ...")."""
+    return [line for line in capsys.readouterr().out.splitlines() if re.match(r'Epoch \d+/\d+: ', line)]
+
+
+def test_default_training_runs_50_epochs_and_ends_at_kl_weight_0125(capsys):
     # Previously 200 epochs, ending at KL weight 0.5; the KL annealing runs over a fixed 400 epochs, so the last
     # epoch's weight is about 1.0 * 50 / 400 (the weight printed is that of the epoch's last mini-batch)
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
-                       deterministic=False, outdir=str(tmp_path))
-    pianist.run_pipeline()
-    epoch_lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith('Epoch Total')]
-    assert len(epoch_lines) == DEFAULTS['max_epochs']
-    last_kl_weight = float(epoch_lines[-1].split('KLD weight:')[1].split(',')[0])
+    make_piano().train(**SMALL_TRAINING)
+    lines = epoch_lines(capsys)
+    assert len(lines) == DEFAULTS['max_epochs']
+    last_kl_weight = float(lines[-1].split('KLD weight:')[1].split(',')[0])
     assert last_kl_weight == pytest.approx(0.125, abs=1e-3)
 
 
 @pytest.mark.parametrize('early_stopping, expected_epochs', [(None, 4), (True, 2)])
-def test_default_trains_every_epoch_without_early_stopping(tmp_path, capsys, early_stopping, expected_epochs):
+def test_default_trains_every_epoch_without_early_stopping(capsys, early_stopping, expected_epochs):
     # min_delta is out of reach, so early stopping (patience 1) ends training after the first epoch without that gain;
     # previously the default did so too, like early_stopping=True still does
     kwargs = {} if early_stopping is None else {'early_stopping': early_stopping}
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH,
-                       max_epochs=4, min_delta=1e9, patience=1, deterministic=False, outdir=str(tmp_path), **kwargs)
-    pianist.run_pipeline()
-    epoch_lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith('Epoch Total')]
-    assert len(epoch_lines) == expected_epochs
+    make_piano().train(max_epochs=4, early_stopping_min_delta=1e9, early_stopping_patience=1, **SMALL_TRAINING,
+                       **kwargs)
+    assert len(epoch_lines(capsys)) == expected_epochs
 
 
 def test_default_batch_size_is_512(tmp_path):

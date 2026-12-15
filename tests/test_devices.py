@@ -288,7 +288,7 @@ def test_configure_training_before_a_model_builds_it_on_that_device():
     assert pianist.device == torch.device('cpu')
 
 
-# Creates a Composer and the two model classes with deterministic=True in a fresh interpreter (another test may have
+# Creates the two model classes with deterministic=True in a fresh interpreter (another test may have
 # initialized CUDA in the pytest process) and prints whether CUDA was initialized and the warnings, as JSON
 CREATE_WITHOUT_CUDA = """
 import json, sys, warnings
@@ -296,10 +296,9 @@ sys.path.insert(0, {tests_dir!r})
 import torch
 
 import piano.model
-from test_devices import make_composer, make_adata, SMALL_NETWORK
+from test_devices import make_adata, SMALL_NETWORK
 with warnings.catch_warnings(record=True) as record:
     warnings.simplefilter('always')
-    make_composer(deterministic=True)
     for model_class in (piano.model.SCVI, piano.model.PIANO):
         model_class(make_adata(), batch_key='batch', compile_model=False, deterministic=True, **SMALL_NETWORK)
 print(json.dumps({{'cuda_initialized': torch.cuda.is_initialized(), 'warnings': [str(w.message) for w in record]}}))
@@ -308,8 +307,8 @@ print(json.dumps({{'cuda_initialized': torch.cuda.is_initialized(), 'warnings': 
 
 @GPU
 def test_creation_does_not_initialize_cuda():
-    # Creating a Composer or a model class reads the requested device's type only, so CUDA stays uninitialized and a
-    # deterministic Composer does not warn that CUDA is already in use
+    # Creating a model class reads the requested device's type only, so CUDA stays uninitialized and a deterministic
+    # model does not warn that CUDA is already in use
     environment = {name: value for name, value in os.environ.items() if name != 'CUBLAS_WORKSPACE_CONFIG'}
     result = subprocess.run([sys.executable, '-c', CREATE_WITHOUT_CUDA.format(tests_dir=TESTS_DIR)], cwd=REPO_ROOT,
                             capture_output=True, text=True, timeout=600, env=environment)
@@ -415,21 +414,21 @@ def test_composer_device_cannot_be_assigned(no_gpu):
         pianist.device = 'cpu'
 
 
-def test_model_device_is_its_weights_device_and_cannot_be_assigned(no_gpu):
-    pianist = prepared_composer()
-    assert pianist.model.device == next(pianist.model.parameters()).device == torch.device('cpu')
+def test_network_device_is_its_weights_device_and_cannot_be_assigned(no_gpu):
+    network = make_model().module
+    assert network.device == next(network.parameters()).device == torch.device('cpu')
     with pytest.raises(AttributeError, match=re.escape('model.to(device)')):
-        pianist.model.device = 'cpu'
+        network.device = 'cpu'
 
 
 @GPU
-def test_composer_device_follows_its_models_weights():
-    # Moving the weights moves the Composer: there is no stored device to fall out of step
-    pianist = prepared_composer()
-    pianist.model.to('cpu')
-    assert (pianist.device, pianist.model.device) == (torch.device('cpu'), torch.device('cpu'))
-    pianist.model.to('cuda')
-    assert (pianist.device, pianist.model.device) == (current_gpu(), current_gpu())
+def test_model_device_follows_its_networks_weights():
+    # Moving the weights moves the model: there is no stored device to fall out of step
+    model = make_model()
+    model.module.to('cpu')
+    assert (model.device, model.module.device) == (torch.device('cpu'), torch.device('cpu'))
+    model.module.to('cuda')
+    assert (model.device, model.module.device) == (current_gpu(), current_gpu())
 
 
 # ---------------------------------------------------------------------------
@@ -629,14 +628,12 @@ def test_check_cpp_compiler_raises_without_a_compiler(device_rules, no_cpp_compi
 # these pass before the move too. Composer.load's message: test_save_load.py
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', list(CPU_FALLBACKS))
-def test_composer_fallback_message(memory_mode, no_gpu):
+def test_model_class_fallback_message(memory_mode, no_gpu):
     fallback = CPU_FALLBACKS[memory_mode]
     expected = (f"memory_mode='{memory_mode}' needs a CUDA GPU, but none is available: using "
                 f"memory_mode='{fallback}' on the CPU instead. Pass memory_mode='{fallback}' to use the CPU without "
                 "this warning.")
-    _, messages = recorded_messages(lambda: Composer(
-        make_adata(), mode='scvi', batch_key='batch', memory_mode=memory_mode, compile_model=False, outdir=None,
-        n_hidden=8, n_layers=1, latent_size=2, batch_size=32, max_epochs=1))
+    _, messages = recorded_messages(lambda: make_model(memory_mode))
     assert (UserWarning, expected) in messages
 
 

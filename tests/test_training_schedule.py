@@ -16,18 +16,23 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import dataclasses
+
 import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
 from piano.utils.data import TensorBatchSampler
 from test_trainer import training_run
 
 CLASS_SIZES = {'x': 200, 'y': 80, 'z': 20}  # Uneven, so a cap of 50 cells per class trims x and y but not z
 N_GENES = 50
+# A tiny network on the CPU, uncompiled
+SMALL = {'n_hidden': 8, 'n_layers': 1, 'n_latent': 4, 'memory_mode': 'CPU', 'compile_model': False}
 
 
 # ---------------------------------------------------------------------------
@@ -43,6 +48,19 @@ def make_adata(seed=0):
     adata = ad.AnnData(X=csr_matrix(rng.poisson(1.0, size=(len(cell_types), N_GENES)).astype(np.float32)), obs=obs)
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
     return adata
+
+
+def make_model(adata, **kwargs):
+    """Return a small PIANO model on adata (or a list of AnnDatas) with the batch as its categorical covariate."""
+    return piano.model.PIANO(adata, categorical_covariate_keys=['batch'], **SMALL, **kwargs)
+
+
+def with_drop_last(run, drop_last):
+    """
+    Return the training run run with the setting drop_last (PIANO's train() drops an epoch's last incomplete minibatch
+    by default): a core-level run of the training plan, with the settings build_config gives.
+    """
+    return dataclasses.replace(run, config=run.config.replace(drop_last=drop_last))
 
 
 def warmup_weight(*args, **kwargs):
@@ -68,13 +86,9 @@ def test_annealed_weight_stops_at_its_maximum(epoch, expected):
 def test_epoch_counts_follow_the_sampler(stratified, drop_last, expected):
     # n_batches drives annealing progress and n_samples turns summed losses into per-cell losses
     stratification = {'stratify_column': 'cell_type', 'samples_per_class': 50} if stratified else {}
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       batch_size=32, drop_last=drop_last, deterministic=False, **stratification)
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model(**pianist.model_kwargs)
+    run = with_drop_last(training_run(make_model(make_adata(), **stratification), batch_size=32), drop_last)
     from piano.core.training_plans import PianoTrainingPlan  # Here, so this file is collected where it does not exist
-    plan = PianoTrainingPlan(training_run(pianist), 'ref')
+    plan = PianoTrainingPlan(run, 'ref')
     setup = plan.setup()
     # Previously these came from the total cell count, so stratified epochs were counted as 300 cells
     assert (plan.n_batches, plan.n_cells) == expected
@@ -95,30 +109,46 @@ def test_sampler_yields_no_empty_batch(drop_last, expected):
     ({}, 20),
     ({'stratify_column': 'cell_type', 'samples_per_class': 5}, 5),
 ], ids=['all_cells', 'stratified'])
-def test_composer_without_batches_raises_when_created(stratification, n_cells_per_epoch, tmp_path):
-    # 20 cells (all of type x), or 5 with 5 per class, are fewer than one batch of 32, which drop_last=True drops.
+def test_training_without_batches_raises_before_training(stratification, n_cells_per_epoch):
+    # 20 cells (all of type x), or 5 with 5 per class, are fewer than one batch of 32, which PIANO drops.
     # Previously accepted until training, which failed with "ZeroDivisionError: division by zero" in the annealing schedule
+    model = make_model(make_adata()[:20].copy(), **stratification)
     with pytest.raises(ValueError, match=f'Training would have no batches: an epoch draws {n_cells_per_epoch} cells'):
-        Composer(make_adata()[:20].copy(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                 batch_size=32, drop_last=True, deterministic=False, outdir=str(tmp_path), **stratification)
+        model.train(max_epochs=1, batch_size=32, accelerator='cpu')
+    assert not model.is_trained
 
 
-def test_stratified_classes_are_counted_across_anndatas(tmp_path):
+def test_stratified_classes_are_counted_across_anndatas():
     # Two AnnDatas with 3 cells of type x each: the training dataset has one class of 6 cells, so 5 per class gives
     # 5 cells, fewer than a batch of 6 (counting each AnnData's class on its own would give 3 + 3 = 6 cells, one batch)
+    model = make_model([make_adata()[:3].copy(), make_adata(seed=1)[:3].copy()], stratify_column='cell_type',
+                       samples_per_class=5)
     with pytest.raises(ValueError, match='Training would have no batches: an epoch draws 5 cells'):
-        Composer([make_adata()[:3].copy(), make_adata(seed=1)[:3].copy()], memory_mode='CPU', compile_model=False,
-                 categorical_covariate_keys=['batch'], batch_size=6, drop_last=True, deterministic=False,
-                 stratify_column='cell_type', samples_per_class=5, outdir=str(tmp_path))
+        model.train(max_epochs=1, batch_size=6, accelerator='cpu')
 
 
-@pytest.mark.parametrize('n_cells, drop_last', [(32, True), (20, False)])
-def test_composer_with_one_batch_trains(n_cells, drop_last, tmp_path):
-    # Exactly one full batch, or one incomplete batch that drop_last=False keeps
-    pianist = Composer(make_adata()[:n_cells].copy(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       batch_size=32, max_epochs=1, drop_last=drop_last, deterministic=False, outdir=str(tmp_path))
-    pianist.run_pipeline()
-    assert pianist.trained_model
+def test_model_with_one_batch_trains():
+    # Exactly one full batch
+    model = make_model(make_adata()[:32].copy())
+    model.train(max_epochs=1, batch_size=32, accelerator='cpu')
+    assert model.is_trained
+
+
+def test_one_incomplete_batch_that_drop_last_false_keeps_trains():
+    # The core training loop with drop_last=False keeps the one incomplete batch of 20 cells and trains on it. PIANO
+    # itself refuses a batch of 32 for 20 cells, so the run is captured with a batch of 16 and given 32
+    from piano.core.trainer import Trainer  # Here, so this file is collected where the module does not exist
+    from piano.core.training_plans import PianoTrainingPlan
+    model = make_model(make_adata()[:20].copy())
+    run = training_run(model, max_epochs=1, batch_size=16, accelerator='cpu')
+    run = dataclasses.replace(run, config=run.config.replace(batch_size=32, drop_last=False))
+    before = {name: weights.clone() for name, weights in run.network.state_dict().items()}
+
+    trainer = Trainer(run, PianoTrainingPlan, 'ref')
+    trainer.fit()
+
+    assert trainer.plan.n_batches == 1
+    assert any(not torch.equal(weights, before[name]) for name, weights in run.network.state_dict().items())
 
 
 @pytest.mark.parametrize('epoch, batch_idx', [(0, 0), (0, 5), (3, 0)])
@@ -129,15 +159,17 @@ def test_no_annealing_epochs_gives_maximum_weight_from_the_start(epoch, batch_id
     assert weight == 0.25
 
 
-def test_training_without_annealing_uses_maximum_weights(tmp_path, capsys):
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       batch_size=32, max_epochs=1, n_annealing_epochs=0, n_adv_annealing_epochs=0, max_kld_weight=0.25,
-                       min_adv_weight=0.0, max_adv_weight=1.0, deterministic=False, outdir=str(tmp_path))
-    pianist.run_pipeline()
+def test_training_without_annealing_uses_maximum_weights(capsys):
+    model = make_model(make_adata())
+    model.train(max_epochs=1, batch_size=32, accelerator='cpu',
+                plan_kwargs={'n_epochs_kl_warmup': 0, 'max_kl_weight': 0.25, 'n_adv_annealing_epochs': 0,
+                             'min_adv_weight': 0.0, 'max_adv_weight': 1.0})
     assert 'KLD weight: 0.250000, ADV weight: 1.000000' in capsys.readouterr().out
 
 
-def test_negative_annealing_epochs_raise_when_composer_is_created():
+def test_negative_annealing_epochs_raise_before_training():
     # Previously accepted silently, giving weights outside the range from min to max weight
+    model = make_model(make_adata())
     with pytest.raises(ValueError, match='n_annealing_epochs must be 0'):
-        Composer(make_adata(), memory_mode='CPU', compile_model=False, deterministic=False, n_annealing_epochs=-1)
+        model.train(max_epochs=1, batch_size=32, accelerator='cpu', plan_kwargs={'n_epochs_kl_warmup': -1})
+    assert not model.is_trained

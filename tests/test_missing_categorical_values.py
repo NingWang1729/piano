@@ -25,12 +25,18 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+import piano.model
 from piano import Composer
+from piano.core.config import build_config
 from piano.core.inference import query_dataset
+from piano.core.training_data import encode_covariates
+from piano.utils.covariates import encode_categorical_covariates
+from settings_helpers import config_arguments
+from test_count_storage import accelerator, training_config, training_dataset
 
 N_CELLS = 40
 N_GENES = 20
-SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'latent_size': 8}  # Fast to train; the encoding is what is tested
+SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 8}  # Fast to train; the encoding is what is tested
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 MEMORY_MODES = ['CPU', 'SparseCPU', 'backed', pytest.param('GPU', marks=GPU), pytest.param('SparseGPU', marks=GPU)]
 
@@ -47,7 +53,7 @@ LABELED = np.array(['a', 'b', 'a', 'b'], dtype=object)  # A column without missi
 
 
 # ---------------------------------------------------------------------------
-# Helpers: small counts whose obs holds the given categorical columns, and a Composer that encodes them
+# Helpers: small counts whose obs holds the given categorical columns, a model on them, and their encodings
 # ---------------------------------------------------------------------------
 def make_adata(columns, seed=0):
     """A small count matrix whose obs holds the given columns, each cycle of values repeated to N_CELLS values."""
@@ -67,11 +73,29 @@ def read_backed(adata, path):
     return ad.read_h5ad(path, backed='r')
 
 
+def make_model(adata, memory_mode='CPU', keys=('batch',)):
+    """A small uncompiled PIANO model on adata; creating it runs the checks, not training."""
+    return piano.model.PIANO(adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=list(keys),
+                             **SMALL_MODEL)
+
+
+def make_config(adatas, keys=('batch',)):
+    """The Config of a PIANO-mode model on the AnnDatas adatas with the categorical covariates keys."""
+    n_cells = sum(adata.n_obs for adata in adatas)
+    return build_config(n_cells, **config_arguments(categorical_covariate_keys=list(keys)))[0]
+
+
+def encode(adatas, keys=('batch',)):
+    """The encodings of the AnnDatas adatas' categorical covariates keys, as a model on them gets them."""
+    return encode_covariates(adatas, make_config(adatas, keys), encode_categorical_covariates)
+
+
 def make_composer(adata, outdir, memory_mode='CPU', keys=('batch',), unlabeled='Unknown'):
+    # Only for a custom unlabeled value, which the model classes do not take (these tests go with that setting)
     return Composer(
         adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=list(keys),
         unlabeled=unlabeled, max_epochs=1, batch_size=16, early_stopping=False, deterministic=False,
-        outdir=str(outdir), **SMALL_MODEL,
+        outdir=str(outdir), n_hidden=16, n_layers=1, latent_size=8,
     )
 
 
@@ -85,16 +109,18 @@ def make_encoded_composer(adata, outdir, memory_mode='CPU', unlabeled='Unknown')
     return composer
 
 
-def build_query_adataset(composer, adata, memory_mode):
+def make_model_quietly(adata, memory_mode='CPU', keys=('batch',)):
+    """make_model, without the missing values' warnings (tested below), which are not what these tests check."""
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        return query_dataset(adata, memory_mode, composer._config, composer._encodings)
+        return make_model(adata, memory_mode, keys)
 
 
-def build_training_adataset(composer, memory_mode):
-    # The dataset of the Composer's training AnnDatas in memory_mode that its latents without adata run on: a new one,
-    # since no prepare_data() kept one
-    return composer._data.inference_dataset(memory_mode, composer._config, composer._encodings)
+def build_query_adataset(train, query, memory_mode):
+    """The dataset of query in memory_mode with the settings and encodings of a model on the AnnData train."""
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        return query_dataset(query, memory_mode, training_config([train], memory_mode), encode([train]))
 
 
 def assert_encoding_has_only_labels(encoding, values, unlabeled='Unknown'):
@@ -124,7 +150,7 @@ def missing_value_warnings(caught, column):
 
 
 # ---------------------------------------------------------------------------
-# A column with no labeled values (only missing or unlabeled) across all training AnnDatas raises at Composer creation
+# A column with no labeled values (only missing or unlabeled) across all training AnnDatas raises at model creation
 # ---------------------------------------------------------------------------
 NO_LABELS = {
     'unknown': np.array(['Unknown'], dtype=object),
@@ -146,11 +172,11 @@ def assert_raises_no_labels(make, column='batch'):
 
 
 @pytest.mark.parametrize('values', NO_LABELS.values(), ids=NO_LABELS.keys())
-def test_column_without_labels_raises_when_composer_is_created(values, tmp_path):
-    # Previously no error at creation: an all-'Unknown' column failed in run_pipeline with a bare AssertionError from
+def test_column_without_labels_raises_when_the_model_is_created(values):
+    # Previously no error at creation: an all-'Unknown' column failed in training with a bare AssertionError from
     # encode_categorical_covariates, and missing values trained as the categories 'nan', 'None' or '<NA>'
     adata = make_adata({'batch': values, 'donor': LABELED})
-    assert_raises_no_labels(lambda: make_composer(adata, tmp_path, keys=('donor', 'batch')))
+    assert_raises_no_labels(lambda: make_model(adata, keys=('donor', 'batch')))
 
 
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
@@ -159,25 +185,25 @@ def test_column_without_labels_raises_in_every_memory_mode(memory_mode, tmp_path
     adata = make_adata({'batch': NO_LABELS['category_nan_and_unknown']})
     if memory_mode == 'backed':
         adata = read_backed(adata, tmp_path / 'adata.h5ad')
-    assert_raises_no_labels(lambda: make_composer(adata, tmp_path, memory_mode))
+    assert_raises_no_labels(lambda: make_model(adata, memory_mode))
 
 
-def test_column_without_labels_in_any_training_adata_raises(tmp_path):
+def test_column_without_labels_in_any_training_adata_raises():
     # Previously no error at creation. Labels are looked for across all training AnnDatas: neither of these has one
     first = make_adata({'batch': NO_LABELS['float_nan']}, seed=0)
     second = make_adata({'batch': NO_LABELS['unknown']}, seed=1)
-    assert_raises_no_labels(lambda: make_composer([first, second], tmp_path))
+    assert_raises_no_labels(lambda: make_model([first, second]))
 
 
-def test_column_with_labels_in_another_training_adata_is_encoded(tmp_path):
+def test_column_with_labels_in_another_training_adata_is_encoded():
     # Previously the missing cells of the first AnnData were encoded as a 'nan' category. A label in any training
     # AnnData is enough: the cells without one, in either AnnData, are encoded as unlabeled (all zeros)
     first = make_adata({'batch': NO_LABELS['nan_and_unknown']}, seed=0)
     second = make_adata({'batch': MISSING_KINDS['object_none']}, seed=1)
-    composer = make_encoded_composer([first, second], tmp_path)
-    assert set(composer.obs_encoding_dict['batch']) == {'Unknown', 'a', 'b'}
+    make_model_quietly([first, second])
+    assert set(encode([first, second]).categorical['batch']) == {'Unknown', 'a', 'b'}
 
-    aug_data = build_training_adataset(composer, 'CPU').datasets[0].aug_data.cpu().numpy()
+    aug_data = training_dataset([first, second], 'CPU').datasets[0].aug_data.cpu().numpy()
     assert (aug_data == 0).all()
 
 
@@ -189,15 +215,15 @@ def test_custom_unlabeled_value_counts_as_no_label(tmp_path):
     labeled = make_adata({'batch': np.array([np.nan, 'NA', 'Unknown'], dtype=object)})
     composer = make_encoded_composer(labeled, tmp_path, unlabeled='NA')
     assert set(composer.obs_encoding_dict['batch']) == {'NA', 'Unknown'}
+    # 'Unknown' alone is a label then
+    make_composer(make_adata({'batch': NO_LABELS['unknown']}), tmp_path, unlabeled='NA')
 
 
-def test_column_with_labels_in_one_training_adata_is_accepted(tmp_path):
-    # Coverage: one labeled value in any training AnnData is enough, also when it is the default unlabeled value
-    # 'Unknown' and the Composer's unlabeled value is another one
+def test_column_with_labels_in_one_training_adata_is_accepted():
+    # Coverage: one labeled value in any training AnnData is enough
     first = make_adata({'batch': NO_LABELS['unknown']}, seed=0)
     second = make_adata({'batch': LABELED}, seed=1)
-    make_composer([first, second], tmp_path)
-    make_composer(first, tmp_path, unlabeled='NA')
+    make_model([first, second])
 
 
 # ---------------------------------------------------------------------------
@@ -211,23 +237,23 @@ def test_missing_values_encoded_as_unlabeled(memory_mode, kind, tmp_path):
     train, query = make_adata({'batch': MISSING_KINDS[kind]}, seed=0), make_adata({'batch': MISSING_KINDS[kind]}, seed=1)
     if memory_mode == 'backed':
         train, query = read_backed(train, tmp_path / 'train.h5ad'), read_backed(query, tmp_path / 'query.h5ad')
-    composer = make_encoded_composer(train, tmp_path, memory_mode)
-    encoding = composer.obs_encoding_dict['batch']
+    make_model_quietly(train, memory_mode)
+    encoding = encode([train]).categorical['batch']
     assert_encoding_has_only_labels(encoding, train.obs['batch'])
 
-    assert_missing_cells_are_zeros(build_training_adataset(composer, memory_mode), encoding)
-    assert_missing_cells_are_zeros(build_query_adataset(composer, query, memory_mode), encoding)
+    assert_missing_cells_are_zeros(training_dataset([train], memory_mode), encoding)
+    assert_missing_cells_are_zeros(build_query_adataset(train, query, memory_mode), encoding)
 
 
 @pytest.mark.parametrize('kind', ['float_nan', 'object_none', 'string_na', 'category_nan'])
-def test_query_missing_values_without_missing_training_values(kind, tmp_path):
+def test_query_missing_values_without_missing_training_values(kind):
     # Previously a bare KeyError ('nan', 'None' or '<NA>') when building the query dataset: training had no such category.
     # One memory mode is enough: every dataset looks cells up the same way (AnnDataset._get_categorical_augmented_matrix)
     labels = np.array([1.0, 2.0]) if kind == 'float_nan' else LABELED
-    composer = make_encoded_composer(make_adata({'batch': labels}), tmp_path)
-    encoding = composer.obs_encoding_dict['batch']
+    train = make_adata({'batch': labels})
+    encoding = encode([train]).categorical['batch']
     assert_missing_cells_are_zeros(
-        build_query_adataset(composer, make_adata({'batch': MISSING_KINDS[kind]}, seed=1), 'CPU'), encoding,
+        build_query_adataset(train, make_adata({'batch': MISSING_KINDS[kind]}, seed=1), 'CPU'), encoding,
     )
 
 
@@ -239,22 +265,22 @@ def test_missing_values_encoded_as_custom_unlabeled_value(tmp_path):
     encoding = composer.obs_encoding_dict['batch']
     assert set(encoding) == {'NA', 'a', 'b'}
 
-    aug_data = build_training_adataset(composer, 'CPU').aug_data.cpu().numpy()
+    # The dataset of the Composer's training AnnData that its latents without adata run on
+    aug_data = composer._data.inference_dataset('CPU', composer._config, composer._encodings).aug_data.cpu().numpy()
     values = composer.adata[0].obs['batch']
     assert (aug_data[values.isna().to_numpy()] == 0).all()
     assert (aug_data[(values == 'NA').to_numpy()] == 0).all()
 
 
-def test_literal_missing_value_strings_stay_categories(tmp_path):
+def test_literal_missing_value_strings_stay_categories():
     # Coverage: only true missing values are unlabeled; the strings 'nan', 'None' and '<NA>' are ordinary labels
-    composer = make_encoded_composer(
-        make_adata({'batch': np.array(['nan', 'None', '<NA>', np.nan], dtype=object)}), tmp_path,
-    )
-    assert set(composer.obs_encoding_dict['batch']) == {'Unknown', 'nan', 'None', '<NA>'}
+    adata = make_adata({'batch': np.array(['nan', 'None', '<NA>', np.nan], dtype=object)})
+    make_model_quietly(adata)
+    assert set(encode([adata]).categorical['batch']) == {'Unknown', 'nan', 'None', '<NA>'}
 
 
 # ---------------------------------------------------------------------------
-# Missing values warn once per column, with the number of cells: training data at Composer creation, query data in
+# Missing values warn once per column, with the number of cells: training data at model creation, query data in
 # get_latent_representation and get_counterfactual. The warnings read only obs, so one memory mode is enough
 # ---------------------------------------------------------------------------
 def assert_warns_once(caught, column, index, n_missing):
@@ -267,74 +293,72 @@ def assert_warns_once(caught, column, index, n_missing):
     assert found[0].filename == __file__
 
 
-def test_missing_training_values_warn_once_per_column_when_composer_is_created(tmp_path):
+def test_missing_training_values_warn_once_per_column_when_the_model_is_created():
     # Previously no warning. 'batch' has 10 missing cells in adata 0 and 'donor' 20 in adata 1
     first = make_adata({'batch': MISSING_KINDS['float_nan'], 'donor': LABELED}, seed=0)
     second = make_adata({'batch': LABELED, 'donor': MISSING_KINDS['object_none_and_nan']}, seed=1)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
-        make_composer([first, second], tmp_path, keys=('batch', 'donor'))
+        make_model([first, second], keys=('batch', 'donor'))
     assert_warns_once(caught, 'batch', 0, 10)
     assert_warns_once(caught, 'donor', 1, 20)
 
 
-def test_columns_without_missing_values_do_not_warn(tmp_path):
+def test_columns_without_missing_values_do_not_warn():
     # Coverage: cells holding the unlabeled value itself are not missing values
     adata = make_adata({'batch': LABELED, 'donor': np.array(['a', 'Unknown'], dtype=object)})
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
-        make_composer(adata, tmp_path, keys=('batch', 'donor'))
+        make_model(adata, keys=('batch', 'donor'))
     assert not missing_value_warnings(caught, 'batch') + missing_value_warnings(caught, 'donor')
 
 
+TRAINING_COLUMNS = {'batch': MISSING_KINDS['object_none'], 'donor': LABELED}
+
+
 @pytest.fixture(scope='module')
-def trained_pianist(tmp_path_factory):
-    # One CPU epoch on training data with missing values (cheap end-to-end check); the model and logs go to pytest's
-    # temporary folder, not next to the data
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        pianist = make_composer(
-            make_adata({'batch': MISSING_KINDS['object_none'], 'donor': LABELED}), tmp_path_factory.mktemp('trained'),
-            keys=('batch', 'donor'),
-        )
-        pianist.run_pipeline()
-    return pianist
+def trained_model():
+    # One CPU epoch on training data with missing values (cheap end-to-end check)
+    model = make_model_quietly(make_adata(TRAINING_COLUMNS), keys=('batch', 'donor'))
+    model.train(max_epochs=1, batch_size=16, accelerator=accelerator('CPU'))
+    return model
 
 
-def test_training_with_missing_values_runs_end_to_end(trained_pianist):
-    # Previously trained with a 'None' category; now the missing cells are unlabeled
-    assert set(trained_pianist.obs_encoding_dict['batch']) == {'Unknown', 'a', 'b'}
+def test_training_with_missing_values_runs_end_to_end(trained_model):
+    # Previously trained with a 'None' category; now the missing cells are unlabeled. The encodings of the training
+    # cells (as the model builds them) hold only the labels and 'Unknown'
+    assert set(encode([make_adata(TRAINING_COLUMNS)], ('batch', 'donor')).categorical['batch']) == {'Unknown', 'a', 'b'}
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         query = make_adata({'batch': MISSING_KINDS['object_none_and_nan'], 'donor': LABELED}, seed=2)
-        assert np.isfinite(trained_pianist.get_latent_representation()).all()
-        assert np.isfinite(trained_pianist.get_latent_representation(query)).all()
-        assert np.isfinite(trained_pianist.get_counterfactual(query, covariates=None)).all()
+        assert np.isfinite(trained_model.get_latent_representation()).all()
+        assert np.isfinite(trained_model.get_latent_representation(query)).all()
+        assert np.isfinite(trained_model.get_counterfactual(query, covariates=None)).all()
 
 
 QUERY_METHODS = {
-    'latent': lambda pianist, query: pianist.get_latent_representation(adata=query),
-    'counterfactual': lambda pianist, query: pianist.get_counterfactual(adata=query, covariates='marginal'),
+    'latent': lambda model, query: model.get_latent_representation(adata=query),
+    'counterfactual': lambda model, query: model.get_counterfactual(adata=query, covariates='marginal'),
 }
 
 
 @pytest.mark.parametrize('method', QUERY_METHODS.values(), ids=QUERY_METHODS.keys())
-def test_missing_query_values_warn_once_per_column_per_call(trained_pianist, method):
+def test_missing_query_values_warn_once_per_column_per_call(trained_model, method):
     # Previously no warning. 'batch' has 10 missing cells and 'donor' none; each call warns again
     query = make_adata({'batch': MISSING_KINDS['object_none'], 'donor': LABELED}, seed=3)
     for _ in range(2):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
-            method(trained_pianist, query)
+            method(trained_model, query)
         assert_warns_once(caught, 'batch', 'query', 10)
         assert not missing_value_warnings(caught, 'donor')
 
 
 @pytest.mark.parametrize('method', QUERY_METHODS.values(), ids=QUERY_METHODS.keys())
-def test_query_without_missing_values_does_not_warn(trained_pianist, method):
+def test_query_without_missing_values_does_not_warn(trained_model, method):
     # Coverage: unlabeled query cells are not missing values
     query = make_adata({'batch': np.array(['a', 'Unknown'], dtype=object), 'donor': LABELED}, seed=4)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
-        method(trained_pianist, query)
+        method(trained_model, query)
     assert not missing_value_warnings(caught, 'batch') + missing_value_warnings(caught, 'donor')

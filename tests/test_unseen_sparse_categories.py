@@ -23,14 +23,12 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
-import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
 
 N_CELLS = 200
 N_GENES = 50
-GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 UNSEEN = 'not seen in training'  # Every unseen-category warning and error says this
 
 
@@ -65,32 +63,29 @@ def make_query(column='drug', unseen=(('C', 30),), **kwargs):
     return query
 
 
-def train(adatas, outdir, sparse_continuous_covariate_keys=(('drug', 'dose'),)):
+def train(adatas, sparse_continuous_covariate_keys=(('drug', 'dose'),)):
     # One epoch in SparseCPU mode, the only mode with sparse continuous covariates; not deterministic, which needs
     # CUBLAS_WORKSPACE_CONFIG on GPU nodes and would stay on for later tests
-    pianist = Composer(
-        adatas, memory_mode='SparseCPU', compile_model=False,
+    model = piano.model.PIANO(
+        adatas, memory_mode='SparseCPU', compile_model=False, n_hidden=16, n_layers=1, n_latent=8,
         categorical_covariate_keys=['batch'], continuous_covariate_keys=['age'],
         sparse_continuous_covariate_keys=list(sparse_continuous_covariate_keys),
-        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=outdir,
     )
-    pianist.run_pipeline()
-    return pianist
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
+    return model
 
 
 @pytest.fixture(scope='module')
-def pianist(tmp_path_factory):
+def model():
     """Trained with drug A or B."""
-    return train(make_adata(), str(tmp_path_factory.mktemp('unseen_sparse')))
+    return train(make_adata())
 
 
 @pytest.fixture(scope='module')
-def pianist_two_sparse(tmp_path_factory):
+def model_two_sparse():
     """Trained with drug A or B and perturbed gene X or Y."""
-    return train(
-        make_adata(perturbed_genes=('X', 'Y')), str(tmp_path_factory.mktemp('unseen_two_sparse')),
-        sparse_continuous_covariate_keys=[('drug', 'dose'), ('gene', 'level')],
-    )
+    return train(make_adata(perturbed_genes=('X', 'Y')),
+                 sparse_continuous_covariate_keys=[('drug', 'dose'), ('gene', 'level')])
 
 
 def unseen_warnings(function, *args, **kwargs):
@@ -173,43 +168,36 @@ def test_get_unseen_values_matches_dataset_encoding():
 
 
 # ---------------------------------------------------------------------------
-# get_latent_representation warns, once per call and column, in every memory mode, and returns the latents
+# get_latent_representation warns, once per call and column, and returns the latents (only SparseCPU mode reads
+# sparse continuous covariates, so the model classes take no other memory mode for these models)
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('memory_mode', [
-    'SparseCPU', 'CPU', 'backed', pytest.param('GPU', marks=GPU), pytest.param('SparseGPU', marks=GPU),
-])
-def test_latent_representation_warns_for_unseen_category(pianist, memory_mode, tmp_path):
-    query = make_query()
-    if memory_mode == 'backed':
-        # Backed mode needs the query on disk; written to tmp_path only
-        query.write_h5ad(tmp_path / 'query.h5ad')
-        query = ad.read_h5ad(tmp_path / 'query.h5ad', backed='r')
-    latent, messages = unseen_warnings(pianist.get_latent_representation, query, memory_mode=memory_mode)
+def test_latent_representation_warns_for_unseen_category(model):
+    latent, messages = unseen_warnings(model.get_latent_representation, make_query())
     assert len(messages) == 1
     assert_names_unseen(messages[0], 'drug', [("'C'", 30)])
     assert_latent_wording(messages[0])
     assert latent.shape[0] == N_CELLS
 
 
-def test_latent_representation_names_every_unseen_value(pianist):
-    _, messages = unseen_warnings(pianist.get_latent_representation, make_query(unseen=(('D', 20), ('C', 30))))
+def test_latent_representation_names_every_unseen_value(model):
+    _, messages = unseen_warnings(model.get_latent_representation, make_query(unseen=(('D', 20), ('C', 30))))
     assert len(messages) == 1
     assert_names_unseen(messages[0], 'drug', [("'C'", 30), ("'D'", 20)])
 
 
 @pytest.mark.parametrize('missing', [np.nan, None], ids=['nan', 'none'])
-def test_latent_representation_reports_missing_category(pianist, missing):
+def test_latent_representation_reports_missing_category(model, missing):
     # Missing categories are zeroed like any unseen value, so they are reported too
-    _, messages = unseen_warnings(pianist.get_latent_representation, make_query(unseen=((missing, 20),)))
+    _, messages = unseen_warnings(model.get_latent_representation, make_query(unseen=((missing, 20),)))
     assert len(messages) == 1
     assert_names_unseen(messages[0], 'drug', [('NaN (missing)', 20)])
 
 
-def test_latent_representation_warns_once_per_column(pianist_two_sparse):
+def test_latent_representation_warns_once_per_column(model_two_sparse):
     query = make_query(unseen=(('C', 30),), perturbed_genes=('X', 'Y'))
     query.obs['gene'] = query.obs['gene'].astype(object)
     query.obs.iloc[:40, query.obs.columns.get_loc('gene')] = 'Z'
-    _, messages = unseen_warnings(pianist_two_sparse.get_latent_representation, query)
+    _, messages = unseen_warnings(model_two_sparse.get_latent_representation, query)
     assert len(messages) == 2
     drug_message, = [message for message in messages if "'drug'" in message]
     gene_message, = [message for message in messages if "'gene'" in message]
@@ -217,51 +205,51 @@ def test_latent_representation_warns_once_per_column(pianist_two_sparse):
     assert_names_unseen(gene_message, 'gene', [("'Z'", 40)])
 
 
-def test_latent_representation_warns_on_every_call(pianist):
+def test_latent_representation_warns_on_every_call(model):
     # Each query may differ, so the warning is not deduplicated
     query = make_query()
     for _ in range(2):
-        _, messages = unseen_warnings(pianist.get_latent_representation, query)
+        _, messages = unseen_warnings(model.get_latent_representation, query)
         assert len(messages) == 1
 
 
-def test_str_query_category_of_int_training_category_is_unseen(tmp_path):
+def test_str_query_category_of_int_training_category_is_unseen():
     # Training int 1 and query str '1' are different keys of the sparse encoding, so the query cells are zeroed and
     # reported as unseen; normalising keys (e.g. to str) is left for later
-    pianist = train(make_adata(drugs=(1, 2)), str(tmp_path))
+    model = train(make_adata(drugs=(1, 2)))
     query = make_adata(seed=1, drugs=(1, 2))
     n_ones = int((query.obs['drug'] == 1).sum())
     query.obs['drug'] = query.obs['drug'].astype(str)
-    _, messages = unseen_warnings(pianist.get_latent_representation, query)
+    _, messages = unseen_warnings(model.get_latent_representation, query)
     assert len(messages) == 1
     assert_names_unseen(messages[0], 'drug', [("'1'", n_ones), ("'2'", N_CELLS - n_ones)])
 
 
 @pytest.mark.parametrize('query', [False, True], ids=['training', 'seen_query'])
-def test_latent_representation_seen_categories_do_not_warn(pianist, query):
+def test_latent_representation_seen_categories_do_not_warn(model, query):
     # Coverage (passes on master): no unseen-category warning for the training data or a query of seen categories
     adata = make_adata(seed=1) if query else None
-    _, messages = unseen_warnings(pianist.get_latent_representation, adata)
+    _, messages = unseen_warnings(model.get_latent_representation, adata)
     assert messages == []
 
 
-def test_query_seen_across_training_adatas_does_not_warn(tmp_path):
+def test_query_seen_across_training_adatas_does_not_warn():
     # Coverage (passes on master): categories are seen if any training AnnData has them
-    pianist = train([make_adata(seed=0, drugs=('A',)), make_adata(seed=2, drugs=('B',))], str(tmp_path))
-    _, messages = unseen_warnings(pianist.get_latent_representation, make_adata(seed=1))
+    model = train([make_adata(seed=0, drugs=('A',)), make_adata(seed=2, drugs=('B',))])
+    _, messages = unseen_warnings(model.get_latent_representation, make_adata(seed=1))
     assert messages == []
 
 
-def test_query_with_int_categories_as_floats_does_not_warn(tmp_path):
+def test_query_with_int_categories_as_floats_does_not_warn():
     # Coverage (passes on master): float 1.0 is the same key as int 1 in the sparse encoding, so it is seen
-    pianist = train(make_adata(drugs=(1, 2)), str(tmp_path))
+    model = train(make_adata(drugs=(1, 2)))
     query = make_adata(seed=1, drugs=(1, 2))
     query.obs['drug'] = query.obs['drug'].astype(float)
-    _, messages = unseen_warnings(pianist.get_latent_representation, query)
+    _, messages = unseen_warnings(model.get_latent_representation, query)
     assert messages == []
 
 
-def test_latent_representation_query_without_category_column_raises(pianist):
+def test_latent_representation_query_without_category_column_raises(model):
     # A query without the category column gets the missing-column error of the sparse continuous covariate checks,
     # with no unseen-category warning first
     query = make_adata(seed=1)
@@ -269,7 +257,7 @@ def test_latent_representation_query_without_category_column_raises(pianist):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         with pytest.raises(ValueError, match=r"adata query\.obs has no column 'drug'"):
-            pianist.get_latent_representation(query, memory_mode='CPU')
+            model.get_latent_representation(query)
     assert not [warning for warning in caught if UNSEEN in str(warning.message)]
 
 
@@ -277,41 +265,41 @@ def test_latent_representation_query_without_category_column_raises(pianist):
 # get_counterfactual raises when the cells' own unseen category would be decoded, and warns when it is replaced
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('covariates', [None, 'marginal', {'batch': 'a'}], ids=['reconstruction', 'marginal', 'batch'])
-def test_counterfactual_using_unseen_category_raises(pianist, covariates):
+def test_counterfactual_using_unseen_category_raises(model, covariates):
     # 'marginal' averages the categorical covariates only and keeps each cell's own sparse covariate, so it raises too
-    message = raised_unseen_error(pianist.get_counterfactual, make_query(), covariates=covariates)
+    message = raised_unseen_error(model.get_counterfactual, make_query(), covariates=covariates)
     assert_names_unseen(message, 'drug', [("'C'", 30)])
     assert "{'drug': {}}" in message  # The fix: replace the covariate
     assert 'latent' not in message  # Wording that fits get_counterfactual (design review)
 
 
-def test_counterfactual_default_covariates_raise(pianist):
+def test_counterfactual_default_covariates_raise(model):
     # Mostly repeats test_counterfactual_using_unseen_category_raises[marginal]; kept to check that the default call,
     # whose covariates are still 'marginal', now raises for such queries
-    message = raised_unseen_error(pianist.get_counterfactual, make_query())
+    message = raised_unseen_error(model.get_counterfactual, make_query())
     assert_names_unseen(message, 'drug', [("'C'", 30)])
 
 
-def test_counterfactual_raises_only_for_kept_columns(pianist_two_sparse):
+def test_counterfactual_raises_only_for_kept_columns(model_two_sparse):
     # Replacing the drug leaves the unseen perturbed gene in use, so the error names the gene only
     query = make_query(unseen=(('C', 30),), perturbed_genes=('X', 'Y'))
     query.obs['gene'] = query.obs['gene'].astype(object)
     query.obs.iloc[:40, query.obs.columns.get_loc('gene')] = 'Z'
-    message = raised_unseen_error(pianist_two_sparse.get_counterfactual, query, covariates={'drug': {'A': 1.0}})
+    message = raised_unseen_error(model_two_sparse.get_counterfactual, query, covariates={'drug': {'A': 1.0}})
     assert_names_unseen(message, 'gene', [("'Z'", 40)])
     assert "'drug'" not in message
 
     # Replacing both only warns, once per column
     counts, messages = unseen_warnings(
-        pianist_two_sparse.get_counterfactual, query, covariates={'drug': {'A': 1.0}, 'gene': {}},
+        model_two_sparse.get_counterfactual, query, covariates={'drug': {'A': 1.0}, 'gene': {}},
     )
     assert len(messages) == 2
     assert counts.shape == (N_CELLS, N_GENES)
 
 
 @pytest.mark.parametrize('replacement', [{'A': 1.0}, {}, None], ids=['value', 'empty', 'none'])
-def test_counterfactual_replacing_unseen_category_warns(pianist, replacement):
-    counts, messages = unseen_warnings(pianist.get_counterfactual, make_query(), covariates={'drug': replacement})
+def test_counterfactual_replacing_unseen_category_warns(model, replacement):
+    counts, messages = unseen_warnings(model.get_counterfactual, make_query(), covariates={'drug': replacement})
     assert len(messages) == 1
     assert_names_unseen(messages[0], 'drug', [("'C'", 30)])
     assert_replaced_wording(messages[0])
@@ -319,15 +307,15 @@ def test_counterfactual_replacing_unseen_category_warns(pianist, replacement):
 
 
 @pytest.mark.parametrize('query', [False, True], ids=['training', 'seen_query'])
-def test_reconstruction_of_seen_categories_does_not_warn(pianist, query):
+def test_reconstruction_of_seen_categories_does_not_warn(model, query):
     # Coverage (passes on master): reconstructions of the training data or of seen categories neither raise nor warn
     adata = make_adata(seed=1) if query else None
-    counts, messages = unseen_warnings(pianist.get_counterfactual, adata, covariates=None)
+    counts, messages = unseen_warnings(model.get_counterfactual, adata, covariates=None)
     assert messages == []
     assert counts.shape == (N_CELLS, N_GENES)
 
 
-def test_counterfactual_in_other_modes_still_refuses_sparse_covariates(pianist):
-    # Coverage (passes on master): outside SparseCPU the existing sparse covariate error comes first (#62)
-    with pytest.raises(ValueError, match='only supported in SparseCPU memory mode'):
-        pianist.get_counterfactual(make_query(), covariates=None, memory_mode='CPU')
+def test_counterfactual_in_other_modes_still_refuses_sparse_covariates(model):
+    # Coverage: outside SparseCPU the memory-mode check refuses the sparse covariates first
+    with pytest.raises(ValueError, match="only memory_mode='SparseCPU' reads"):
+        model.get_counterfactual(make_query(), covariates=None, memory_mode='CPU')

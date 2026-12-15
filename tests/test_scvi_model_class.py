@@ -502,20 +502,40 @@ def test_seed_setting_changed_after_construction_does_not_change_training(tmp_pa
 
 
 def global_random_states():
-    """The states of Python's random, numpy's legacy generator and torch's CPU generator, comparable with ==."""
-    return random.getstate(), np.random.get_state()[1].tolist(), torch.get_rng_state().tolist()
+    """
+    The states of Python's random, numpy's legacy generator, torch's CPU generator and its CUDA generators (if any),
+    comparable with ==.
+    """
+    cuda_states = [state.tolist() for state in torch.cuda.get_rng_state_all()] if torch.cuda.is_available() else []
+    return random.getstate(), np.random.get_state()[1].tolist(), torch.get_rng_state().tolist(), cuda_states
 
 
-@pytest.mark.parametrize('exact', [False, True])
-def test_construction_and_training_leave_the_global_generators_unchanged(tmp_path, monkeypatch, exact):
-    # The Composer reseeds them from the model's seed, which must not reach the caller
+def make_piano_model():
+    """piano.model.PIANO with the small network on make_adata(), the batch as its categorical covariate."""
+    import piano.model  # Here, as in scvi_model_class
+    return piano.model.PIANO(make_adata(), categorical_covariate_keys=['batch'], compile_model=False, **NETWORK)
+
+
+# The models whose construction and training are checked: SCVI fast and exact, and PIANO
+GENERATOR_MODELS = {
+    'fast': lambda: make_model(exact=False),
+    'exact': lambda: make_model(exact=True),
+    'piano': make_piano_model,
+}
+
+
+@pytest.mark.parametrize('accelerator', ['cpu', pytest.param('gpu', marks=GPU)])
+@pytest.mark.parametrize('model_name', list(GENERATOR_MODELS))
+def test_construction_and_training_leave_the_global_generators_unchanged(tmp_path, monkeypatch, model_name,
+                                                                         accelerator):
+    # Training reseeds them from the model's seed, which must not reach the caller, on the CPU or a GPU
     monkeypatch.chdir(tmp_path)
     random.seed(11)
     np.random.seed(11)
     torch.manual_seed(11)
     before = global_random_states()
-    model = make_model(exact=exact)
-    model.train(**TRAIN)
+    model = GENERATOR_MODELS[model_name]()
+    model.train(**{**TRAIN, 'accelerator': accelerator})
     assert global_random_states() == before
 
 
@@ -910,14 +930,20 @@ def test_train_size_edge_cases_in_exact_mode_equal_scvi_tools(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('train_size, expected', [(0.5, (100, 100)), (0.7, (140, 60)), (0.8, (160, 40)),
-                                                  (1, (200, 0))])
+                                                  (1, (200, 0)), (None, (180, 20)),
+                                                  # np.float32(0.8) is 0.800000011920929 as a float64: 161 cells
+                                                  (np.float32(0.8), (161, 39))])
 def test_train_size_sets_the_split_in_fast_mode(tmp_path, monkeypatch, train_size, expected):
-    # Also the cheap end-to-end check: the model trains and embeds every cell
+    # Also the cheap end-to-end check: the model trains and embeds every cell. The split depends only on the seed: a
+    # second model with the same seed splits the same cells
     monkeypatch.chdir(tmp_path)
-    model = make_model()
-    model.train(**{**TRAIN, 'max_epochs': 1}, train_size=train_size)
-    assert_split(model, *expected)
-    latent = model.get_latent_representation()
+    models = [make_model() for _ in range(2)]
+    for model in models:
+        model.train(**{**TRAIN, 'max_epochs': 1}, train_size=train_size)
+    assert_split(models[0], *expected)
+    assert np.array_equal(models[0].train_indices, models[1].train_indices)
+    assert np.array_equal(models[0].validation_indices, models[1].validation_indices)
+    latent = models[0].get_latent_representation()
     assert latent.shape == (N_CELLS, NETWORK['n_latent']) and np.isfinite(latent).all()
 
 

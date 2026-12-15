@@ -22,19 +22,19 @@ import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
 from piano.utils.data import BackedAnnDataset
 
 N_CELLS = 200
 N_GENES = 40
-SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'latent_size': 8}  # Fast to train; the data path is what is tested
+SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 8}  # Fast to train; the data path is what is tested
 # 15 of the 40 genes, scrambled (not in the file's order), as a gene subset such as highly variable genes
 GENES = [f'gene_{i}' for i in np.random.default_rng(1).permutation(N_GENES)[:15]]
 VIEW_ERROR = 'write the subset to a new file'
 
 
 # ---------------------------------------------------------------------------
-# Helpers: counts with a batch covariate written to an .h5ad in tmp_path, read backed, and a small Composer
+# Helpers: counts with a batch covariate written to an .h5ad in tmp_path, read backed, and a small trained model
 # ---------------------------------------------------------------------------
 def make_adata():
     rng = np.random.default_rng(0)
@@ -52,12 +52,17 @@ def read_backed(tmp_path, name='adata.h5ad'):
     return ad.read_h5ad(path, backed='r')
 
 
-def make_composer(adata, outdir, memory_mode='backed', **kwargs):
-    # The Composer trains on all genes of the AnnData given; outdir=tmp_path keeps the checkpoints out of the repo
-    return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
-        max_epochs=1, batch_size=64, deterministic=False, outdir=str(outdir), **SMALL_MODEL, **kwargs,
-    )
+def make_model(adata, memory_mode='backed'):
+    """A small PIANO model on all genes of adata, in memory_mode."""
+    return piano.model.PIANO(adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
+                             **SMALL_MODEL)
+
+
+def trained_model(adata, memory_mode='backed'):
+    """make_model(adata, memory_mode), trained for one epoch on the CPU."""
+    model = make_model(adata, memory_mode)
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
+    return model
 
 
 def views_that_drop_or_reorder_cells(backed):
@@ -77,42 +82,40 @@ def test_backed_view_keeping_all_cells_trains(selection, tmp_path):
     backed = read_backed(tmp_path)
     view = backed[:, GENES] if selection == 'gene_subset' else backed[backed.obs_names]
     assert view.is_view
-    pianist = make_composer(view, tmp_path)
-    pianist.run_pipeline()
-    assert list(pianist.var_names) == list(view.var_names)
+    model = trained_model(view)
+    assert list(model.var_names) == list(view.var_names)
 
     # The backed latents equal those of the same model on the same genes in memory, so the right genes were read, in order
     in_memory = make_adata()[:, list(view.var_names)].copy()
-    np.testing.assert_allclose(pianist.get_latent_representation(),
-                               pianist.get_latent_representation(in_memory, memory_mode='CPU'), rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(model.get_latent_representation(),
+                               model.get_latent_representation(in_memory, memory_mode='CPU'), rtol=1e-5, atol=1e-6)
 
 
 def test_backed_gene_subset_view_as_query(tmp_path):
     # A query view with the model's genes (and only those) is read in backed mode too
-    pianist = make_composer(read_backed(tmp_path)[:, GENES], tmp_path)
-    pianist.run_pipeline()
+    model = trained_model(read_backed(tmp_path)[:, GENES])
     query = read_backed(tmp_path, 'query.h5ad')[:, GENES[::-1]]  # The same genes in another order
-    latent = pianist.get_latent_representation(query)
-    np.testing.assert_allclose(latent, pianist.get_latent_representation(make_adata(), memory_mode='CPU'), rtol=1e-5, atol=1e-6)
+    latent = model.get_latent_representation(query)
+    np.testing.assert_allclose(latent, model.get_latent_representation(make_adata(), memory_mode='CPU'), rtol=1e-5,
+                               atol=1e-6)
 
 
 # ---------------------------------------------------------------------------
-# Views that drop or reorder cells cannot be read from the file: ValueError, when the Composer is created
+# Views that drop or reorder cells cannot be read from the file: ValueError, when the model is created
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('view_name', ['first_cells', 'reversed_cells', 'cells_and_genes'])
 def test_backed_view_dropping_or_reordering_cells_raises_at_creation(view_name, tmp_path):
     view = views_that_drop_or_reorder_cells(read_backed(tmp_path))[view_name]
     with pytest.raises(ValueError, match=f'adata 0 .*{VIEW_ERROR}'):
-        make_composer(view, tmp_path)
+        make_model(view)
 
 
 @pytest.mark.parametrize('view_name', ['first_cells', 'reversed_cells', 'cells_and_genes'])
 def test_backed_query_view_dropping_or_reordering_cells_raises(view_name, tmp_path):
-    pianist = make_composer(read_backed(tmp_path)[:, GENES], tmp_path)
-    pianist.run_pipeline()
+    model = trained_model(read_backed(tmp_path)[:, GENES])
     view = views_that_drop_or_reorder_cells(read_backed(tmp_path, 'query.h5ad'))[view_name]
     with pytest.raises(ValueError, match=f'adata query .*{VIEW_ERROR}'):
-        pianist.get_latent_representation(view)
+        model.get_latent_representation(view)
 
 
 def test_backed_dataset_refuses_view_dropping_cells(tmp_path):
@@ -126,6 +129,5 @@ def test_subset_written_to_new_file_is_accepted(tmp_path):
     # read back in backed mode, trains
     subset = read_backed(tmp_path)[:N_CELLS // 2].copy(filename=tmp_path / 'subset.h5ad')
     assert subset.isbacked and not subset.is_view
-    pianist = make_composer(subset, tmp_path)
-    pianist.run_pipeline()
-    assert pianist.get_latent_representation().shape == (N_CELLS // 2, SMALL_MODEL['latent_size'])
+    model = trained_model(subset)
+    assert model.get_latent_representation().shape == (N_CELLS // 2, SMALL_MODEL['n_latent'])

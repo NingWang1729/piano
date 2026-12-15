@@ -191,7 +191,7 @@ def assert_same_trained_state(loaded, model):
     drew them.
     """
     assert loaded.is_trained == model.is_trained
-    assert loaded._model_state.best_epoch == model._model_state.best_epoch
+    assert loaded.best_epoch == model.best_epoch
     assert_same_history(loaded.history, model.history)
     for name in ('train_indices', 'validation_indices'):
         expected = getattr(model, name)

@@ -99,10 +99,12 @@ def test_composer_with_no_anndata_raises_value_error(tmp_path, empty):
 
 
 @pytest.mark.parametrize('class_name', CLASS_NAMES)
-def test_model_class_with_a_file_path_raises_type_error(class_name, tmp_path):
-    # An entry that is not an AnnData is a TypeError naming how to read the file (it named the Composer before)
+@pytest.mark.parametrize('memory_mode', ['backed', 'CPU'])
+def test_model_class_with_a_file_path_raises_type_error(class_name, memory_mode, tmp_path):
+    # An entry that is not an AnnData is a TypeError naming how to read the file (it named the Composer before), also
+    # in backed mode, which reads counts from the file
     with pytest.raises(TypeError, match='piano takes AnnData objects: read the file first'):
-        make_model(class_name, [make_adata(), str(tmp_path / 'adata.h5ad')])
+        make_model(class_name, [make_adata(), str(tmp_path / 'adata.h5ad')], memory_mode=memory_mode)
 
 
 @pytest.mark.parametrize('class_name', CLASS_NAMES)
@@ -196,10 +198,12 @@ def test_missing_cpp_compiler_raises_at_creation(class_name, no_gpu, no_cpp_comp
 
 @pytest.mark.parametrize('class_name', CLASS_NAMES)
 def test_missing_cpp_compiler_without_compilation_builds(class_name, no_gpu, no_cpp_compiler):
-    # Coverage (passes before the change): compile_model=False needs no C++ compiler
+    # Coverage (passes before the change): compile_model=False needs no C++ compiler, to build or to train
     model = make_model(class_name, compile_model=False)
 
     assert model.get_latent_representation().shape == (N_CELLS, SMALL_NETWORK['n_latent'])
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained
 
 
 # ---------------------------------------------------------------------------
@@ -229,3 +233,31 @@ def test_default_memory_mode_without_gpu_does_not_warn(class_name, no_gpu):
         make_model(class_name, num_workers=2)
 
     assert not [warning for warning in record if 'needs a CUDA GPU' in str(warning.message)]
+
+
+# ---------------------------------------------------------------------------
+# memory_mode: checked at creation, in any case
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('class_name', CLASS_NAMES)
+@pytest.mark.parametrize('memory_mode', ['disk', 'sparse_cpu'])
+def test_unknown_memory_mode_raises_at_creation(class_name, memory_mode):
+    # Earlier piano versions accepted it until the data were prepared: "Only GPU, SparseGPU, SparseCPU, CPU, and
+    # backed modes are supported"
+    with pytest.raises(ValueError, match=f"memory_mode must be one of .* not '{memory_mode}'"):
+        make_model(class_name, memory_mode=memory_mode)
+
+
+@pytest.mark.parametrize('class_name', CLASS_NAMES)
+@pytest.mark.parametrize('memory_mode, canonical', [('cpu', 'CPU'), ('Cpu', 'CPU'), ('sparsecpu', 'SparseCPU'),
+                                                    ('SPARSECPU', 'SparseCPU')])
+def test_memory_mode_in_any_case_is_accepted(class_name, memory_mode, canonical):
+    # Earlier piano versions accepted 'cpu' at creation and failed when the data were prepared
+    model = make_model(class_name, memory_mode=memory_mode)
+    assert model.settings['memory_mode'] == canonical
+
+    # Training and inference work, and inference also takes a memory mode in any case
+    model.train(**SMALL_TRAINING)
+    latent = model.get_latent_representation(memory_mode=memory_mode.lower())
+    assert latent.shape == (N_CELLS, SMALL_NETWORK['n_latent'])
+    if class_name == 'PIANO':
+        assert model.get_counterfactual(memory_mode=memory_mode.upper()).shape == (N_CELLS, N_GENES)

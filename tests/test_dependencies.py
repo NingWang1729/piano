@@ -185,13 +185,12 @@ def test_faiss_helpers_name_the_extra_without_faiss():
 # Without triton (anywhere but Linux), piano imports and trains in the other memory modes, and SparseGPU says what
 # it needs (fails before this change: `import piano` imported piano.utils.triton_sparse, which imports triton)
 # ---------------------------------------------------------------------------
-def test_piano_trains_without_triton(tmp_path):
-    # Training writes its checkpoints to pytest's tmp_path (a fresh directory per test)
+def test_piano_trains_without_triton():
     result = run_without('triton', '''
         import anndata as ad
         import numpy as np
         import pandas as pd
-        from piano import Composer
+        import piano.model
         rng = np.random.default_rng(0)
         adata = ad.AnnData(
             X=rng.poisson(1.0, size=(64, 20)).astype(np.float32),
@@ -199,13 +198,12 @@ def test_piano_trains_without_triton(tmp_path):
         )
         adata.var_names = [f'gene_{i}' for i in range(20)]
         for memory_mode in ['CPU', 'SparseCPU']:
-            pianist = Composer(adata, memory_mode=memory_mode, categorical_covariate_keys=['batch'],
-                               max_epochs=1, batch_size=32, compile_model=False, deterministic=False,
-                               outdir=f'OUTDIR/{memory_mode}')
-            pianist.run_pipeline()
-            assert pianist.get_latent_representation().shape[0] == 64
+            model = piano.model.PIANO(adata, memory_mode=memory_mode, categorical_covariate_keys=['batch'],
+                                      n_hidden=16, n_layers=1, n_latent=4, compile_model=False)
+            model.train(max_epochs=1, batch_size=32, accelerator='cpu')
+            assert np.asarray(model.get_latent_representation()).shape[0] == 64
         print('ok')
-    '''.replace('OUTDIR', str(tmp_path)))
+    ''')
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().splitlines()[-1] == 'ok'
 

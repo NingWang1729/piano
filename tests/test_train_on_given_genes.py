@@ -28,19 +28,20 @@ import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 
+import piano.model
 from piano import Composer
 from test_cli_scvi_mode import CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, without_rapids_env, write_adata
 
 N_CELLS = 200
 N_GENES = 60
-SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'latent_size': 8}  # Fast to train; the genes are what is tested
+SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 8}  # Fast to train; the genes are what is tested
 REMOVED_ERROR = 'removed from the Composer in piano 0.3.0'
 SAME_GENES_ERROR = 'subset every AnnData to the same genes in the same order'
 MASK_WARNING = "var['highly_variable'] column with False values"
 
 
 # ---------------------------------------------------------------------------
-# Helpers: counts with a batch column, a small Composer in either mode, and the warnings raised at the Composer call
+# Helpers: counts with a batch column, a small model of either class, and the warnings raised at the model's call
 # ---------------------------------------------------------------------------
 def make_adata(seed=0, n_genes=N_GENES, n_cells=N_CELLS):
     rng = np.random.default_rng(seed)
@@ -50,31 +51,37 @@ def make_adata(seed=0, n_genes=N_GENES, n_cells=N_CELLS):
     return ad.AnnData(X=csr_matrix(counts), obs=obs, var=pd.DataFrame(index=[f'gene_{i}' for i in range(n_genes)]))
 
 
-# The mode arguments of each mode tested: in scVI mode the batch column is batch_key, in PIANO mode a categorical covariate
+# The class and arguments of each mode tested: SCVI's batch column is batch_key, PIANO's a categorical covariate
 MODE_ARGUMENTS = {
-    'piano': {'categorical_covariate_keys': ['batch']},
-    'scvi': {'mode': 'scvi', 'batch_key': 'batch'},
-    'exact_scvi': {'mode': 'scvi', 'batch_key': 'batch', 'exact': True},
+    'piano': (piano.model.PIANO, {'categorical_covariate_keys': ['batch']}),
+    'scvi': (piano.model.SCVI, {'batch_key': 'batch'}),
+    'exact_scvi': (piano.model.SCVI, {'batch_key': 'batch', 'exact': True}),
 }
 
 
-def make_composer(adata, outdir, mode='piano', memory_mode='CPU', **kwargs):
-    # outdir=tmp_path keeps the checkpoints out of the repo
-    return Composer(adata, memory_mode=memory_mode, compile_model=False, max_epochs=1, batch_size=64, deterministic=False,
-                    outdir=str(outdir), **MODE_ARGUMENTS[mode], **SMALL_MODEL, **kwargs)
+def make_model(adata, mode='piano', memory_mode='CPU'):
+    """Return a small uncompiled model of mode's class on adata."""
+    model_class, arguments = MODE_ARGUMENTS[mode]
+    return model_class(adata, memory_mode=memory_mode, compile_model=False, **arguments, **SMALL_MODEL)
+
+
+def train(model):
+    """Train model for one epoch on the CPU and return it."""
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
+    return model
 
 
 def warnings_at_call(record):
-    # The warnings that point at this file's Composer(...) call (stacklevel), leaving out those of other libraries
+    # The warnings that point at this file's call of the model class (stacklevel), leaving out those of other libraries
     return [warning for warning in record if warning.filename == __file__]
 
 
 def create_recording_warnings(*args, **kwargs):
-    # The Composer and the warnings its creation pointed at this file
+    # The model and the warnings its creation pointed at this file
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
-        pianist = make_composer(*args, **kwargs)
-    return pianist, warnings_at_call(record)
+        model = make_model(*args, **kwargs)
+    return model, warnings_at_call(record)
 
 
 def write_backed(adata, tmp_path, name='adata.h5ad'):
@@ -94,23 +101,20 @@ def test_default_uses_all_genes(mode, memory_mode, tmp_path):
     adata = make_adata(n_genes=4200, n_cells=100)
     if memory_mode == 'backed':
         adata = write_backed(adata, tmp_path)
-    pianist = make_composer(adata, tmp_path, mode, memory_mode)
-    pianist.initialize_features()
-    assert list(pianist.var_names) == list(adata.var_names)
-    assert pianist.input_size == 4200
+    model = make_model(adata, mode, memory_mode)
+    assert list(model.var_names) == list(adata.var_names)
 
 
 @pytest.mark.parametrize('mode', ['piano', 'scvi', 'exact_scvi'])
-def test_default_trains_end_to_end_on_all_genes(mode, tmp_path):
-    # One CPU epoch; the in-memory AnnData has exactly the training genes, so its counts are shared, without a warning
-    # (piano 0.2 warned in scVI mode, and copied the 4096-HVG selection in PIANO mode)
+def test_default_trains_end_to_end_on_all_genes(mode):
+    # One CPU epoch on exactly the genes given, without a warning (piano 0.2 warned in scVI mode, and copied the
+    # 4096-HVG selection in PIANO mode). That the counts are shared, not copied, is tested in test_gene_selection.py
     adata = make_adata()
-    pianist, at_call = create_recording_warnings(adata, tmp_path, mode)
+    model, at_call = create_recording_warnings(adata, mode)
     assert at_call == []
-    pianist.run_pipeline()
-    assert list(pianist.var_names) == list(adata.var_names)
-    assert np.shares_memory(pianist.adata[0].X.data, adata.X.data)
-    assert pianist.get_latent_representation().shape == (N_CELLS, SMALL_MODEL['latent_size'])
+    train(model)
+    assert list(model.var_names) == list(adata.var_names)
+    assert model.get_latent_representation().shape == (N_CELLS, SMALL_MODEL['n_latent'])
 
 
 @pytest.mark.parametrize('memory_mode', ['CPU', 'backed'])
@@ -129,20 +133,20 @@ def test_training_adatas_with_different_genes_raise_at_creation(second_genes, mo
     if memory_mode == 'backed':
         first, second = write_backed(first, tmp_path, 'first.h5ad'), write_backed(second, tmp_path, 'second.h5ad')
     with pytest.raises(ValueError, match=f'adata 1 .*{SAME_GENES_ERROR}'):
-        make_composer([first, second], tmp_path, mode, memory_mode)
+        make_model([first, second], mode, memory_mode)
 
 
-def test_query_with_extra_genes_still_accepted(tmp_path):
+def test_query_with_extra_genes_still_accepted():
     # Coverage (unchanged): a query needs only contain the model's genes, in any order; extra genes are left out
     query = make_adata(n_genes=N_GENES + 5)
-    pianist = make_composer(query[:, :N_GENES].copy(), tmp_path)
-    pianist.run_pipeline()
+    model = train(make_model(query[:, :N_GENES].copy()))
     query = query[:, query.var_names[::-1]].copy()
-    np.testing.assert_allclose(pianist.get_latent_representation(query), pianist.get_latent_representation(), rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(model.get_latent_representation(query), model.get_latent_representation(), rtol=1e-5,
+                               atol=1e-6)
 
 
 # ---------------------------------------------------------------------------
-# A highly_variable mask the Composer does not apply
+# A highly_variable mask the model classes do not apply
 # ---------------------------------------------------------------------------
 def with_mask(adata, mask):
     adata.var['highly_variable'] = mask
@@ -162,14 +166,13 @@ def test_unapplied_hvg_mask_warns_once(masked, memory_mode, tmp_path):
               for seed in (0, 1)]
     if memory_mode == 'backed':
         adatas = [write_backed(adata, tmp_path, f'{index}.h5ad') for index, adata in enumerate(adatas)]
-    pianist, at_call = create_recording_warnings(adatas, tmp_path, memory_mode=memory_mode)
+    model, at_call = create_recording_warnings(adatas, memory_mode=memory_mode)
     masks = mask_warnings(at_call)
     assert len(masks) == 1, [str(warning.message) for warning in at_call]
     which = 'Training AnnDatas [0, 1] have' if masked == [0, 1] else 'Training AnnData 1 has'
     assert masks[0].startswith(f"{which} a boolean var['highly_variable'] column with False values")
     assert f'all {N_GENES} genes' in masks[0] and "adata[:, adata.var['highly_variable']]" in masks[0]
-    pianist.initialize_features()
-    assert len(pianist.var_names) == N_GENES
+    assert len(model.var_names) == N_GENES
 
 
 @pytest.mark.parametrize('mask', [
@@ -179,10 +182,10 @@ def test_unapplied_hvg_mask_warns_once(masked, memory_mode, tmp_path):
     np.where(np.arange(N_GENES) < 20, 1, 0),
     None,
 ], ids=['all_true', 'all_true_nullable', 'strings', 'integers', 'no_column'])
-def test_no_mask_warning_without_a_boolean_column_with_false(mask, tmp_path):
+def test_no_mask_warning_without_a_boolean_column_with_false(mask):
     # Coverage: an all-True mask is already applied, and a column of another dtype is not read as a mask
     adata = make_adata() if mask is None else with_mask(make_adata(), mask)
-    _, at_call = create_recording_warnings(adata, tmp_path)
+    _, at_call = create_recording_warnings(adata)
     assert mask_warnings(at_call) == []
 
 

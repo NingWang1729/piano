@@ -23,7 +23,8 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix, csc_matrix, csr_array, csc_array
 
-from piano import Composer
+import piano.model
+from test_count_storage import accelerator, training_dataset
 
 N_CELLS = 200
 N_GENES = 50
@@ -44,29 +45,21 @@ def make_adata(to_format, seed=0):
     return adata
 
 
-def make_composer(adata, memory_mode, outdir):
-    return Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
-        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(outdir),
-    )
-
-
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 @pytest.mark.parametrize('to_format', SPARSE_FORMATS, ids=lambda f: f.__name__)
-def test_sparse_formats_give_the_same_batches_as_csr_matrix(to_format, memory_mode, tmp_path):
-    # Every cell's genes and covariates match those from csr_matrix input
-    batches = {}
-    for name, fmt in [('reference', csr_matrix), ('format', to_format)]:
-        pianist = make_composer(make_adata(fmt), memory_mode, tmp_path / name)
-        pianist.initialize_features()
-        pianist.prepare_data()
-        batches[name] = pianist.train_adataset[torch.arange(N_CELLS)].cpu()
+def test_sparse_formats_give_the_same_batches_as_csr_matrix(to_format, memory_mode):
+    # Every cell's genes and covariates in the training dataset match those from csr_matrix input
+    batches = {
+        name: training_dataset([make_adata(fmt)], memory_mode)[torch.arange(N_CELLS)].cpu()
+        for name, fmt in [('reference', csr_matrix), ('format', to_format)]
+    }
     assert torch.equal(batches['format'], batches['reference'])
 
 
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 @pytest.mark.parametrize('to_format', SPARSE_FORMATS, ids=lambda f: f.__name__)
-def test_sparse_formats_train(to_format, memory_mode, tmp_path):
-    pianist = make_composer(make_adata(to_format), memory_mode, tmp_path)
-    pianist.run_pipeline()
-    assert pianist.get_latent_representation().shape == (N_CELLS, pianist.model.latent_size)
+def test_sparse_formats_train(to_format, memory_mode):
+    model = piano.model.PIANO(make_adata(to_format), memory_mode=memory_mode, compile_model=False,
+                              categorical_covariate_keys=['batch'], n_hidden=16, n_layers=1, n_latent=4)
+    model.train(max_epochs=1, batch_size=64, accelerator=accelerator(memory_mode))
+    assert model.get_latent_representation().shape == (N_CELLS, 4)

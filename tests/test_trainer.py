@@ -17,8 +17,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 The shared training loop (piano.core.trainer.Trainer) and what training leaves behind in both modes: the order in which
 the Trainer calls a plan's hooks, early stopping, the order of the printed epoch lines and checkpoint notes, the files
-training writes, the results a Composer keeps (also through save and load), and exact scVI training starting from the
-random state of building the model, also after a save and load.
+training writes, the results a model keeps after a failed call, and exact scVI training starting from the random state
+of building the model, also after a save and load.
 """
 
 import copy
@@ -39,6 +39,7 @@ import piano
 import piano.model
 from piano import Composer
 from piano.utils.data import TensorBatchSampler
+from settings_helpers import turn_notes_on
 
 N_CELLS = 200
 N_GENES = 30
@@ -51,6 +52,14 @@ IMPLEMENTATION_SETTINGS = [
     pytest.param({'mode': 'scvi', 'batch_key': 'batch'}, id='scvi'),
     pytest.param({'mode': 'scvi', 'batch_key': 'batch', 'exact': True}, id='scvi-exact'),
 ]
+# Every implementation a model class trains with: PIANO, and SCVI fast and exact
+MODEL_SETTINGS = [
+    pytest.param('PIANO', {}, id='PIANO'),
+    pytest.param('SCVI', {}, id='SCVI'),
+    pytest.param('SCVI', {'exact': True}, id='SCVI-exact'),
+]
+# The training settings of every train() call here: two epochs of minibatches of BATCH_SIZE cells on the CPU
+TRAIN = {'max_epochs': 2, 'batch_size': BATCH_SIZE, 'accelerator': 'cpu'}
 
 
 # ---------------------------------------------------------------------------
@@ -65,6 +74,17 @@ def make_adata(seed=0):
     return adata
 
 
+def make_model(class_name='PIANO', **kwargs):
+    """
+    A small model of the class class_name on the CPU without torch.compile, so models with the same seed train
+    identically: PIANO with the batch as its covariate, SCVI with the batch as batch_key.
+    """
+    covariates = {'PIANO': {'categorical_covariate_keys': ['batch']}, 'SCVI': {'batch_key': 'batch'}}[class_name]
+    settings = {'memory_mode': 'CPU', 'compile_model': False, 'n_hidden': 16, 'n_layers': 1, 'n_latent': 4,
+                'random_seed': SEED, **covariates, **kwargs}
+    return getattr(piano.model, class_name)(make_adata(), **settings)
+
+
 def make_composer(tmp_path, **kwargs):
     """
     A small Composer on the CPU without torch.compile, so runs with the same seed train identically, writing its files
@@ -77,15 +97,6 @@ def make_composer(tmp_path, **kwargs):
         'outdir': str(tmp_path), **covariates, **kwargs,
     }
     return Composer(make_adata(), **kwargs)
-
-
-def prepared_composer(tmp_path, **kwargs):
-    """make_composer's Composer with its data and model prepared, as the Trainer needs them."""
-    pianist = make_composer(tmp_path, **kwargs)
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model()
-    return pianist
 
 
 def trainer_api():
@@ -194,12 +205,31 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
     return StoppingPlan
 
 
-def training_run(pianist):
+class StopBeforeFitting(Exception):
+    """Raised in place of training, once the training run a model's train() call built is captured."""
+
+
+def training_run(model, **train_kwargs):
     """
-    The prepared Composer's training run, with its own output settings and the epoch lines on stdout: the one place
-    that names the Composer internals building it (other test files import it).
+    Return the TrainingRun that model.train(**train_kwargs) hands to the Trainer, without training.
+
+    The model's data, network and settings are prepared as for training, so the run holds this call's settings
+    (run.config), network and dataset. Other test files import it.
     """
-    return pianist._training_run()
+    captured = []
+
+    # The one private hook of these tests: the model classes train through piano.model._base's Trainer, which this
+    # replaces for the call by a stand-in that keeps the run and stops. A renamed or moved Trainer fails here loudly
+    class CapturingTrainer:
+        def __init__(self, run, plan_class, early_stopping_metric):
+            captured.append(run)
+            raise StopBeforeFitting
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr('piano.model._base.Trainer', CapturingTrainer)
+        with pytest.raises(StopBeforeFitting):
+            model.train(**train_kwargs)
+    return captured[0]
 
 
 def call_at_each_epoch_end(monkeypatch, plan_name, callback):
@@ -219,11 +249,27 @@ def call_at_each_epoch_end(monkeypatch, plan_name, callback):
     monkeypatch.setattr(plan_class, 'end_epoch', call_and_end_epoch)
 
 
-def fit(pianist, plan_class):
-    """Run the Trainer on the prepared Composer's training run with plan_class; return the Trainer and its result."""
+def fit(model, plan_class, **train_kwargs):
+    """
+    Run the Trainer with plan_class on the training run of model.train(**TRAIN, **train_kwargs); return the Trainer and
+    its result.
+    """
     Trainer = trainer_api()[0]
-    trainer = Trainer(training_run(pianist), plan_class, 'ref')
+    trainer = Trainer(training_run(model, **{**TRAIN, **train_kwargs}), plan_class, 'ref')
     return trainer, trainer.fit()
+
+
+def diverge(network):
+    """
+    Make network's training steps return NaN losses. NaN is added, not multiplied in: the gradients stay finite, so the
+    weights do too and an epoch reaches its end instead of failing on NaN weights in the next minibatch.
+    """
+    training_step = network.training_step
+
+    def diverging_training_step(batch, kld_weight, adv_weight):
+        return {key: value + float('nan') for key, value in training_step(batch, kld_weight, adv_weight).items()}
+
+    network.training_step = diverging_training_step
 
 
 def expected_epoch_calls(epoch_idx, n_batches):
@@ -248,39 +294,52 @@ def index_of_line(lines, pattern):
 # ---------------------------------------------------------------------------
 # The Trainer and a plan's hooks
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize('class_name', ['PIANO', 'SCVI'])
+def test_training_run_holds_the_calls_settings_and_the_models_network(class_name):
+    # The run training_run captures (for the tests that use it) is that of the call: its settings and the model's own
+    # network, with nothing trained
+    covariates = {'PIANO': {'categorical_covariate_keys': ['batch']}, 'SCVI': {'batch_key': 'batch'}}[class_name]
+    model = getattr(piano.model, class_name)(make_adata(), n_hidden=16, n_layers=1, n_latent=4, compile_model=False,
+                                             **covariates)
+
+    run = training_run(model, max_epochs=3, batch_size=32, accelerator='cpu')
+
+    assert (run.config.training.max_epochs, run.config.training.batch_size) == (3, 32)
+    assert run.network is model.module
+    assert not model.is_trained
+
+
 def test_trainer_calls_the_plan_hooks_in_order(tmp_path):
-    pianist = prepared_composer(tmp_path, max_epochs=2)
+    model = make_model()
     n_batches = math.ceil(N_CELLS / BATCH_SIZE)
 
-    trainer, result = fit(pianist, recording_plan_class())
+    trainer, result = fit(model, recording_plan_class(), checkpoint_dir=str(tmp_path))
 
     assert trainer.plan.calls == [
         'enter training_context', 'setup',
         *expected_epoch_calls(0, n_batches), *expected_epoch_calls(1, n_batches),
         'final_weights', 'describe_final_weights 1', 'best_weights', 'exit training_context',
     ]
-    # The run's on_setup callback gave the Composer the plan's training loader, which it keeps after training
-    assert pianist.train_adata_loader is trainer.plan.loader
-    assert result.checkpoint_path == f'{tmp_path}/checkpoints'
     assert result.best_epoch == 2 and result.history is None
 
 
-def test_trainer_passes_every_cell_of_an_epoch_to_the_sums(tmp_path, capsys):
-    pianist = prepared_composer(tmp_path, max_epochs=2)
+def test_trainer_passes_every_cell_of_an_epoch_to_the_sums(capsys):
+    model = make_model()
     capsys.readouterr()
 
-    fit(pianist, recording_plan_class())
+    fit(model, recording_plan_class())
 
-    cells = [int(n) for n in re.findall(r'^Epoch \d Cells: (\d+)$', capsys.readouterr().out, flags=re.MULTILINE)]
+    cells = [int(n) for n in re.findall(r'^Epoch \d/2: Cells: (\d+), Time', capsys.readouterr().out, flags=re.MULTILINE)]
     assert cells == [N_CELLS, N_CELLS]
 
 
-def test_trainer_stops_after_the_epoch_the_plan_asks_to_stop_at(tmp_path, capsys):
-    pianist = prepared_composer(tmp_path, max_epochs=4)
+def test_trainer_stops_after_the_epoch_the_plan_asks_to_stop_at(tmp_path, capsys, monkeypatch):
+    turn_notes_on(monkeypatch)
+    model = make_model()
     n_batches = math.ceil(N_CELLS / BATCH_SIZE)
     capsys.readouterr()
 
-    trainer, _ = fit(pianist, recording_plan_class(stop_after=1))
+    trainer, _ = fit(model, recording_plan_class(stop_after=1), max_epochs=4, checkpoint_dir=str(tmp_path))
 
     assert trainer.plan.calls == [
         'enter training_context', 'setup',
@@ -288,176 +347,125 @@ def test_trainer_stops_after_the_epoch_the_plan_asks_to_stop_at(tmp_path, capsys
         'final_weights', 'describe_final_weights 1', 'best_weights', 'exit training_context',
     ]
     # The last epoch's weights are saved after the epoch it stopped at
-    assert 'Model of the last epoch, after 2 epochs, saved to' in capsys.readouterr().out
-    assert os.path.exists(f'{tmp_path}/checkpoints/model_last.pt')
+    assert f'Model of the last epoch, after 2 epochs, saved to {tmp_path}/model_last.pt' in capsys.readouterr().out
+    assert os.path.exists(f'{tmp_path}/model_last.pt')
 
 
 @pytest.mark.parametrize('checkpoint_before_epoch_end', [False, True])
-def test_the_epoch_checkpoint_comes_where_the_plan_says(tmp_path, capsys, checkpoint_before_epoch_end):
-    pianist = prepared_composer(tmp_path, max_epochs=1, checkpoint_epochs=[1])
+def test_the_epoch_checkpoint_comes_where_the_plan_says(tmp_path, capsys, monkeypatch, checkpoint_before_epoch_end):
+    turn_notes_on(monkeypatch)
+    model = make_model()
     capsys.readouterr()
 
-    fit(pianist, recording_plan_class(checkpoint_before_epoch_end=checkpoint_before_epoch_end))
+    fit(model, recording_plan_class(checkpoint_before_epoch_end=checkpoint_before_epoch_end), max_epochs=1,
+        checkpoint_dir=str(tmp_path), checkpoint_epochs=[1])
 
     lines = output_lines(capsys)
     checkpoint_note = index_of_line(lines, r'^Model after 1 epochs saved to')
-    epoch_line = index_of_line(lines, r'^Epoch 0 Cells: ')
+    epoch_line = index_of_line(lines, r'^Epoch 1/1: Cells: ')
     assert (checkpoint_note < epoch_line) == checkpoint_before_epoch_end
 
 
-def test_trainer_saves_the_final_weights_and_describes_them(tmp_path, capsys):
-    pianist = prepared_composer(tmp_path, max_epochs=2)
+def test_trainer_saves_the_final_weights_and_describes_them(tmp_path, capsys, monkeypatch):
+    turn_notes_on(monkeypatch)
+    model = make_model()
     capsys.readouterr()
 
-    fit(pianist, recording_plan_class())
+    fit(model, recording_plan_class(), checkpoint_dir=str(tmp_path))
 
-    # The plan's final weights are all zeros: both the saved file and the network in this session hold them
-    assert f'Model of epoch 1 saved to {tmp_path}/checkpoints/model_checkpoint.pt' in capsys.readouterr().out
-    saved = torch.load(f'{tmp_path}/checkpoints/model_checkpoint.pt', map_location='cpu', weights_only=True)
-    assert saved.keys() == pianist.model.state_dict().keys()
+    # The plan's final weights are all zeros: both the saved file and the model's network hold them
+    assert f'Model of epoch 1 saved to {tmp_path}/model_checkpoint.pt' in capsys.readouterr().out
+    saved = torch.load(f'{tmp_path}/model_checkpoint.pt', map_location='cpu', weights_only=True)
+    assert saved.keys() == model.module.state_dict().keys()
     assert all(not torch.any(weights) for weights in saved.values())
-    assert all(not torch.any(weights) for weights in pianist.model.state_dict().values())
-    assert os.path.exists(f'{tmp_path}/checkpoints/var_names.csv')
+    assert all(not torch.any(weights) for weights in model.module.state_dict().values())
+    assert os.path.exists(f'{tmp_path}/var_names.csv')
 
 
 # ---------------------------------------------------------------------------
-# Early stopping and the early stopping metric, through the Composer (coverage: the same before the Trainer)
+# Early stopping, through the model classes
 # ---------------------------------------------------------------------------
-def test_piano_mode_stops_after_patience_epochs_without_improvement(tmp_path, capsys):
+def test_piano_stops_after_patience_epochs_without_improvement(tmp_path, capsys, monkeypatch):
     # min_delta is far above any change of the loss: the first epoch improves on infinity, the second does not
-    pianist = make_composer(tmp_path, max_epochs=5, early_stopping=True, patience=1, min_delta=1e9)
+    turn_notes_on(monkeypatch)
+    model = make_model()
     capsys.readouterr()
 
-    pianist.run_pipeline()
+    model.train(**{**TRAIN, 'max_epochs': 5}, early_stopping=True, early_stopping_patience=1,
+                early_stopping_min_delta=1e9, checkpoint_dir=str(tmp_path))
 
     out = capsys.readouterr().out
-    assert len([line for line in out.splitlines() if line.startswith('Epoch Total')]) == 2
+    assert len(re.findall(r'^Epoch \d/5: Total: ', out, flags=re.MULTILINE)) == 2
     assert 'Model of the last epoch, after 2 epochs, saved to' in out
-    assert pianist.best_epoch in (1, 2)
+    assert model.best_epoch in (1, 2)
 
 
-def test_scvi_mode_stops_after_patience_epochs_and_keeps_their_history(tmp_path):
+def test_scvi_stops_after_patience_epochs_and_keeps_their_history():
     # The early stopping notes are training_output's tests; here, where training stops and what it keeps
-    pianist = make_composer(tmp_path, mode='scvi', batch_key='batch', max_epochs=5, early_stopping=True, patience=1,
-                            min_delta=1e9)
+    model = make_model('SCVI')
 
-    pianist.run_pipeline()
+    model.train(**{**TRAIN, 'max_epochs': 5}, early_stopping=True, early_stopping_patience=1,
+                early_stopping_min_delta=1e9)
 
-    assert {len(values) for values in pianist.history.values()} == {2}
-    assert {'elbo_train', 'elbo_validation', 'train_loss', 'validation_loss'} <= set(pianist.history)
-    # Without checkpoint_epochs scVI mode keeps no best epoch
-    assert pianist.best_epoch is None
-
-
-@pytest.mark.parametrize('settings, metric, message', [
-    ({}, 'bogus', 'early_stopping_metric must be one of'),
-    ({'mode': 'scvi', 'batch_key': 'batch'}, 'total', 'early_stopping_metric cannot be chosen in scVI mode'),
-], ids=['piano', 'scvi'])
-def test_bad_early_stopping_metric_raises_before_anything_is_prepared(tmp_path, capsys, settings, metric, message):
-    pianist = make_composer(tmp_path, **settings)
-    capsys.readouterr()
-
-    with pytest.raises(ValueError, match=message):
-        pianist.train(early_stopping_metric=metric)
-
-    assert capsys.readouterr().out == ''
-    assert not pianist.initialized_features and not pianist.prepared_model
-    assert not os.path.exists(f'{tmp_path}/checkpoints')
-
-
-def test_piano_mode_accepts_the_metric_in_any_case(tmp_path):
-    pianist = make_composer(tmp_path, max_epochs=1)
-    pianist.train(early_stopping_metric='TOTAL')
-    assert pianist.trained_model
+    assert {len(frame) for frame in model.history.values()} == {2}
+    assert {'elbo_train', 'elbo_validation', 'train_loss', 'validation_loss'} <= set(model.history)
+    # Without checkpoint_epochs SCVI keeps no best epoch
+    assert model.best_epoch is None
 
 
 # ---------------------------------------------------------------------------
 # What training prints and writes, in both modes (coverage: the same before the Trainer)
 # ---------------------------------------------------------------------------
-def test_piano_mode_prints_the_epoch_line_before_the_checkpoint_note(tmp_path, capsys):
-    pianist = make_composer(tmp_path, max_epochs=1, checkpoint_epochs=[1])
+def test_piano_prints_the_epoch_line_before_the_checkpoint_note(tmp_path, capsys, monkeypatch):
+    turn_notes_on(monkeypatch)
+    model = make_model()
     capsys.readouterr()
 
-    pianist.run_pipeline()
+    model.train(**{**TRAIN, 'max_epochs': 1}, checkpoint_dir=str(tmp_path), checkpoint_epochs=[1])
 
     lines = output_lines(capsys)
-    assert index_of_line(lines, r'^Epoch Total: ') < index_of_line(lines, r'^Model after 1 epochs saved to')
+    assert index_of_line(lines, r'^Epoch 1/1: Total: ') < index_of_line(lines, r'^Model after 1 epochs saved to')
 
 
-def test_scvi_mode_prints_the_checkpoint_note_before_the_epoch_line(tmp_path, capsys):
-    pianist = make_composer(tmp_path, mode='scvi', batch_key='batch', max_epochs=1, checkpoint_epochs=[1])
+def test_scvi_prints_the_checkpoint_note_before_the_epoch_line(tmp_path, capsys, monkeypatch):
+    turn_notes_on(monkeypatch)
+    model = make_model('SCVI')
     capsys.readouterr()
 
-    pianist.run_pipeline()
+    model.train(**{**TRAIN, 'max_epochs': 1}, checkpoint_dir=str(tmp_path), checkpoint_epochs=[1])
 
     lines = output_lines(capsys)
-    assert index_of_line(lines, r'^Model after 1 epochs saved to') < index_of_line(lines, r'^Epoch 0 Reconstruction: ')
+    assert index_of_line(lines, r'^Model after 1 epochs saved to') < index_of_line(lines, r'^Epoch 1/1: Loss: ')
 
 
-@pytest.mark.parametrize('settings', IMPLEMENTATION_SETTINGS)
-def test_training_writes_its_files(tmp_path, settings):
-    pianist = make_composer(tmp_path, max_epochs=2, checkpoint_every_n_epochs=1, checkpoint_epochs=[1, 2], **settings)
+@pytest.mark.parametrize('class_name, settings', MODEL_SETTINGS)
+def test_training_writes_its_files(tmp_path, class_name, settings):
+    model = make_model(class_name, **settings)
 
-    pianist.run_pipeline()
+    model.train(**TRAIN, checkpoint_dir=str(tmp_path), checkpoint_epochs=[1, 2])
 
-    assert set(os.listdir(f'{tmp_path}/checkpoints')) == {
-        'model_epoch=-1.pt', 'model_epoch=0.pt', 'model_epoch=1.pt', 'model_epochs=1.pt', 'model_epochs=2.pt',
-        'model_last.pt', 'model_best.pt', 'model_checkpoint.pt', 'var_names.csv',
+    assert set(os.listdir(tmp_path)) == {
+        'model_epochs=1.pt', 'model_epochs=2.pt', 'model_last.pt', 'model_best.pt', 'model_checkpoint.pt',
+        'var_names.csv',
     }
-    assert pianist.checkpoint_path == f'{tmp_path}/checkpoints'
-    assert pianist.trained_model and pianist.best_epoch in (1, 2)
+    assert model.is_trained and model.best_epoch in (1, 2)
 
 
-def test_scvi_mode_raises_on_divergence_before_saving_the_epoch(tmp_path, monkeypatch):
-    # Every loss is NaN, so the first epoch diverges: its weights are not saved, only the initial ones
-    # (NaN is added, not multiplied in: the gradients stay finite, so the weights do too and the epoch reaches its end
-    # instead of failing on NaN weights in the next minibatch)
-    pianist = prepared_composer(tmp_path, mode='scvi', batch_key='batch', max_epochs=2, checkpoint_every_n_epochs=1)
-    training_step = pianist.model.training_step
+def test_scvi_raises_on_divergence_before_saving_the_epoch(tmp_path):
+    # Every loss is NaN, so the first epoch diverges: its weights are not saved, nor are any others
+    model = make_model('SCVI')
+    diverge(model.module)
 
-    def diverging_training_step(batch, kld_weight, adv_weight):
-        return {key: value + float('nan') for key, value in training_step(batch, kld_weight, adv_weight).items()}
+    with pytest.raises(RuntimeError, match='Training diverged in epoch 1:'):
+        model.train(**TRAIN, checkpoint_dir=str(tmp_path), checkpoint_epochs=[1, 2])
 
-    monkeypatch.setattr(pianist.model, 'training_step', diverging_training_step)
-
-    with pytest.raises(RuntimeError, match='Training diverged in epoch 0'):
-        pianist.train()
-
-    assert set(os.listdir(f'{tmp_path}/checkpoints')) == {'model_epoch=-1.pt'}
-    assert not pianist.trained_model
+    assert os.listdir(tmp_path) == []
+    assert not model.is_trained
 
 
 # ---------------------------------------------------------------------------
-# The results a Composer keeps, also through save and load (coverage: the same before the Trainer)
+# The results a Composer keeps (Composer only; the model classes' round trip is in test_model_class_save_load.py)
 # ---------------------------------------------------------------------------
-def assert_same_results(loaded, pianist):
-    """The training results of a loaded Composer are those of the saved one."""
-    assert loaded.trained_model == pianist.trained_model
-    assert loaded.best_epoch == pianist.best_epoch
-    assert loaded.history == pianist.history
-    assert loaded.checkpoint_path == pianist.checkpoint_path
-    for name in ('train_indices', 'validation_indices'):
-        expected = getattr(pianist, name)
-        if expected is None:
-            assert getattr(loaded, name) is None, name
-        else:
-            assert np.array_equal(getattr(loaded, name), expected), name
-    assert np.array_equal(loaded.exact_training_rng_state, pianist.exact_training_rng_state)
-    loaded_weights = loaded.model.state_dict()
-    assert all(torch.equal(loaded_weights[name], weights.cpu()) for name, weights in pianist.model.state_dict().items())
-
-
-@pytest.mark.parametrize('settings', IMPLEMENTATION_SETTINGS)
-def test_composer_keeps_its_training_results_through_save_and_load(tmp_path, settings):
-    pianist = make_composer(tmp_path, checkpoint_epochs=[1, 2], **settings)
-    pianist.run_pipeline()
-    pianist.save(tmp_path / 'pianist.pkl')
-
-    loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
-
-    assert_same_results(loaded, pianist)
-
-
 def test_scvi_mode_results_are_those_of_the_last_call(tmp_path):
     # A second train() call splits and scores again: its history replaces the first call's
     pianist = make_composer(tmp_path, mode='scvi', batch_key='batch', max_epochs=3, checkpoint_epochs=[1])
@@ -523,22 +531,18 @@ def test_a_new_composer_has_no_split(tmp_path, settings):
     assert pianist.train_indices is None and pianist.validation_indices is None
 
 
-def test_a_failed_piano_call_keeps_the_previous_results(tmp_path, monkeypatch):
-    # No epoch has a finite loss, so the call raises at its end: the Composer keeps what it had before the call (a new
-    # Composer's None and False), not the failed call's folder
-    pianist = prepared_composer(tmp_path, max_epochs=1)
-    training_step = pianist.model.training_step
+def test_a_failed_piano_call_keeps_the_previous_results(tmp_path):
+    # No epoch has a finite loss, so the call raises at its end: the model keeps what it had before the call (a new
+    # model's None and False), and writes no final weights
+    model = make_model()
+    diverge(model.module)
 
-    def diverging_training_step(batch, kld_weight, adv_weight):
-        # NaN is added, as in test_scvi_mode_raises_on_divergence_before_saving_the_epoch
-        return {key: value + float('nan') for key, value in training_step(batch, kld_weight, adv_weight).items()}
-
-    monkeypatch.setattr(pianist.model, 'training_step', diverging_training_step)
     with pytest.raises(RuntimeError, match='no best model'):
-        pianist.train()
+        model.train(**{**TRAIN, 'max_epochs': 1}, checkpoint_dir=str(tmp_path))
 
-    assert pianist.checkpoint_path is None and pianist.best_epoch is None
-    assert not pianist.trained_model
+    assert model.best_epoch is None and model.history is None
+    assert not model.is_trained
+    assert not os.path.exists(f'{tmp_path}/model_checkpoint.pt')
 
 
 def test_scvi_mode_keeps_its_training_loader(tmp_path):
@@ -550,25 +554,21 @@ def test_scvi_mode_keeps_its_training_loader(tmp_path):
     assert sum(batch.shape[0] for batch in pianist.train_adata_loader) == len(pianist.train_indices)
 
 
-def test_a_failed_call_keeps_the_previous_calls_results(tmp_path, monkeypatch):
-    # The second call diverges in its first epoch: the first call's history, best epoch and split stay
-    # (NaN is added, as in test_scvi_mode_raises_on_divergence_before_saving_the_epoch)
-    pianist = make_composer(tmp_path, mode='scvi', batch_key='batch', max_epochs=2, checkpoint_epochs=[1, 2])
-    pianist.run_pipeline()
-    history, best_epoch = copy.deepcopy(pianist.history), pianist.best_epoch
-    # The second call draws the same split as the first (same seed and sizes), so stand-ins (the first split, reversed)
-    # tell a kept split from one the failed call wrote
-    pianist.train_indices, pianist.validation_indices = pianist.train_indices[::-1], pianist.validation_indices[::-1]
-    train_indices, validation_indices = pianist.train_indices.copy(), pianist.validation_indices.copy()
-    training_step = pianist.model.training_step
+def test_a_failed_call_keeps_the_previous_calls_results(tmp_path):
+    # The second call diverges in its first epoch: the first call's history, best epoch and split stay. The second call
+    # asks for another split (train_size), so a split the failed call wrote would differ from the first
+    model = make_model('SCVI')
+    model.train(**TRAIN, checkpoint_dir=str(tmp_path / 'first'), checkpoint_epochs=[1, 2])
+    history, best_epoch = copy.deepcopy(model.history), model.best_epoch
+    train_indices, validation_indices = np.copy(model.train_indices), np.copy(model.validation_indices)
+    diverge(model.module)
 
-    def diverging_training_step(batch, kld_weight, adv_weight):
-        return {key: value + float('nan') for key, value in training_step(batch, kld_weight, adv_weight).items()}
-
-    monkeypatch.setattr(pianist.model, 'training_step', diverging_training_step)
     with pytest.raises(RuntimeError, match='Training diverged'):
-        pianist.train()
+        model.train(**TRAIN, train_size=0.5, checkpoint_dir=str(tmp_path / 'second'), checkpoint_epochs=[1, 2])
 
-    assert pianist.history == history and pianist.best_epoch == best_epoch
-    assert np.array_equal(pianist.train_indices, train_indices)
-    assert np.array_equal(pianist.validation_indices, validation_indices)
+    assert set(model.history) == set(history)
+    for name, frame in history.items():
+        pd.testing.assert_frame_equal(model.history[name], frame)
+    assert model.best_epoch == best_epoch
+    assert np.array_equal(model.train_indices, train_indices)
+    assert np.array_equal(model.validation_indices, validation_indices)

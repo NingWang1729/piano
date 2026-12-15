@@ -34,6 +34,7 @@ from scipy.sparse import csr_matrix
 import piano
 import piano._settings
 import piano.model
+from settings_helpers import turn_notes_on
 from test_cli_model_classes import OUTPUT_RUNS, SMALL_NETWORK_FLAGS, script_args
 from test_cli_model_classes import data_paths, script_env  # noqa: F401 (pytest fixtures)
 from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS
@@ -43,15 +44,6 @@ N_GENES = 12
 SMALL = {'n_hidden': 8, 'n_layers': 1, 'n_latent': 4, 'memory_mode': 'CPU', 'compile_model': False, 'random_seed': 0}
 CLASSES = {'SCVI': piano.model.SCVI, 'PIANO': piano.model.PIANO}
 MAX_EPOCHS = 3
-
-
-def turn_notes_on(monkeypatch):
-    """
-    Make the model classes print piano's notes in this test; monkeypatch turns them off again after it.
-
-    The one place in this file that turns notes on, so a change to the private switch changes only this helper.
-    """
-    monkeypatch.setattr(piano._settings, '_print_notes', True)
 
 
 def make_adata(duplicate_entries=False):

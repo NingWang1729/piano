@@ -27,6 +27,7 @@ import pytest
 import torch
 
 from piano import Composer
+from settings_helpers import config_arguments
 
 # piano.core.random_state is imported inside each test, so a missing module fails each test that needs it; the Composer
 # tests at the end do not need it and check that the Composer keeps today's behavior on top of it
@@ -361,15 +362,22 @@ def make_composer(tmp_path, deterministic, random_seed, model='ksi-psi'):
     )
 
 
+def training_settings(deterministic, random_seed):
+    """Return the training settings of a model with deterministic and random_seed, from build_config."""
+    from piano.core.config import build_config
+    config, _ = build_config(200, **config_arguments(deterministic=deterministic, random_seed=random_seed))
+    return config.training
+
+
 @pytest.mark.parametrize('random_seed', [3, None])
 @pytest.mark.parametrize('deterministic', [True, False])
-def test_composer_set_determinism_return_value(restore_determinism_flags, tmp_path, deterministic, random_seed):
+def test_loader_seeding_of_the_training_settings(deterministic, random_seed):
     """
     (None, None) without determinism; else seed_worker and a loader generator seeded with random_seed (or torch's
     default).
     """
-    pianist = make_composer(tmp_path, deterministic=deterministic, random_seed=random_seed)
-    worker_init, generator = pianist.set_determinism()
+    from piano.core.trainer import loader_seeding
+    worker_init, generator = loader_seeding(training_settings(deterministic, random_seed))
 
     if not deterministic:
         assert (worker_init, generator) == (None, None)
@@ -392,12 +400,13 @@ def test_composer_set_determinism_stores_and_seeds(restore_determinism_flags, tm
     assert_same_draws(draws, draw_python_numpy_torch())
 
 
-def test_composer_worker_init_fn_pickles(restore_determinism_flags, tmp_path):
+def test_worker_init_fn_pickles():
     """
     The DataLoader's worker_init_fn survives a pickle round trip, as DataLoader workers need under the spawn and
     forkserver start methods.
     """
-    worker_init, _ = make_composer(tmp_path, deterministic=True, random_seed=3).set_determinism()
+    from piano.core.trainer import loader_seeding
+    worker_init, _ = loader_seeding(training_settings(True, 3))
     assert pickle.loads(pickle.dumps(worker_init)) is worker_init
 
 

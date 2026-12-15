@@ -24,7 +24,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # Composer) is in test_model_class_training_output.py and test_model_class_save_load.py.
 
 import dataclasses
-import inspect
 import io
 import re
 
@@ -35,10 +34,12 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+import piano.model
 from piano import Composer
 from piano.core.config import Config, OutputConfig, build_config
 from piano.core.training_output import (CheckpointFiles, epoch_label, format_piano_losses, format_scvi_losses,
                                         minibatches, note, write_epoch_line)
+from settings_helpers import config_arguments, turn_notes_on
 
 N_CELLS = 200
 N_GENES = 30
@@ -74,12 +75,9 @@ def make_composer(mode='piano', **kwargs):
     return Composer(make_adata(), mode=mode, **COVARIATES[mode], **{**SMALL, 'outdir': None, **kwargs})
 
 
-def composer_config():
-    """The Config a small PIANO Composer is created with (build_config with the Composer's argument defaults)."""
-    parameters = inspect.signature(Composer.__init__).parameters.values()
-    defaults = {p.name: p.default for p in parameters
-                if p.name not in ('self', 'adata') and p.kind is not inspect.Parameter.KEYWORD_ONLY}
-    config, _ = build_config(N_CELLS, **{**defaults, **COVARIATES['piano'], **SMALL, 'outdir': None})
+def small_piano_config():
+    """Return the Config of a small PIANO-mode model, from build_config, with the output settings' field defaults."""
+    config, _ = build_config(N_CELLS, **config_arguments(**COVARIATES['piano'], **SMALL))
     return config
 
 
@@ -107,7 +105,7 @@ def same_weights(saved, network):
 # ---------------------------------------------------------------------------
 def test_new_config_has_the_composer_output_settings():
     # A Composer's Config holds the Composer's per-call output, as the plain Composer always printed and wrote
-    config = composer_config()
+    config = small_piano_config()
     for name, value in COMPOSER_OUTPUT.items():
         assert getattr(config.output, name) == value, name
     # They are fields of the output group, with the Composer's values as their defaults
@@ -116,7 +114,7 @@ def test_new_config_has_the_composer_output_settings():
 
 
 def test_replace_sets_a_calls_output_settings_and_leaves_the_config():
-    config = composer_config()
+    config = small_piano_config()
     output = model_class_output()
     replaced = config.replace(**{name: getattr(output, name) for name in COMPOSER_OUTPUT})
 
@@ -140,7 +138,7 @@ INVALID_OUTPUT = {
 @pytest.mark.parametrize('name', INVALID_OUTPUT)
 def test_per_call_output_settings_are_checked(name):
     value = INVALID_OUTPUT[name]
-    config = composer_config()
+    config = small_piano_config()
     with pytest.raises(ValueError, match=name) as raised:
         config.replace(**{name: value})
     assert repr(value) in str(raised.value)
@@ -155,7 +153,7 @@ def test_epoch_line_format_error_lists_the_formats():
 
 
 def test_per_call_output_settings_round_trip_as_plain_values():
-    config = composer_config().replace(epoch_line_format='model class', checkpoint_subfolder=None,
+    config = small_piano_config().replace(epoch_line_format='model class', checkpoint_subfolder=None,
                                        show_minibatch_progress=False)
     assert Config.from_dict(config.as_dict()) == config
 
@@ -375,80 +373,81 @@ def test_model_class_output_writes_files_quietly_in_outdir_itself(tmp_path, caps
 
 
 # ---------------------------------------------------------------------------
-# The Composer prints and writes as before (coverage: passes before the change too)
+# The notes a model class prints with piano's notes on, in order
 # ---------------------------------------------------------------------------
-# The Composer's epoch lines: "Epoch Total: ..." in PIANO mode, "Epoch <0-based epoch> Reconstruction: ..." in scVI mode
-COMPOSER_EPOCH_LINE = re.compile(r'Epoch (Total: |\d+ )')
+# The model classes' epoch lines, "Epoch n/N: ..."
+EPOCH_LINE = re.compile(r'Epoch \d+/\d+: ')
+# min_delta is out of reach, so with patience=1 training stops after its 2nd epoch
+STOP_AFTER_2_EPOCHS = {'early_stopping': True, 'early_stopping_patience': 1, 'early_stopping_min_delta': 1e6}
 
 
-def training_notes(stdout):
-    """The lines of stdout that are not the Composer's epoch lines, in order."""
-    return [line for line in stdout.splitlines() if line.strip() and not COMPOSER_EPOCH_LINE.match(line)]
+def make_model(class_name, **kwargs):
+    """A small model of the class class_name on the CPU, uncompiled, with seed 0 and the batch as its covariate."""
+    covariates = {'PIANO': {'categorical_covariate_keys': ['batch']}, 'SCVI': {'batch_key': 'batch'}}[class_name]
+    settings = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 4, 'memory_mode': 'CPU', 'compile_model': False,
+                'random_seed': 0, **covariates, **kwargs}
+    return getattr(piano.model, class_name)(make_adata(), **settings)
 
 
-def test_composer_piano_training_prints_its_notes_in_order(tmp_path, capsys):
-    pianist = make_composer('piano', outdir=str(tmp_path), save_initial_weights=True, checkpoint_epochs=[2])
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model()
+def train_printing_notes(model, monkeypatch, capsys, **train_kwargs):
+    """Train model on the CPU with minibatches of 64 cells and piano's notes on; return the lines printed, in order."""
+    turn_notes_on(monkeypatch)
     capsys.readouterr()
-    pianist.train()
-    stdout = capsys.readouterr().out
+    model.train(**{'max_epochs': 2, 'batch_size': 64, 'accelerator': 'cpu', **train_kwargs})
+    return [line for line in capsys.readouterr().out.splitlines() if line.strip()]
 
-    folder = f'{tmp_path}/checkpoints'
-    assert pianist.checkpoint_path == folder
-    best = pianist.best_epoch
-    assert training_notes(stdout) == [
-        f'Training started using device={pianist.device} and memory_mode=CPU with up to 2 epochs and random seed 0 for '
-        'run version: piano_integration',
-        f'Model saved at {folder}/model_epoch=-1.pt',
+
+def training_notes(lines):
+    """The lines that are not epoch lines, in order."""
+    return [line for line in lines if not EPOCH_LINE.match(line)]
+
+
+def test_piano_training_prints_its_notes_in_order(tmp_path, capsys, monkeypatch):
+    model = make_model('PIANO')
+    lines = train_printing_notes(model, monkeypatch, capsys, checkpoint_dir=str(tmp_path), checkpoint_epochs=[2])
+
+    best = model.best_epoch
+    assert training_notes(lines) == [
+        'Training started using device=cpu and memory_mode=CPU with up to 2 epochs and random seed 0 for run version: '
+        'piano_integration',
         'Compilation turned off (compile_model=False)',
-        f'Model after 2 epochs saved to {folder}/model_epochs=2.pt',
-        f'Model of the last epoch, after 2 epochs, saved to {folder}/model_last.pt',
-        f'Best model at epoch {best - 1} saved to {folder}/model_checkpoint.pt',
-        f'Best model, after {best} epochs, saved to {folder}/model_best.pt',
+        f'Model after 2 epochs saved to {tmp_path}/model_epochs=2.pt',
+        f'Model of the last epoch, after 2 epochs, saved to {tmp_path}/model_last.pt',
+        f'Best model at epoch {best} saved to {tmp_path}/model_checkpoint.pt',
+        f'Best model, after {best} epochs, saved to {tmp_path}/model_best.pt',
     ]
-    lines = [line for line in stdout.splitlines() if COMPOSER_EPOCH_LINE.match(line)]
-    assert len(lines) == 2 and all(line.startswith('Epoch Total: ') for line in lines)
-    # The epoch lines come between the compiling note and the epoch checkpoint's note
-    notes_and_lines = [line for line in stdout.splitlines() if line.strip()]
-    assert notes_and_lines.index(lines[0]) == 3
+    # The two epoch lines come between the compiling note and the epoch checkpoint's note
+    assert [index for index, line in enumerate(lines) if EPOCH_LINE.match(line)] == [2, 3]
+    assert all(line.startswith(f'Epoch {n}/2: Total: ') for n, line in zip((1, 2), lines[2:4]))
 
 
-def test_composer_scvi_training_prints_its_notes_in_order(tmp_path, capsys):
-    pianist = make_composer('scvi', outdir=str(tmp_path), save_initial_weights=True, checkpoint_epochs=[2])
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model()
-    capsys.readouterr()
-    pianist.train()
-    stdout = capsys.readouterr().out
+def test_scvi_training_prints_its_notes_in_order(tmp_path, capsys, monkeypatch):
+    model = make_model('SCVI')
+    lines = train_printing_notes(model, monkeypatch, capsys, checkpoint_dir=str(tmp_path), checkpoint_epochs=[2])
 
-    folder = f'{tmp_path}/checkpoints'
-    n_train, n_validation = len(pianist.train_indices), len(pianist.validation_indices)
-    assert [line for line in stdout.splitlines() if line.strip()][:3] == [
-        f'Training in scVI mode on {n_train} cells ({n_validation} for validation) using device={pianist.device} and '
-        f'memory_mode=CPU with up to 2 epochs and random seed 0 for run version: piano_integration',
-        f'Model saved at {folder}/model_epoch=-1.pt',
+    n_train, n_validation = len(model.train_indices), len(model.validation_indices)
+    assert lines[:2] == [
+        f'Training in scVI mode on {n_train} cells ({n_validation} for validation) using device=cpu and '
+        'memory_mode=CPU with up to 2 epochs and random seed 0 for run version: piano_integration',
         'Compilation turned off (compile_model=False)',
     ]
-    # scVI mode saves an epoch's checkpoint before printing its line
-    assert [line for line in stdout.splitlines() if line.strip()][3:] == [
-        AnyEpochLine(0),
-        f'Model after 2 epochs saved to {folder}/model_epochs=2.pt',
+    # SCVI saves an epoch's checkpoint before printing its line
+    assert lines[2:] == [
         AnyEpochLine(1),
-        f'Model of the last epoch, after 2 epochs, saved to {folder}/model_last.pt',
-        f'Model of the last epoch (1) saved to {folder}/model_checkpoint.pt',
-        f'Best model, after {pianist.best_epoch} epochs, saved to {folder}/model_best.pt',
+        f'Model after 2 epochs saved to {tmp_path}/model_epochs=2.pt',
+        AnyEpochLine(2),
+        f'Model of the last epoch, after 2 epochs, saved to {tmp_path}/model_last.pt',
+        f'Model of the last epoch (2) saved to {tmp_path}/model_checkpoint.pt',
+        f'Best model, after {model.best_epoch} epochs, saved to {tmp_path}/model_best.pt',
     ]
 
 
 class AnyEpochLine:
-    """Equal to scVI mode's Composer line of the 0-based epoch_idx, with the validation ELBO, whatever its numbers."""
+    """Equal to SCVI's line of epoch n of 2 with the validation ELBO, whatever its numbers."""
 
-    def __init__(self, epoch_idx):
-        self.pattern = (rf'Epoch {epoch_idx} Reconstruction: \S+, KL: \S+, KLD weight: \S+, '
-                        r'Validation ELBO: \S+')
+    def __init__(self, n):
+        self.pattern = (rf'Epoch {n}/2: Loss: \S+, Reconstruction: \S+, KL: \S+, KLD weight: \S+, '
+                        r'Validation ELBO: \S+, Time: \S+ s')
 
     def __eq__(self, line):
         return isinstance(line, str) and re.fullmatch(self.pattern, line) is not None
@@ -457,39 +456,41 @@ class AnyEpochLine:
         return f'<line matching {self.pattern!r}>'
 
 
-def test_composer_piano_early_stopping_notes(capsys):
-    # PIANO mode's early stopping prints its two notes: an improvement, then none for patience epochs
-    pianist = make_composer('piano', max_epochs=4, early_stopping=True, patience=1, min_delta=1e6)
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model()
-    capsys.readouterr()
-    pianist.train()
-    notes = training_notes(capsys.readouterr().out)
+def test_piano_early_stopping_notes(capsys, monkeypatch):
+    # PIANO's early stopping prints its two notes: an improvement, then none for patience epochs
+    model = make_model('PIANO')
+    notes = training_notes(train_printing_notes(model, monkeypatch, capsys, max_epochs=4, **STOP_AFTER_2_EPOCHS))
 
     assert notes[2] == 'Epoch improvement of inf >= min_delta of 1000000.000'
     assert notes[3] == 'No improvement in the last 1 epochs. Early stopping'
-    assert pianist.best_epoch is not None
+    assert model.best_epoch is not None
 
 
-def test_composer_scvi_early_stopping_note(capsys):
-    # scVI mode's early stopping cannot see an improvement after its first epoch (min_delta far above any change), so it
+def test_scvi_early_stopping_note(capsys, monkeypatch):
+    # SCVI's early stopping cannot see an improvement after its first epoch (min_delta far above any change), so it
     # stops after patience 1 with its one note, after the last epoch line
-    pianist = make_composer('scvi', max_epochs=10, early_stopping=True, patience=1, min_delta=1e6)
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model()
-    capsys.readouterr()
-    pianist.train()
-    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    lines = train_printing_notes(make_model('SCVI'), monkeypatch, capsys, max_epochs=10, **STOP_AFTER_2_EPOCHS)
 
     stop_note = 'No improvement of the validation ELBO in the last 1 epochs. Early stopping'
     assert lines.count(stop_note) == 1
-    n_epoch_lines = len([line for line in lines if COMPOSER_EPOCH_LINE.match(line)])
+    n_epoch_lines = len([line for line in lines if EPOCH_LINE.match(line)])
     assert 1 <= n_epoch_lines < 10
-    assert COMPOSER_EPOCH_LINE.match(lines[lines.index(stop_note) - 1])
+    assert EPOCH_LINE.match(lines[lines.index(stop_note) - 1])
 
 
+@pytest.mark.parametrize('class_name', ['PIANO', 'SCVI'])
+def test_model_last_note_counts_epochs_trained(tmp_path, capsys, monkeypatch, class_name):
+    # Epochs trained (counted from 1), as model_epochs=<N>.pt and best_epoch count them: early stopping ends training
+    # after 2 of 5 epochs
+    lines = train_printing_notes(make_model(class_name), monkeypatch, capsys, max_epochs=5,
+                                 checkpoint_dir=str(tmp_path), **STOP_AFTER_2_EPOCHS)
+
+    assert f'Model of the last epoch, after 2 epochs, saved to {tmp_path}/model_last.pt' in lines
+
+
+# ---------------------------------------------------------------------------
+# The Composer without files
+# ---------------------------------------------------------------------------
 def test_composer_without_outdir_writes_no_files(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     pianist = make_composer('scvi')

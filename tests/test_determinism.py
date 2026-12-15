@@ -30,6 +30,7 @@ import pytest
 import torch
 
 import piano
+import piano.model
 from piano import Composer
 
 N_CELLS = 200
@@ -59,6 +60,24 @@ def make_composer(tmp_path, deterministic, memory_mode='CPU', random_seed=0, ada
         max_epochs=1, batch_size=64, early_stopping=False, deterministic=deterministic, random_seed=random_seed,
         outdir=str(tmp_path), **model_kwargs,
     )
+
+
+def make_model(deterministic=False, memory_mode='CPU', random_seed=0, adata=None, model='ksi-psi'):
+    """
+    Return a small model of the class model names: a PIANO parameterization ('ksi-psi', 'mu-theta') with the batch as its
+    categorical covariate, or 'scvi' for SCVI with 'batch' as its batch_key.
+    """
+    model_kwargs = (dict(batch_key='batch') if model == 'scvi'
+                    else dict(parameterization=model, categorical_covariate_keys=['batch']))
+    model_class = piano.model.SCVI if model == 'scvi' else piano.model.PIANO
+    return model_class(make_adata() if adata is None else adata, memory_mode=memory_mode, compile_model=False,
+                       deterministic=deterministic, random_seed=random_seed, n_hidden=16, n_layers=1, n_latent=4,
+                       **model_kwargs)
+
+
+def network_weights(model):
+    """Return a copy of the weights of model's network."""
+    return {name: value.clone() for (name, value) in model.module.state_dict().items()}
 
 
 def prepare_data(pianist):
@@ -97,14 +116,14 @@ def test_deterministic_false_turns_off_deterministic_algorithms(restore_determin
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a GPU')
-def test_gpu_training_after_a_deterministic_composer(restore_determinism, tmp_path):
-    make_composer(tmp_path, deterministic=True)
+def test_gpu_training_after_a_deterministic_training(restore_determinism):
+    make_model(deterministic=True).train(max_epochs=1, batch_size=64, accelerator='cpu')
 
     # Previously failed in the first GPU matrix multiplication with the CuBLAS determinism error
     # ("... set CUBLAS_WORKSPACE_CONFIG ..."), as deterministic algorithms were still on
-    pianist = make_composer(tmp_path, deterministic=False, memory_mode='GPU')
-    pianist.run_pipeline()
-    assert pianist.trained_model
+    model = make_model(deterministic=False, memory_mode='GPU')
+    model.train(max_epochs=1, batch_size=64, accelerator='gpu')
+    assert model.is_trained
 
 
 def test_deterministic_true_sets_cublas_workspace_config(restore_determinism, tmp_path, monkeypatch):
@@ -154,16 +173,17 @@ def seed_global_rngs(seed):
 
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 @pytest.mark.parametrize('deterministic', [True, False])
-def test_composer_accepts_random_seed_none(restore_determinism, tmp_path, memory_mode, deterministic):
+def test_model_accepts_random_seed_none(restore_determinism, tmp_path, memory_mode, deterministic):
     adata = make_adata()
     if memory_mode == 'backed':
         # Backed mode reads the counts from an h5ad file, written to tmp_path
         adata.write_h5ad(tmp_path / 'adata.h5ad')
         adata = ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r')
 
-    # Previously raised AttributeError: 'Composer' object has no attribute 'random_seed'
-    pianist = make_composer(tmp_path, deterministic=deterministic, memory_mode=memory_mode, random_seed=None, adata=adata)
-    assert pianist.random_seed is None
+    # Previously raised AttributeError: 'Composer' object has no attribute 'random_seed'. The model classes then seed
+    # from piano.settings.seed, which the settings show
+    model = make_model(deterministic=deterministic, memory_mode=memory_mode, random_seed=None, adata=adata)
+    assert model.settings['random_seed'] == piano.settings.seed
 
 
 def test_composer_without_random_seed_leaves_global_rngs_unchanged(restore_determinism, tmp_path):
@@ -197,34 +217,30 @@ def test_training_without_random_seed_follows_the_callers_rng(restore_determinis
 # deterministic=None: same as deterministic=False, stored as False
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
-def test_composer_accepts_deterministic_none(restore_determinism, tmp_path, memory_mode):
+def test_model_accepts_deterministic_none(restore_determinism, tmp_path, memory_mode):
     adata = make_adata()
     if memory_mode == 'backed':
         # Backed mode reads the counts from an h5ad file, written to tmp_path
         adata.write_h5ad(tmp_path / 'adata.h5ad')
         adata = ad.read_h5ad(tmp_path / 'adata.h5ad', backed='r')
 
-    # Turn deterministic algorithms on first, so the None Composer has to turn them off as deterministic=False does
-    make_composer(tmp_path, deterministic=True)
-
     # Previously raised AttributeError: 'Composer' object has no attribute 'deterministic'
-    pianist = make_composer(tmp_path, deterministic=None, memory_mode=memory_mode, adata=adata)
-    # The same state test_deterministic_false_turns_off_deterministic_algorithms checks for deterministic=False
-    assert pianist.deterministic is False
+    model = make_model(deterministic=None, memory_mode=memory_mode, adata=adata)
+    assert model.settings['deterministic'] is False
+
+
+def test_training_with_deterministic_none_runs_like_false(restore_determinism):
+    # Turn deterministic algorithms on first, so the check below is not just torch's default
+    make_model(deterministic=True).train(max_epochs=1, batch_size=64, accelerator='cpu')
+    assert torch.are_deterministic_algorithms_enabled()
+
+    # One CPU epoch: train() sets the flags from the setting, stored as False
+    model = make_model(deterministic=None)
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
+    assert model.is_trained
+    assert model.settings['deterministic'] is False
     assert not torch.are_deterministic_algorithms_enabled()
     assert not torch.backends.cudnn.deterministic
-
-
-def test_training_with_deterministic_none_runs_like_false(restore_determinism, tmp_path):
-    # Turn deterministic algorithms on first, so the check below is not just torch's default
-    make_composer(tmp_path, deterministic=True)
-
-    # One CPU epoch: train() calls set_determinism() with no arguments, which reads the stored setting
-    pianist = make_composer(tmp_path, deterministic=None)
-    pianist.run_pipeline()
-    assert pianist.trained_model
-    assert pianist.deterministic is False
-    assert not torch.are_deterministic_algorithms_enabled()
 
 
 # ---------------------------------------------------------------------------
@@ -250,18 +266,14 @@ def test_initial_weights_without_draws_match_seeding_just_before_building(restor
 @pytest.mark.parametrize('memory_mode', [
     'CPU', pytest.param('GPU', marks=pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a GPU')),
 ])
-def test_initial_weights_ignore_draws_before_building(restore_determinism, tmp_path, memory_mode, model):
-    pianist = make_composer(tmp_path, deterministic=False, memory_mode=memory_mode, model=model)
-    prepare_data(pianist)
-    weights = initial_weights(pianist)
+def test_initial_weights_ignore_draws_before_building(restore_determinism, memory_mode, model):
+    weights = network_weights(make_model(memory_mode=memory_mode, model=model))
 
     # Previously the extra draw (e.g. from a notebook cell) changed the initial weights for the same random_seed
-    pianist = make_composer(tmp_path, deterministic=False, memory_mode=memory_mode, model=model)
-    prepare_data(pianist)
     torch.rand(1)
     if memory_mode == 'GPU':
         torch.rand(1, device='cuda')  # Nor does a draw from the CUDA generator, which is not seeded for building
-    assert_same_weights(weights, initial_weights(pianist))
+    assert_same_weights(weights, network_weights(make_model(memory_mode=memory_mode, model=model)))
 
 
 @pytest.mark.parametrize('model', ['ksi-psi', 'scvi'])

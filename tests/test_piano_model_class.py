@@ -36,8 +36,7 @@ import torch
 
 import piano
 import piano.model
-from piano import Composer
-from piano.utils.composer import PIANO_DEFAULTS
+from piano.core.config import PIANO_DEFAULTS
 
 # Above 512, PIANO's default batch size, so that train() with its default batch size has a minibatch per epoch (PIANO
 # drops an epoch's last incomplete minibatch)
@@ -179,9 +178,8 @@ def test_batch_key_also_in_categorical_covariate_keys_warns_and_is_used_once(cat
 # Defaults
 # ---------------------------------------------------------------------------
 def test_constructor_defaults_are_piano_mode_defaults():
-    # The network is 3 x 256 with 32 latent dimensions; the other settings are those of a Composer in PIANO mode
+    # The network is 3 x 256 with 32 latent dimensions; the other settings are PIANO mode's
     parameters = inspect.signature(piano.model.PIANO).parameters
-    composer_parameters = inspect.signature(Composer).parameters
     defaults = {key: parameters[key].default for key in parameters}
 
     network = {key: value for key, value in DEFAULT_NETWORK.items() if key != 'n_latent'}
@@ -191,11 +189,11 @@ def test_constructor_defaults_are_piano_mode_defaults():
     for key in ['latent_size', 'distribution', 'n_latent', 'gene_likelihood']:
         assert defaults[key] is None, key
     settings = piano.model.PIANO(make_adata(), batch_key='batch', **SMALL_SETUP).settings
-    assert settings['latent_size'] == DEFAULT_NETWORK['n_latent']
-    assert settings['distribution'] == composer_parameters['distribution'].default
+    assert (settings['latent_size'], settings['distribution']) == (DEFAULT_NETWORK['n_latent'], 'nb')
     assert defaults['matmul_precision'] == PIANO_DEFAULTS['matmul_precision']
-    for key in ['dropout_rate', 'parameterization']:
-        assert defaults[key] == composer_parameters[key].default, key
+    # PIANO mode's values of the settings PIANO_DEFAULTS leaves out, pinned
+    pinned = {'dropout_rate': 0.1, 'parameterization': 'ksi-psi'}
+    assert {key: defaults[key] for key in pinned} == pinned
     for key in ['layer', 'batch_key', 'categorical_covariate_keys', 'continuous_covariate_keys',
                 'sparse_continuous_covariate_keys', 'stratify_column', 'samples_per_class']:
         assert defaults[key] is None, key
@@ -236,19 +234,18 @@ def test_train_max_epochs_defaults_to_piano_mode():
     assert not np.array_equal(default, latent(PIANO_DEFAULTS['max_epochs'] - 1))
 
 
-# Each training setting of plan_kwargs, the value a PIANO-mode Composer uses by default, and another valid value. The KL
-# defaults are read from PIANO_DEFAULTS, not pinned: one-epoch runs only see the KL schedule's slope. The adversary's
-# warm-up has no effect while its weight is constant (the default), so test_adversary_warm_up_changes_the_trained_model
-# tests its other value
-COMPOSER_PARAMETERS = inspect.signature(Composer).parameters
+# Each training setting of plan_kwargs, PIANO mode's default value, and another valid value. The KL defaults are read
+# from PIANO_DEFAULTS (min_kl_weight and the adversary's weights, which it leaves out, are pinned): one-epoch runs only
+# see the KL schedule's slope. The adversary's warm-up has no effect while its weight is constant (the default), so
+# test_adversary_warm_up_changes_the_trained_model tests its other value
 PLAN_DEFAULTS = {
     'lr': (PIANO_DEFAULTS['lr'], 10 * PIANO_DEFAULTS['lr']),
     'weight_decay': (PIANO_DEFAULTS['weight_decay'], 0.5),
-    'min_kl_weight': (COMPOSER_PARAMETERS['min_kld_weight'].default, 0.25),
+    'min_kl_weight': (0.0, 0.25),
     'max_kl_weight': (PIANO_DEFAULTS['max_kld_weight'], 50.0),
     'n_epochs_kl_warmup': (PIANO_DEFAULTS['n_annealing_epochs'], 1),
-    'min_adv_weight': (COMPOSER_PARAMETERS['min_adv_weight'].default, 0.0),
-    'max_adv_weight': (COMPOSER_PARAMETERS['max_adv_weight'].default, 5.0),
+    'min_adv_weight': (0.5, 0.0),
+    'max_adv_weight': (0.5, 5.0),
     'n_adv_annealing_epochs': (PIANO_DEFAULTS['n_adv_annealing_epochs'], None),
 }
 
@@ -623,3 +620,67 @@ def test_anndata_is_unchanged_by_construction_training_and_inference():
     assert list(adata.obsm) == list(original.obsm)
     assert list(adata.obsp) == list(original.obsp)
     assert list(adata.uns) == list(original.uns)
+
+
+# ---------------------------------------------------------------------------
+# Creation checks of sparse continuous covariates and parameterization
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('memory_mode', ['GPU', 'SparseGPU', 'CPU'])
+def test_sparse_continuous_covariates_outside_sparse_cpu_raise_at_construction(memory_mode, monkeypatch):
+    # Without a GPU, GPU modes fall back to CPU modes (SparseGPU to SparseCPU, which supports these covariates), so
+    # pretend a GPU is present to test the GPU-mode rule on any node; the check comes before the network is built
+    if memory_mode in ('GPU', 'SparseGPU'):
+        monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+
+    # Earlier piano versions failed at the first batch: "mat1 and mat2 shapes cannot be multiplied"
+    with pytest.raises(ValueError, match='only supported in SparseCPU memory mode'):
+        make_model(memory_mode=memory_mode, sparse_continuous_covariate_keys=[('drug', 'dose')])
+
+
+@pytest.mark.parametrize('parameterization', ['mu_theta', 'MU_THETA', None])
+def test_unknown_parameterization_raises_at_construction(parameterization):
+    # Earlier piano versions only warned and trained the ksi-psi model (None failed in .lower() with an
+    # AttributeError)
+    with pytest.raises(ValueError, match=rf"parameterization must be one of \('ksi-psi', 'mu-theta'\) \(in any case\), "
+                                         rf"not '{parameterization}'"):
+        make_model(parameterization=parameterization)
+
+
+@pytest.mark.parametrize('parameterization', ['ksi-psi', 'mu-theta', 'Mu-Theta', 'KSI-PSI'])
+def test_known_parameterizations_are_accepted_in_any_case(parameterization):
+    assert make_model(parameterization=parameterization).settings['parameterization'] == parameterization.lower()
+
+
+# ---------------------------------------------------------------------------
+# Training checks and warnings that only Composer tests covered
+# ---------------------------------------------------------------------------
+def test_zero_max_epochs_raise_before_training(tmp_path):
+    model = make_model()
+    with pytest.raises(ValueError, match='max_epochs must be at least 1, not 0'):
+        model.train(**{**SMALL_TRAINING, 'max_epochs': 0}, checkpoint_dir=str(tmp_path / 'files'))
+    assert not model.is_trained
+    assert not (tmp_path / 'files').exists()
+
+
+@pytest.mark.parametrize('settings', [
+    {'adversarial': True, 'batch_key': 'batch'},
+    {'adversarial': True, 'batch_key': None, 'categorical_covariate_keys': ['donor']},
+    {'adversarial': False, 'batch_key': None},
+], ids=['batch_key', 'categorical_covariate_keys', 'adversary_off_without_covariates'])
+def test_no_adversary_warning_where_the_setting_has_an_effect(settings):
+    # The adversary trains with categorical covariates, and adversarial=False needs none: neither is warned about
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        model = make_model(**settings)
+        model.train(**SMALL_TRAINING)
+    assert not [warning for warning in caught if 'adversarial=True has no effect' in str(warning.message)]
+
+
+def test_a_new_model_has_no_split_or_history():
+    # As SCVI's (test_scvi_model_class.py), before and after training: PIANO trains on all cells, keeping no split
+    model = make_model()
+    assert model.train_indices is None and model.validation_indices is None and model.history is None
+
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained
+    assert model.train_indices is None and model.validation_indices is None

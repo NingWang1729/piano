@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import copy
-import inspect
 import io
 import pickle
 import warnings
@@ -29,12 +28,14 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+import piano.model
 from piano import Composer
 from piano.core.adata_checks import unseen_categorical_values, unseen_sparse_categories
 from piano.core.config import build_config
 from piano.core.training_data import Encodings, TrainingData, encode_covariates, make_dataset, sampler_device
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 from piano.utils.data import AnnDataset, BackedAnnDataset, SparseCPUAnnDataset
+from settings_helpers import config_arguments
 
 # Expected values are those of the code before piano.core.training_data, written out as literals.
 
@@ -96,6 +97,8 @@ NO_TRAINING_ADATA_MESSAGE = (
     "to get_latent_representation / get_counterfactual"
 )
 
+# One training epoch of make_model on the CPU
+MODEL_TRAINING = {'max_epochs': 1, 'batch_size': 4, 'accelerator': 'cpu'}
 # Skips a case without a CUDA GPU
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 
@@ -143,23 +146,19 @@ def write_backed(adata, tmp_path):
     return ad.read_h5ad(path, backed='r')
 
 
-def composer_defaults():
-    """The Composer's argument defaults, by name: every setting (not adata, nor the removed keyword-only gene arguments)."""
-    parameters = inspect.signature(Composer.__init__).parameters.values()
-    return {
-        p.name: p.default for p in parameters
-        if p.name not in ('self', 'adata') and p.kind is not inspect.Parameter.KEYWORD_ONLY
-    }
-
-
 def make_config(n_cells=8, **changes):
-    """The Config of a Composer on n_cells cells with SMALL settings and changes, from build_config."""
-    return build_config(n_cells, **{**composer_defaults(), **SMALL, **changes})[0]
+    """Return the Config of a model on n_cells cells with SMALL settings and changes, from build_config."""
+    return build_config(n_cells, **config_arguments(**{**SMALL, **changes}))[0]
 
 
 def make_composer(adata, **changes):
     """A Composer on adata with SMALL settings and changes."""
     return Composer(adata, **{**SMALL, **changes})
+
+
+def make_model(adata):
+    """A small PIANO model on adata in the CPU memory mode, with PIANO's covariates."""
+    return piano.model.PIANO(adata, memory_mode='CPU', n_hidden=8, n_layers=1, n_latent=2, compile_model=False, **PIANO)
 
 
 def encode(adatas, **changes):
@@ -337,6 +336,44 @@ def test_prepare_adatas_read_counts_from_the_layer_once():
     assert data.adatas[0] is prepared
 
 
+def counts_share_memory(prepared_counts, layer_counts):
+    """True if the prepared counts and the layer's counts use the same buffer (the nonzero values for CSR)."""
+    if isinstance(layer_counts, csr_matrix):
+        return np.shares_memory(prepared_counts.data, layer_counts.data)
+    return np.shares_memory(prepared_counts, layer_counts)
+
+
+# The memory cost of a layer: its buffer is shared, as counts in X are, unless copy_adata copies it, for dense and CSR
+# layers in both in-memory CPU memory modes
+@pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU'])
+@pytest.mark.parametrize('layer_format', ['dense', 'csr'])
+@pytest.mark.parametrize('copy_adata', [False, True])
+def test_prepare_adatas_share_a_layers_counts_unless_copy_adata(copy_adata, layer_format, memory_mode):
+    adata = with_counts_layer(make_adata())
+    if layer_format == 'dense':
+        adata.layers['counts'] = COUNTS.copy()
+    data, _ = prepared_training_data([adata], layer='counts', copy_adata=copy_adata, memory_mode=memory_mode, **PIANO)
+
+    prepared_counts = data.adatas[0].X
+    np.testing.assert_array_equal(np.asarray(prepared_counts.todense() if layer_format == 'csr' else prepared_counts),
+                                  COUNTS)
+    assert counts_share_memory(prepared_counts, adata.layers['counts']) is not copy_adata
+
+
+def test_prepare_adatas_materialize_a_views_layer():
+    # A view re-reads its parent, so its layer is copied, as its X is
+    parent = with_counts_layer(make_adata())
+    parent.layers['counts'] = COUNTS.copy()
+    view = parent[:6]
+    # A dense row slice reads the parent's buffer, so a shared layer would show here
+    assert np.shares_memory(view.layers['counts'], parent.layers['counts'])
+    data, _ = prepared_training_data([view], layer='counts', **PIANO)
+
+    prepared = data.adatas[0]
+    assert not prepared.is_view and not np.shares_memory(prepared.X, parent.layers['counts'])
+    np.testing.assert_array_equal(prepared.X, COUNTS[:6])
+
+
 def test_prepare_adatas_keep_a_backed_adata(tmp_path):
     adata = write_backed(make_adata(), tmp_path)  # The .h5ad file goes to tmp_path
     data, _ = prepared_training_data([adata], memory_mode='backed', **PIANO)
@@ -445,30 +482,13 @@ def test_sampler_device_with_a_gpu(memory_mode, expected):
 # ---------------------------------------------------------------------------
 # The Composer on these units: today's attributes, sharing rule, dataset reuse and pickles
 # ---------------------------------------------------------------------------
-def test_composer_encoding_attributes():
+def test_model_var_names_are_the_training_genes_without_the_index_name():
+    # The genes are rebuilt from the stored gene names, so the gene index's name is not kept
     adata = make_adata()
     adata.var.index.name = 'gene_ids'
-    composer = make_composer(adata, **PIANO)
-    composer.initialize_features()
-    assert composer.obs_encoding_dict == PIANO_CATEGORICAL
-    # Codes are Python ints, and the attributes are read-only (the table makes them all alike, so one write is enough)
-    assert all(type(code) is int for code in composer.obs_encoding_dict['cls'].values())
-    with pytest.raises(AttributeError):
-        composer.obs_encoding_dict = {}
-    assert composer.obs_decoding_dict == PIANO_DECODING
-    assert composer.sparse_continuous_covariates_dict == {}
-    assert isinstance(composer.var_names, pd.Index) and composer.var_names.equals(pd.Index(GENES))
-    # Rebuilt from the stored gene names, so the gene index's name is not kept
-    assert composer.var_names.name is None
-    # The categorical part: the counterfactual covariates without the continuous covariate's 0
-    np.testing.assert_array_equal(composer.counterfactual_categorical_covariates, PIANO_COUNTERFACTUAL[:-1])
-    np.testing.assert_array_equal(composer.counterfactual_covariates, PIANO_COUNTERFACTUAL)
-    np.testing.assert_array_equal(composer.categorical_mask, PIANO_MASK)
-    sizes = (
-        composer.input_size, composer.n_categorical_covariate_dims, composer.n_continuous_covariate_dims,
-        composer.n_sparse_continuous_covariate_dims, composer.n_total_covariate_dims,
-    )
-    assert sizes == (4, 5, 1, 0, 6)
+    model = make_model(adata)
+    assert isinstance(model.var_names, pd.Index) and model.var_names.equals(pd.Index(GENES))
+    assert model.var_names.name is None
 
 
 def test_composer_initialize_features_returns_none():
@@ -488,12 +508,6 @@ def test_composer_refuses_data_setting_changes_after_initialize_features(name, v
     setattr(composer, name, getattr(composer, name))
     with pytest.raises(ValueError, match=f'{name} cannot change after initialize_features().*create a new Composer'):
         setattr(composer, name, value)
-
-
-def test_composer_exact_mode_numbers_as_scvi_tools():
-    composer = make_composer(make_adata(), **EXACT)
-    composer.initialize_features()
-    assert composer.obs_encoding_dict == EXACT_CATEGORICAL
 
 
 def test_composer_initialize_features_again_needs_the_data_prepared_again():
@@ -519,24 +533,22 @@ def test_composer_prepares_data_in_a_memory_mode_set_after_creation():
     assert type(composer.prepare_data()) is SparseCPUAnnDataset
 
 
-def test_composer_latents_in_another_memory_mode_keep_the_training_dataset():
-    composer = make_composer(make_adata(), **PIANO)
-    training = composer.prepare_data()
-    composer.prepare_model()
-    latents = composer.get_latent_representation()
-    other = composer.get_latent_representation(memory_mode='SparseCPU')
-    np.testing.assert_allclose(other, latents, rtol=1e-6, atol=1e-6)
-    assert composer.train_adataset is training
+def test_latents_in_another_memory_mode_leave_the_training_memory_mode():
+    # The training cells read in SparseCPU give the latents of the training memory mode, which the model keeps
+    model = make_model(make_adata())
+    model.train(**MODEL_TRAINING)
+    latents = model.get_latent_representation()
+    np.testing.assert_allclose(model.get_latent_representation(memory_mode='SparseCPU'), latents, rtol=1e-6, atol=1e-6)
+    assert model.settings['memory_mode'] == 'CPU'
+    model.train(**MODEL_TRAINING)
 
 
-def test_composer_latents_in_another_memory_mode_before_prepare_data_keep_no_dataset():
-    composer = make_composer(make_adata(), **PIANO)
-    composer.prepare_model()
-    composer.get_latent_representation(memory_mode='SparseCPU')
-    assert not composer.prepared_data and composer.train_adataset is None
-    # Still allowed: no training dataset was built, so the memory mode can change
-    composer.configure_training(memory_mode='SparseCPU')
-    assert type(composer.prepare_data()) is SparseCPUAnnDataset
+def test_latents_in_another_memory_mode_before_training_leave_the_training_memory_mode():
+    # No training dataset is built before training, so training afterwards still reads the cells in its own memory mode
+    model = make_model(make_adata())
+    model.get_latent_representation(memory_mode='SparseCPU')
+    model.train(**MODEL_TRAINING)
+    assert model.is_trained and model.settings['memory_mode'] == 'CPU'
 
 
 def test_composer_refuses_a_memory_mode_its_training_adatas_cannot_use():

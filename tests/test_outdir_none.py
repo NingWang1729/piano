@@ -25,6 +25,7 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
+import piano.model
 from piano import Composer
 from test_trainer import call_at_each_epoch_end
 
@@ -81,32 +82,35 @@ def test_outdir_none_writes_no_files(tmp_path, monkeypatch, capsys, mode):
     assert 'None/' not in capsys.readouterr().out
 
 
-def test_outdir_none_loads_the_best_weights(tmp_path, monkeypatch):
-    # PIANO mode's final model is the best epoch, also without files: with every later epoch made worse in the loss that
-    # picks it ('ref'), the model holds the first epoch's weights, not the last
+def test_without_checkpoint_dir_the_model_keeps_the_best_weights(tmp_path, monkeypatch):
+    # PIANO's final model is the best epoch, also without files: with every later epoch made worse in the loss that picks
+    # it (the default monitor, unweighted_loss_train: the plan's 'ref'), the model holds the first epoch's weights, not
+    # the last
     monkeypatch.chdir(tmp_path)
-    pianist = make_composer(outdir=None, max_epochs=3)
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model()
+    model = piano.model.PIANO(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
+                              n_hidden=16, n_layers=1, n_latent=4)
     first_epoch_weights = {}
+
     # Records the first epoch's weights when that epoch ends
     def keep_first_epoch_weights(epoch_losses):
         if not first_epoch_weights:
-            first_epoch_weights.update(copy.deepcopy(pianist.model.state_dict()))
+            first_epoch_weights.update(copy.deepcopy(model.module.state_dict()))
+
     call_at_each_epoch_end(monkeypatch, 'PianoTrainingPlan', keep_first_epoch_weights)
-    training_step = pianist.model.training_step
+    training_step = model.module.training_step
+
     # Adds 1e6 to the 'ref' loss in every epoch after the first
     def training_step_with_later_epochs_worse(batch, kld_weight, adv_weight):
         losses = training_step(batch, kld_weight, adv_weight)
         if first_epoch_weights:
             losses['ref'] = losses['ref'] + 1e6
         return losses
-    pianist.model.training_step = training_step_with_later_epochs_worse
 
-    pianist.train()
-    assert pianist.best_epoch == 1
-    for name, weights in pianist.model.state_dict().items():
+    model.module.training_step = training_step_with_later_epochs_worse
+
+    model.train(max_epochs=3, batch_size=64, accelerator='cpu')
+    assert model.best_epoch == 1
+    for name, weights in model.module.state_dict().items():
         assert torch.equal(weights, first_epoch_weights[name]), name
     assert list_files(tmp_path) == []
 

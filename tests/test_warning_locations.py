@@ -185,10 +185,12 @@ def test_train_clipped_counts_point_at_the_call(model_class):
     assert warning_files(record, 'the largest uint16 value; clipping') == [__file__]
 
 
-@pytest.mark.parametrize('model_class', MODEL_CLASSES, ids=MODEL_CLASS_IDS)
-def test_train_unsaved_checkpoint_epochs_point_at_the_call(tmp_path, model_class):
+@pytest.mark.parametrize('model_class, settings', [
+    (piano.model.SCVI, {}), (piano.model.SCVI, {'exact': True}), (piano.model.PIANO, {}),
+], ids=['SCVI', 'SCVI-exact', 'PIANO'])
+def test_train_unsaved_checkpoint_epochs_point_at_the_call(tmp_path, model_class, settings):
     # No epoch improves by min_delta, so early stopping ends training after 2 epochs, before epoch 4 is saved
-    model = make_model(model_class)
+    model = make_model(model_class, **settings)
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         model.train(**{**SMALL_TRAINING, 'max_epochs': 5}, early_stopping=True, early_stopping_patience=1,

@@ -18,7 +18,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import copy
 import dataclasses
-import inspect
 import json
 import os
 import re
@@ -31,9 +30,7 @@ import pytest
 from scipy.sparse import csr_matrix
 
 from piano import Composer
-
-# piano.core.config is imported inside each test, so a missing module fails each test that needs it, and the Composer
-# tests that do not need it fail (or pass) for their own reasons
+from settings_helpers import config_arguments
 
 N_CELLS = 200
 N_GENES = 30
@@ -68,13 +65,6 @@ GROUP_FIELDS = {
         'print_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'print_notes', 'checkpoint_subfolder',
     ),
 }
-# The output settings each training call gives (the Composer its own defaults, the model classes theirs): fields of the
-# output group, but no Composer argument
-PER_CALL_OUTPUT_FIELDS = (
-    'print_epoch_lines', 'epoch_line_format', 'show_minibatch_progress', 'print_notes', 'checkpoint_subfolder',
-)
-# The training fields only the model classes set (the Composer passes its early stopping metric to training itself)
-MODEL_CLASS_ONLY_FIELDS = ('early_stopping_monitor',)
 
 # Composer settings readable as attributes today, compared after a pickle round trip and a deep copy
 SETTING_ATTRIBUTES = (
@@ -101,24 +91,10 @@ def make_composer(mode='piano', **kwargs):
     return Composer(make_adata(), **settings)
 
 
-def composer_defaults():
-    """The Composer's argument defaults, by name: every setting (not adata, nor the removed keyword-only gene arguments)."""
-    parameters = inspect.signature(Composer.__init__).parameters.values()
-    return {
-        p.name: p.default for p in parameters
-        if p.name not in ('self', 'adata') and p.kind is not inspect.Parameter.KEYWORD_ONLY
-    }
-
-
-def config_arguments(**changes):
-    """build_config's arguments: the Composer's defaults on the CPU memory mode, updated by changes."""
-    return {**composer_defaults(), 'memory_mode': 'CPU', **changes}
-
-
 def small_config(mode='piano', /, **changes):
-    """The Config of make_composer(mode, **changes), from build_config, and its creation notes."""
+    """Return the Config of a small model of mode with changes, from build_config, and its creation notes."""
     from piano.core.config import build_config
-    return build_config(N_CELLS, **config_arguments(**{'deterministic': False, 'outdir': None, **MODES[mode], **SMALL, **changes}))
+    return build_config(N_CELLS, **config_arguments(**{**MODES[mode], **SMALL, **changes}))
 
 
 def get_field(config, name):
@@ -143,17 +119,16 @@ def get_settings(pianist):
 # ---------------------------------------------------------------------------
 # The settings object: groups, frozen values, canonical spellings and builtins
 # ---------------------------------------------------------------------------
-def test_config_groups_hold_every_composer_setting_once():
+def test_config_groups_hold_every_setting_once():
     from piano.core.config import Config, DataConfig, ModelConfig, OutputConfig, TrainingConfig
 
     classes = {'model': ModelConfig, 'data': DataConfig, 'training': TrainingConfig, 'output': OutputConfig}
     assert [field.name for field in dataclasses.fields(Config)] == list(classes)
     for group, cls in classes.items():
         assert {field.name for field in dataclasses.fields(cls)} == set(GROUP_FIELDS[group]), group
-    # Each Composer argument is one field, in one group; the per-call output fields are no Composer argument
-    all_fields = [name for names in GROUP_FIELDS.values() for name in names
-                  if name not in PER_CALL_OUTPUT_FIELDS + MODEL_CLASS_ONLY_FIELDS]
-    assert sorted(all_fields) == sorted(composer_defaults())
+    # No setting is in two groups
+    all_fields = [name for names in GROUP_FIELDS.values() for name in names]
+    assert len(all_fields) == len(set(all_fields))
 
 
 def test_config_is_frozen():
@@ -237,21 +212,25 @@ def test_replace_routes_each_setting_to_its_group():
         config.replace(n_epochs=3)
 
 
-# configure_training calls that raise a ValueError, with the mode they need
+# Changes that raise a ValueError, with the mode they need and the message (build_config gives the same ones)
 INVALID_CHANGES = [
-    ('piano', {'max_epochs': 0}),
-    ('piano', {'n_annealing_epochs': -1}),
-    ('piano', {'train_size': 0.5}),
-    ('scvi', {'n_adv_annealing_epochs': 10}),
-    ('piano', {'checkpoint_epochs': [5]}),
-    ('piano', {'memory_mode': 'floppy'}),
+    ('piano', {'max_epochs': 0}, 'max_epochs must be at least 1, not 0'),
+    ('piano', {'n_annealing_epochs': -1}, 'n_annealing_epochs must be 0 (no annealing) or more, not -1'),
+    ('piano', {'train_size': 0.5},
+     "train_size is for mode='scvi': PIANO mode trains on all cells and holds none out for validation, so it cannot "
+     "take train_size=0.5: leave train_size as None or set mode='scvi'"),
+    ('scvi', {'n_adv_annealing_epochs': 10},
+     'scVI mode has no adversary, so no adversary warm-up: leave n_adv_annealing_epochs as None'),
+    ('piano', {'checkpoint_epochs': [5]},
+     'checkpoint_epochs must be from 1 to max_epochs=2 (numbers of trained epochs), not 5 in [5]'),
+    ('piano', {'memory_mode': 'floppy'},
+     "memory_mode must be one of ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed') (in any case), not 'floppy'"),
 ]
 
 
-@pytest.mark.parametrize('mode, changes', INVALID_CHANGES)
-def test_replace_raises_as_configure_training_and_keeps_the_config(mode, changes, tmp_path):
+@pytest.mark.parametrize('mode, changes, expected', INVALID_CHANGES)
+def test_replace_raises_and_keeps_the_config(mode, changes, expected, tmp_path):
     config, _ = small_config(mode, outdir=str(tmp_path))
-    expected = get_error(lambda: make_composer(mode, outdir=str(tmp_path)).configure_training(**changes))
     before = copy.deepcopy(config)
     with pytest.raises(ValueError, match=re.escape(expected)):
         config.replace(**changes)
@@ -317,11 +296,6 @@ def test_build_config_returns_the_creation_warnings_as_notes(case):
         assert config.model.adversarial is False
     if case == 'adversarial with covariates':
         assert config.model.adversarial is True
-    # Each note is the warning a Composer with the same settings gives today
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter('always')
-        make_composer('piano', **settings)
-    assert set(notes) <= {str(warning.message) for warning in record}
 
 
 @pytest.mark.parametrize('mode, settings, name', [
@@ -538,8 +512,8 @@ def test_composer_deepcopy_keeps_the_settings():
     assert (copied.lr, pianist.lr) == (0.5, 1e-3)
 
 
-def test_scvi_fixed_settings_default_to_the_composer_defaults():
-    # scVI mode requires these settings at their field defaults, so those must be the Composer's
+def test_scvi_fixed_settings_default_to_scvi_modes_values():
+    # scVI mode requires these settings at their field defaults: pinned, so a changed default fails here
     from piano.core.config import SCVI_MODE_FIXED_SETTINGS, Config
 
     field_defaults = {
@@ -547,4 +521,4 @@ def test_scvi_fixed_settings_default_to_the_composer_defaults():
         for group in dataclasses.fields(Config) for group_field in dataclasses.fields(group.type)
         if group_field.name in SCVI_MODE_FIXED_SETTINGS
     }
-    assert field_defaults == {name: composer_defaults()[name] for name in SCVI_MODE_FIXED_SETTINGS}
+    assert field_defaults == {'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'decoder_dropout_rate': 0.0}

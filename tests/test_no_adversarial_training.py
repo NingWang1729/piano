@@ -23,7 +23,7 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
 
 N_CELLS = 200
 N_GENES = 50
@@ -41,17 +41,21 @@ def make_adata(seed=0):
 
 
 @pytest.mark.parametrize('parameterization', ['ksi-psi', 'mu-theta'])
-def test_training_without_adversarial_loss(parameterization, tmp_path):
+def test_training_without_adversarial_loss(parameterization):
     # Without adversarial training the adversarial loss is a zero tensor, so the training step can detach it like the others
-    pianist = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-        adversarial=False, parameterization=parameterization, max_epochs=1, batch_size=64, early_stopping=False,
-        deterministic=False, outdir=str(tmp_path),
-    )
-    pianist.run_pipeline()
+    model = piano.model.PIANO(make_adata(), memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
+                              adversarial=False, parameterization=parameterization, n_hidden=16, n_layers=1, n_latent=4)
+    adversarial_losses = []
+    training_step = model.module.training_step
 
-    # The model trains on the GPU when one is available, even in CPU memory mode, so move the batch there as Composer.train does
-    batch = next(iter(pianist.train_adata_loader)).to(pianist.device)
-    losses = pianist.model.training_step(batch, kld_weight=0.0, adv_weight=1.0)
-    assert torch.is_tensor(losses['adv']) and losses['adv'].item() == 0
-    assert pianist.get_latent_representation().shape == (N_CELLS, pianist.model.latent_size)
+    def recording_step(batch, kld_weight, adv_weight):
+        losses = training_step(batch, kld_weight, adv_weight)
+        adversarial_losses.append(losses['adv'])
+        return losses
+
+    model.module.training_step = recording_step
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
+
+    assert adversarial_losses
+    assert all(torch.is_tensor(loss) and loss.item() == 0 for loss in adversarial_losses)
+    assert np.asarray(model.get_latent_representation()).shape == (N_CELLS, 4)

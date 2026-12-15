@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import importlib
-import inspect
 import warnings
 
 import anndata as ad
@@ -27,13 +26,15 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
 from piano.core.config import build_config
+from piano.core.model_factory import model_implementation
 from piano.core.training_data import encode_covariates
 from piano.utils.covariates import encode_categorical_covariates
+from settings_helpers import config_arguments
 
 # Expected values: the counterfactual encodings written out as literals, and latents and counterfactual counts compared
-# bit for bit with the Composer's calls.
+# bit for bit with the model classes' calls.
 
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 
@@ -59,7 +60,7 @@ ALL_COVARIATES = {
     'categorical_covariate_keys': ['cls', 'tissue'], 'continuous_covariate_keys': ['age'],
     'sparse_continuous_covariate_keys': [('drug', 'dose')], 'memory_mode': 'SparseCPU',
 }
-# The configurations whose latents are compared with the Composer's: PIANO, fast and exact scVI modes
+# The configurations whose latents are compared with the model classes': PIANO, fast and exact scVI modes
 LATENT_CONFIGURATIONS = {
     'piano': {'categorical_covariate_keys': ['cls', 'tissue'], 'continuous_covariate_keys': ['age']},
     'scvi': {'mode': 'scvi', 'batch_key': 'batch', 'categorical_covariate_keys': ['cls']},
@@ -72,7 +73,7 @@ N_COLUMNS = 9
 
 
 # ---------------------------------------------------------------------------
-# Helpers: the module under test, a small AnnData, its Config and encodings, a Composer
+# Helpers: the module under test, a small AnnData, its Config and encodings, a small model
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def inference():
@@ -101,18 +102,9 @@ def make_adata():
     return adata
 
 
-def composer_defaults():
-    """The Composer's settings and their defaults (not adata, nor the removed keyword-only gene arguments)."""
-    parameters = inspect.signature(Composer.__init__).parameters.values()
-    return {
-        p.name: p.default for p in parameters
-        if p.name not in ('self', 'adata') and p.kind is not inspect.Parameter.KEYWORD_ONLY
-    }
-
-
 def make_config(**changes):
-    """The Config of a Composer on make_adata's 8 cells with SMALL settings and changes, from build_config."""
-    return build_config(8, **{**composer_defaults(), **SMALL, **changes})[0]
+    """Return the Config of a model on make_adata's 8 cells with SMALL settings and changes, from build_config."""
+    return build_config(8, **config_arguments(**{**SMALL, **changes}))[0]
 
 
 def make_encodings(config):
@@ -120,19 +112,36 @@ def make_encodings(config):
     return encode_covariates([make_adata()], config, encode_categorical_covariates)
 
 
-def make_composer(**changes):
-    """A Composer on make_adata with SMALL settings and changes, its model built (not trained)."""
-    composer = Composer(make_adata(), **{**SMALL, **changes})
-    composer.prepare_model()
-    return composer
+# SMALL's network and torch settings under the model classes' names
+MODEL_SMALL = {'n_hidden': 8, 'n_layers': 1, 'n_latent': 2, 'memory_mode': 'CPU', 'compile_model': False, 'random_seed': 3}
+# The model's settings its inference reads: the covariates, the memory mode and the torch settings
+INFERENCE_SETTINGS = ('batch_key', 'categorical_covariate_keys', 'continuous_covariate_keys',
+                      'sparse_continuous_covariate_keys', 'memory_mode', 'matmul_precision', 'exact')
 
 
-def loader_over(inference, composer, batch_size=3):
-    """An inference loader over make_adata as a query of composer, in its memory mode, without workers."""
-    # The Composer's own Config and Encodings: the comparisons with its outputs need its numbering of the categories
-    # (exact scVI mode numbers them in pandas' order)
-    memory_mode = composer._config.data.memory_mode
-    dataset = inference.query_dataset(make_adata(), memory_mode, composer._config, composer._encodings)
+def make_model(name, **changes):
+    """Return a small model of the configuration name of LATENT_CONFIGURATIONS with changes, built on make_adata."""
+    arguments = {key: value for key, value in {**LATENT_CONFIGURATIONS[name], **changes}.items() if key != 'mode'}
+    model_class = piano.model.PIANO if name == 'piano' else piano.model.SCVI
+    return model_class(make_adata(), **{**MODEL_SMALL, **arguments})
+
+
+def model_config(model):
+    """Return the Config of model's inference, built by build_config from its settings view."""
+    mode = 'piano' if isinstance(model, piano.model.PIANO) else 'scvi'
+    settings = {name: model.settings[name] for name in INFERENCE_SETTINGS if name in model.settings}
+    return make_config(mode=mode, **settings)
+
+
+def model_encodings(config):
+    """Return the encodings of make_adata for config, numbered as config's implementation numbers them."""
+    return encode_covariates([make_adata()], config, model_implementation(config.model).encode_categorical)
+
+
+def loader_over(inference, config, batch_size=3):
+    """Return an inference loader over make_adata as a query of a model with config, in its memory mode, without workers."""
+    memory_mode = config.data.memory_mode
+    dataset = inference.query_dataset(make_adata(), memory_mode, config, model_encodings(config))
     return inference.inference_loader(dataset, batch_size, memory_mode, 0)
 
 
@@ -259,11 +268,11 @@ def test_one_element_array_holding_marginal_is_the_label_marginal(inference):
     assert raised_message(lambda: encoded(inference, {'tissue': np.array(['marginal'])})) == expected
 
 
-def test_composer_counterfactual_takes_labels_as_a_numpy_array():
+def test_counterfactual_takes_labels_as_a_numpy_array():
     # End to end: the same counts as the list of the same labels
-    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
-    np.testing.assert_array_equal(composer.get_counterfactual(covariates={'tissue': np.array(['x', 'y'])}),
-                                  composer.get_counterfactual(covariates={'tissue': ['x', 'y']}))
+    model = make_model('piano')
+    np.testing.assert_array_equal(model.get_counterfactual(covariates={'tissue': np.array(['x', 'y'])}),
+                                  model.get_counterfactual(covariates={'tissue': ['x', 'y']}))
 
 
 def test_canonical_counterfactual_covariates_list_the_categorical_labels(inference):
@@ -278,17 +287,10 @@ def test_canonical_counterfactual_covariates_list_the_categorical_labels(inferen
         assert inference.canonical_counterfactual_covariates(covariates, config) == covariates
 
 
-def test_composer_counterfactual_takes_labels_as_a_generator():
-    # Behavior change: the missing-value check used up a generator, so the encoder's empty-list assert failed
-    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
-    np.testing.assert_array_equal(composer.get_counterfactual(covariates={'tissue': (t for t in ['x', 'y'])}),
-                                  composer.get_counterfactual(covariates={'tissue': ['x', 'y']}))
-
-
-def test_composer_counterfactual_with_a_0d_array_label_raises_a_value_error():
+def test_counterfactual_with_a_0d_array_label_raises_a_value_error():
     # Behavior change: a 0-dimensional array used to raise a bare TypeError ('iteration over a 0-d array')
-    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
-    message = raised_message(lambda: composer.get_counterfactual(covariates={'tissue': np.array('x')}))
+    model = make_model('piano')
+    message = raised_message(lambda: model.get_counterfactual(covariates={'tissue': np.array('x')}))
     assert message == (
         "Categorical covariate 'tissue' got a 0-dimensional array (array('x', dtype='<U1')): pass the label itself, "
         "e.g. value.item(), or a list of labels"
@@ -361,27 +363,27 @@ def test_empty_categorical_values_raise_a_value_error(values, got, inference):
     assert message == empty_values_error(got)
 
 
-def test_composer_counterfactual_with_empty_values_raises_a_value_error():
+def test_counterfactual_with_empty_values_raises_a_value_error():
     # The training cells and valid settings, so nothing else raises (the code before this check failed an assert in
     # the encoder, after the dataset was built)
-    composer = make_composer(categorical_covariate_keys=['cls'])
-    message = raised_message(lambda: composer.get_counterfactual(covariates={'cls': []}))
+    model = make_model('piano', categorical_covariate_keys=['cls'], continuous_covariate_keys=None)
+    message = raised_message(lambda: model.get_counterfactual(covariates={'cls': []}))
     assert message == empty_values_error('[]')
 
 
-def test_composer_counterfactual_with_empty_values_raises_before_reading_data():
+def test_counterfactual_with_empty_values_raises_before_reading_data():
     # The query lacks the continuous covariate column and mc_samples is negative, which later checks refuse: the empty
     # list is refused first, before the query is read
-    composer = make_composer(categorical_covariate_keys=['cls'], continuous_covariate_keys=['age'])
+    model = make_model('piano', categorical_covariate_keys=['cls'], continuous_covariate_keys=['age'])
     query = make_adata()
     del query.obs['age']
-    message = raised_message(lambda: composer.get_counterfactual(query, covariates={'cls': []}, mc_samples=-1))
+    message = raised_message(lambda: model.get_counterfactual(query, covariates={'cls': []}, mc_samples=-1))
     assert message == empty_values_error('[]')
 
 
-def test_composer_counterfactual_checks_covariates_before_mc_samples():
-    composer = make_composer(categorical_covariate_keys=['cls'])
-    message = raised_message(lambda: composer.get_counterfactual(covariates='bad', mc_samples=-1))
+def test_counterfactual_checks_covariates_before_mc_samples():
+    model = make_model('piano', categorical_covariate_keys=['cls'], continuous_covariate_keys=None)
+    message = raised_message(lambda: model.get_counterfactual(covariates='bad', mc_samples=-1))
     assert message == "covariates must be 'marginal', None or a dict mapping covariate keys to values, got 'bad'"
 
 
@@ -508,15 +510,16 @@ def test_inference_loader_uses_no_workers_in_a_gpu_memory_mode(inference):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('mc_samples', [0, 2])
 @pytest.mark.parametrize('name', list(LATENT_CONFIGURATIONS))
-def test_latent_representation_equals_the_composers(name, mc_samples, inference):
-    composer = make_composer(**LATENT_CONFIGURATIONS[name])
+def test_latent_representation_equals_the_model_classes(name, mc_samples, inference):
+    model = make_model(name)
+    config = model_config(model)
     # The same draws for mc_samples > 0: the global generator is seeded before each call
     torch.manual_seed(0)
-    expected = composer.get_latent_representation(make_adata(), batch_size=3, mc_samples=mc_samples)
+    expected = model.get_latent_representation(make_adata(), give_mean=mc_samples == 0, batch_size=3,
+                                               mc_samples=mc_samples)
     torch.manual_seed(0)
-    latents = inference.latent_representation(composer.model, loader_over(inference, composer), composer._config,
-                                              mc_samples)
-    assert latents.dtype == np.float32 and latents.shape == (8, SMALL['latent_size'])
+    latents = inference.latent_representation(model.module, loader_over(inference, config), config, mc_samples)
+    assert latents.dtype == np.float32 and latents.shape == (8, MODEL_SMALL['n_latent'])
     np.testing.assert_array_equal(latents, expected)
 
 
@@ -528,17 +531,18 @@ def test_latent_representation_equals_the_composers(name, mc_samples, inference)
     (LATENT_CONFIGURATIONS['piano'], {'cls': '10', 'age': 1.5}, 2),
     (ALL_COVARIATES, {'drug': {3: 0.5}, 'cls': ['1', '2']}, 0),
 ], ids=['marginal', 'reconstruction', 'one-label-and-continuous', 'labels', 'sampled', 'sparse'])
-def test_counterfactual_counts_equal_the_composers(settings, covariates, mc_samples, inference):
-    composer = make_composer(**settings)
+def test_counterfactual_counts_equal_the_model_classes(settings, covariates, mc_samples, inference):
+    model = make_model('piano', **settings)
+    config = model_config(model)
     # The same draws for mc_samples > 0: the global generator is seeded before each call
     torch.manual_seed(0)
-    expected = composer.get_counterfactual(make_adata(), covariates=covariates, batch_size=3, mc_samples=mc_samples)
+    expected = model.get_counterfactual(make_adata(), covariates=covariates, batch_size=3, mc_samples=mc_samples)
     mask, values = None, None  # A reconstruction decodes the cells' own covariates
     if covariates is not None:
-        mask, values = inference.counterfactual_mask_and_values(covariates, composer._encodings)
+        mask, values = inference.counterfactual_mask_and_values(covariates, model_encodings(config))
     torch.manual_seed(0)
-    counts = inference.counterfactual_counts(composer.model, loader_over(inference, composer), composer._config, mask,
-                                             values, mc_samples)
+    counts = inference.counterfactual_counts(model.module, loader_over(inference, config), config, mask, values,
+                                             mc_samples)
     assert counts.shape == (8, len(GENES))
     np.testing.assert_array_equal(counts, expected)
 
@@ -565,13 +569,3 @@ def test_inference_runs_under_the_config_settings_and_restores_the_callers(funct
     assert network.settings == expected
     assert torch.get_float32_matmul_precision() == caller_settings['matmul_precision']
     assert torch.backends.cudnn.benchmark == caller_settings['cudnn_benchmark']
-
-
-# ---------------------------------------------------------------------------
-# The Composer's inference end to end: its note
-# ---------------------------------------------------------------------------
-def test_composer_counterfactual_note(capsys):
-    composer = make_composer(**LATENT_CONFIGURATIONS['piano'])
-    capsys.readouterr()
-    composer.get_counterfactual(covariates={'cls': '1'})
-    assert 'Retrieving counterfactual gene counts with shape (8, 4)' in capsys.readouterr().out

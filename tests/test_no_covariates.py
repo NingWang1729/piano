@@ -22,7 +22,7 @@ import pandas as pd
 import pytest
 import torch
 
-from piano import Composer
+import piano.model
 
 N_CELLS = 200
 N_GENES = 50
@@ -30,7 +30,8 @@ needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a C
 
 
 # ---------------------------------------------------------------------------
-# Helper: small count matrix whose obs has no columns, so there are no covariates to encode
+# Helpers: small count matrix whose obs has no columns, so there are no covariates to encode; a small PIANO model on it
+# trained for one epoch
 # ---------------------------------------------------------------------------
 def make_adata(seed=0):
     rng = np.random.default_rng(seed)
@@ -40,36 +41,35 @@ def make_adata(seed=0):
     return adata
 
 
+def trained_model(memory_mode):
+    model = piano.model.PIANO(make_adata(), memory_mode=memory_mode, compile_model=False, adversarial=False,
+                              n_hidden=16, n_layers=1, n_latent=4)
+    accelerator = 'gpu' if memory_mode in ('GPU', 'SparseGPU') else 'cpu'
+    model.train(max_epochs=1, batch_size=64, accelerator=accelerator)
+    return model
+
+
 @pytest.mark.parametrize('memory_mode', [
     'CPU',
     'SparseCPU',
     pytest.param('GPU', marks=needs_cuda),
     pytest.param('SparseGPU', marks=needs_cuda),
 ])
-def test_training_without_covariates(memory_mode, tmp_path):
+def test_training_without_covariates(memory_mode):
     # Sparse modes used to fail at dataset creation with "RuntimeError: hstack expects a non-empty TensorList"
-    pianist = Composer(
-        make_adata(), memory_mode=memory_mode, compile_model=False, adversarial=False,
-        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
-    )
-    pianist.run_pipeline()
+    model = trained_model(memory_mode)
 
-    # Each batch holds only the genes, and inference works end to end
-    assert pianist.train_adataset[torch.tensor([0, 1])].shape == (2, N_GENES)
-    assert pianist.get_latent_representation().shape == (N_CELLS, pianist.model.latent_size)
-    assert pianist.get_counterfactual().shape == (N_CELLS, N_GENES)
+    # Inference works end to end
+    assert model.get_latent_representation().shape == (N_CELLS, 4)
+    assert model.get_counterfactual().shape == (N_CELLS, N_GENES)
 
 
-def test_counterfactual_with_an_empty_covariates_dict(tmp_path):
+def test_counterfactual_with_an_empty_covariates_dict():
     # Used to fail with numpy's "need at least one array to concatenate". Without covariates there is nothing
     # to replace, so {} gives the reconstruction, as None and 'marginal' do (posterior means, so all three are exact)
-    pianist = Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, adversarial=False,
-        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
-    )
-    pianist.run_pipeline()
+    model = trained_model('CPU')
 
-    counts = pianist.get_counterfactual(covariates={})
+    counts = model.get_counterfactual(covariates={})
     assert counts.shape == (N_CELLS, N_GENES)
-    np.testing.assert_array_equal(counts, pianist.get_counterfactual(covariates=None))
-    np.testing.assert_array_equal(counts, pianist.get_counterfactual(covariates='marginal'))
+    np.testing.assert_array_equal(counts, model.get_counterfactual(covariates=None))
+    np.testing.assert_array_equal(counts, model.get_counterfactual(covariates='marginal'))

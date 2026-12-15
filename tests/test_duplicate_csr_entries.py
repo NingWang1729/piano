@@ -23,8 +23,8 @@ import pytest
 import torch
 from scipy.sparse import csr_array, csr_matrix
 
-from piano import Composer
 from piano.utils.data import to_stored_csr
+from test_count_storage import training_dataset
 
 N_CELLS = 200
 N_GENES = 50
@@ -118,9 +118,9 @@ def test_canonical_csr_is_used_without_note(capsys):
 
 
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
-def test_memory_modes_sum_duplicate_entries(memory_mode, tmp_path, capsys):
-    # Every in-memory mode gives the summed counts. Previously SparseGPU's Triton kernel also kept only one of the
-    # duplicates (300 + 200 gave 300), unlike SparseCPU (500)
+def test_memory_modes_sum_duplicate_entries(memory_mode, capsys):
+    # Every in-memory mode's training dataset gives the summed counts, with the note when notes are on. Previously
+    # SparseGPU's Triton kernel also kept only one of the duplicates (300 + 200 gave 300), unlike SparseCPU (500)
     counts = make_counts()
     X = make_unsummed_csr(counts)
     original = (X.data.copy(), X.indices.copy(), X.indptr.copy())
@@ -128,14 +128,9 @@ def test_memory_modes_sum_duplicate_entries(memory_mode, tmp_path, capsys):
     adata = ad.AnnData(X=X, obs=obs)
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
 
-    pianist = Composer(
-        adata, memory_mode=memory_mode, compile_model=False, categorical_covariate_keys=['batch'],
-        max_epochs=1, batch_size=64, early_stopping=False, deterministic=False, outdir=str(tmp_path),
-    )
-    pianist.initialize_features()
     with pytest.warns(UserWarning, match=CLIPPING_WARNING):
-        pianist.prepare_data()
-    batch = pianist.train_adataset[torch.arange(N_CELLS)].cpu()
+        dataset = training_dataset([adata], memory_mode, print_notes=True)
+    batch = dataset[torch.arange(N_CELLS)].cpu()
     assert torch.equal(batch[:, :N_GENES], torch.from_numpy(expected_counts(counts)))
     assert_conversion_messages(capsys.readouterr().out)
 

@@ -24,7 +24,7 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
 
 N_CELLS = 200
 N_GENES = 50
@@ -46,58 +46,62 @@ def make_adata(seed=0):
     return adata
 
 
-def make_composer(adata, outdir):
+def make_model(adata):
     # SparseCPU is the only memory mode with sparse continuous covariates: the other modes raise at creation (#62)
-    # before these checks run. Not deterministic, which needs CUBLAS_WORKSPACE_CONFIG on GPU nodes
-    return Composer(
+    # before these checks run. Creating the model runs the checks, not training
+    return piano.model.PIANO(
         adata, memory_mode='SparseCPU', compile_model=False, categorical_covariate_keys=['batch'],
-        sparse_continuous_covariate_keys=[('drug', 'dose')], max_epochs=1, batch_size=64,
-        early_stopping=False, deterministic=False, outdir=str(outdir),
+        sparse_continuous_covariate_keys=[('drug', 'dose')], n_hidden=16, n_layers=1, n_latent=4,
     )
 
 
+def train(model):
+    """Train model for one epoch on the CPU and return it."""
+    model.train(max_epochs=1, batch_size=64, accelerator='cpu')
+    return model
+
+
 @pytest.mark.parametrize('column', ['drug', 'dose'], ids=['category', 'value'])
-def test_missing_sparse_continuous_covariate_column_raises_when_composer_is_created(column, tmp_path):
-    # Previously creation passed and run_pipeline failed with a bare KeyError, which did not say which AnnData or
+def test_missing_sparse_continuous_covariate_column_raises_when_the_model_is_created(column):
+    # Previously creation passed and training failed with a bare KeyError, which did not say which AnnData or
     # argument named the column
     second = make_adata(seed=1)
     del second.obs[column]
     message = rf"adata 1\.obs has no column '{column}', which sparse_continuous_covariate_keys names"
     with pytest.raises(ValueError, match=message):
-        make_composer([make_adata(), second], tmp_path)
+        make_model([make_adata(), second])
 
 
 @pytest.mark.parametrize('invalid_value', [np.nan, np.inf, -np.inf, 1e39], ids=['nan', 'inf', '-inf', 'float32_overflow'])
-def test_invalid_sparse_continuous_value_raises_when_composer_is_created(invalid_value, tmp_path):
+def test_invalid_sparse_continuous_value_raises_when_the_model_is_created(invalid_value):
     # Previously creation passed and training failed in the first epoch with torch's
     # "Expected parameter loc ... Normal ... Real()"
     adata = make_adata()
     adata.obs.loc['0', 'dose'] = invalid_value
     message = r"adata 0\.obs\['dose'\] has [01] NaN and [01] infinite values, but continuous covariates must be finite"
     with pytest.raises(ValueError, match=message):
-        make_composer(adata, tmp_path)
+        make_model(adata)
 
 
-def test_missing_value_in_nullable_value_column_raises(tmp_path):
+def test_missing_value_in_nullable_value_column_raises():
     adata = make_adata()
     adata.obs['dose'] = adata.obs['dose'].astype('Float64')
     adata.obs.loc['0', 'dose'] = pd.NA
     with pytest.raises(ValueError, match=r"adata 0\.obs\['dose'\] has 1 NaN and 0 infinite values"):
-        make_composer(adata, tmp_path)
+        make_model(adata)
 
 
-def test_error_names_the_adata_with_invalid_values(tmp_path):
+def test_error_names_the_adata_with_invalid_values():
     second = make_adata(seed=1)
     second.obs.loc['5', 'dose'] = np.nan
     with pytest.raises(ValueError, match=r"adata 1\.obs\['dose'\] has 1 NaN"):
-        make_composer([make_adata(), second], tmp_path)
+        make_model([make_adata(), second])
 
 
-def test_valid_sparse_continuous_covariates_train(tmp_path):
+def test_valid_sparse_continuous_covariates_train():
     # Coverage: finite values pass the checks and train for one epoch
-    pianist = make_composer(make_adata(), tmp_path)
-    pianist.run_pipeline()
-    assert np.isfinite(pianist.get_latent_representation()).all()
+    model = train(make_model(make_adata()))
+    assert np.isfinite(model.get_latent_representation()).all()
 
 
 NON_NUMERIC_DOSES = {
@@ -113,7 +117,7 @@ NON_NUMERIC_DOSES = {
 
 
 @pytest.mark.parametrize('make_dose', NON_NUMERIC_DOSES.values(), ids=NON_NUMERIC_DOSES.keys())
-def test_non_numeric_sparse_continuous_value_dtype_raises_when_composer_is_created(make_dose, tmp_path):
+def test_non_numeric_sparse_continuous_value_dtype_raises_when_the_model_is_created(make_dose):
     # Previously 'abc' failed in training with numpy's "could not convert string to float: 'abc'", naming no column, and
     # number-like strings, string dtype, bools and numeric categories trained without error
     adata = make_adata()
@@ -121,37 +125,34 @@ def test_non_numeric_sparse_continuous_value_dtype_raises_when_composer_is_creat
     with pytest.raises(
         ValueError, match=r"adata 0\.obs\['dose'\] has dtype .*, but continuous covariates must be numbers \(float or int\)",
     ) as error:
-        make_composer(adata, tmp_path)
+        make_model(adata)
     # A value column cannot become a categorical covariate, so the advice must not suggest it
     assert 'categorical_covariate_keys' not in str(error.value)
 
 
-def test_dtype_is_checked_before_values(tmp_path):
+def test_dtype_is_checked_before_values():
     # A categorical value column that also holds a NaN gets the dtype error, which is the one to fix first
     adata = make_adata()
     adata.obs['dose'] = (adata.obs['dose'] * 10).round().astype('category')
     adata.obs.loc['0', 'dose'] = np.nan
     with pytest.raises(ValueError, match=r"has dtype .*, but continuous covariates must be numbers"):
-        make_composer(adata, tmp_path)
+        make_model(adata)
 
 
 @pytest.mark.parametrize('dtype', ['float16', 'float32', 'int64', 'uint8', 'Float64', 'Int64'])
-def test_numeric_sparse_continuous_value_dtypes_are_accepted(dtype, tmp_path):
+def test_numeric_sparse_continuous_value_dtypes_are_accepted(dtype):
     # Coverage: floats in any precision, signed and unsigned ints, and nullable floats and ints without missing values
     # pass the checks and train for one epoch
     adata = make_adata()
     adata.obs['dose'] = (adata.obs['dose'] * 10).round().astype(dtype)  # Non-negative whole numbers for uint8 and Int64
-    pianist = make_composer(adata, tmp_path)
-    pianist.run_pipeline()
-    assert np.isfinite(pianist.get_latent_representation()).all()
+    model = train(make_model(adata))
+    assert np.isfinite(model.get_latent_representation()).all()
 
 
 @pytest.fixture(scope='module')
-def trained_pianist(tmp_path_factory):
-    # One epoch in SparseCPU mode; the model and logs go to a temporary directory from pytest, not next to the data
-    pianist = make_composer(make_adata(), tmp_path_factory.mktemp('query'))
-    pianist.run_pipeline()
-    return pianist
+def trained_model():
+    # One epoch in SparseCPU mode
+    return train(make_model(make_adata()))
 
 
 def drop_drug(adata):
@@ -172,8 +173,8 @@ def make_dose_nan(adata):
 
 
 QUERY_METHODS = {
-    'latent': lambda pianist, query: pianist.get_latent_representation(adata=query),
-    'counterfactual': lambda pianist, query: pianist.get_counterfactual(adata=query, covariates='marginal'),
+    'latent': lambda model, query: model.get_latent_representation(adata=query),
+    'counterfactual': lambda model, query: model.get_counterfactual(adata=query, covariates='marginal'),
 }
 
 
@@ -184,15 +185,15 @@ QUERY_METHODS = {
     (make_dose_non_numeric, r"adata query\.obs\['dose'\] has dtype .*, but continuous covariates must be numbers \(float or int\)"),
     (make_dose_nan, r"adata query\.obs\['dose'\] has 1 NaN and 0 infinite values, but continuous covariates must be finite"),
 ], ids=['missing_category', 'missing_value', 'non_numeric', 'nan'])
-def test_invalid_query_sparse_continuous_covariate_raises(trained_pianist, method, make_invalid, message):
+def test_invalid_query_sparse_continuous_covariate_raises(trained_model, method, make_invalid, message):
     # Previously a bare KeyError or numpy error from building the query dataset, or, for NaN, non-finite counterfactuals
     query = make_adata(seed=2)
     make_invalid(query)
     with pytest.raises(ValueError, match=message):
-        method(trained_pianist, query)
+        method(trained_model, query)
 
 
-def test_nan_value_of_unseen_category_in_query_raises(trained_pianist):
+def test_nan_value_of_unseen_category_in_query_raises(trained_model):
     # Every query cell is checked, also one whose category was not seen in training: its encoding is all zeros, so the
     # value is not used, but one rule for all cells needs no category lookup
     # (unseen categories: test_unseen_sparse_categories.py)
@@ -200,7 +201,7 @@ def test_nan_value_of_unseen_category_in_query_raises(trained_pianist):
     query.obs.loc['0', 'drug'] = 'C'
     query.obs.loc['0', 'dose'] = np.nan
     with pytest.raises(ValueError, match=r"adata query\.obs\['dose'\] has 1 NaN and 0 infinite values"):
-        trained_pianist.get_latent_representation(adata=query)
+        trained_model.get_latent_representation(adata=query)
 
 
 def read_backed(adata, tmp_path):
@@ -211,31 +212,31 @@ def read_backed(adata, tmp_path):
 @pytest.mark.parametrize('memory_mode', [
     'CPU', 'backed', pytest.param('GPU', marks=GPU), pytest.param('SparseGPU', marks=GPU),
 ])
-def test_invalid_query_sparse_continuous_value_raises_in_every_memory_mode(trained_pianist, memory_mode, tmp_path):
-    # Query latents work in every memory mode, so the check runs in all of them; previously these gave finite latents
-    # and ignored the NaN dose, as the encoder reads only genes. NaN stands for all cases: the missing-column and dtype
-    # checks go through the same _check_sparse_continuous_covariates call, tested above
+def test_invalid_query_sparse_continuous_value_is_refused_in_every_memory_mode(trained_model, memory_mode, tmp_path):
+    # No memory mode gives latents of a query with a NaN dose (the encoder reads only genes, so they would be finite):
+    # a model with sparse continuous covariates reads queries only in SparseCPU, where the values are checked (above),
+    # and refuses the other memory modes before reading the query
     query = make_adata(seed=2)
     query.obs.loc['0', 'dose'] = np.nan
     if memory_mode == 'backed':
         query = read_backed(query, tmp_path)
-    with pytest.raises(ValueError, match=r"adata query\.obs\['dose'\] has 1 NaN and 0 infinite values"):
-        trained_pianist.get_latent_representation(adata=query, memory_mode=memory_mode)
+    with pytest.raises(ValueError, match="only memory_mode='SparseCPU' reads"):
+        trained_model.get_latent_representation(adata=query, memory_mode=memory_mode)
 
 
-def test_valid_query_gives_finite_results(trained_pianist):
+def test_valid_query_gives_finite_results(trained_model):
     # Coverage: a query with finite sparse continuous covariates passes the checks
     query = make_adata(seed=2)
-    assert np.isfinite(trained_pianist.get_latent_representation(adata=query)).all()
-    assert np.isfinite(trained_pianist.get_counterfactual(adata=query, covariates='marginal')).all()
+    assert np.isfinite(trained_model.get_latent_representation(adata=query)).all()
+    assert np.isfinite(trained_model.get_counterfactual(adata=query, covariates='marginal')).all()
 
 
-def test_valid_query_with_unseen_category_passes_the_checks(trained_pianist):
+def test_valid_query_with_unseen_category_passes_the_checks(trained_model):
     # Coverage: these checks read only the value column, so an unseen category with a finite value passes them; the
     # unseen category itself only warns where its covariate is not used (test_unseen_sparse_categories.py)
     query = make_adata(seed=2)
     query.obs.loc['0', 'drug'] = 'C'
     with pytest.warns(UserWarning, match='not seen in training'):
-        assert np.isfinite(trained_pianist.get_latent_representation(adata=query)).all()
+        assert np.isfinite(trained_model.get_latent_representation(adata=query)).all()
     with pytest.warns(UserWarning, match='not seen in training'):
-        assert np.isfinite(trained_pianist.get_counterfactual(adata=query, covariates={'drug': {}})).all()
+        assert np.isfinite(trained_model.get_counterfactual(adata=query, covariates={'drug': {}})).all()

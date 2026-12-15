@@ -18,7 +18,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import json
 import os
-import re
 import subprocess
 import sys
 import textwrap
@@ -31,7 +30,7 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
+import piano.model
 from test_trainer import call_at_each_epoch_end
 
 N_CELLS = 200
@@ -40,10 +39,13 @@ MODES = ['piano', 'scvi']
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a GPU')
 # Repository root, so the subprocesses import this checkout of piano and find run_piano_integration.py
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The training settings of every train() call here, unless a test changes them. The KL warm-up is set (and short), so
+# the KL weight changes from epoch to epoch and does not depend on max_epochs
+TRAIN = {'max_epochs': 3, 'batch_size': 64, 'accelerator': 'cpu', 'plan_kwargs': {'n_epochs_kl_warmup': 3}}
 
 
 # ---------------------------------------------------------------------------
-# Helpers: small count matrix with a batch covariate, a small Composer in either mode, and checkpoint utilities
+# Helpers: small count matrix with a batch covariate, a small model of either class, and checkpoint utilities
 # ---------------------------------------------------------------------------
 def make_adata(seed=0):
     rng = np.random.default_rng(seed)
@@ -53,30 +55,33 @@ def make_adata(seed=0):
     return adata
 
 
-def make_composer(tmp_path, mode='piano', **kwargs):
-    # CPU without torch.compile, so two runs with the same seed in this process train identically. n_annealing_epochs is
-    # set (and short), so the KL weight changes from epoch to epoch and does not depend on max_epochs
-    mode_kwargs = {'mode': 'scvi', 'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
-    kwargs = {
-        'memory_mode': 'CPU', 'compile_model': False, 'n_hidden': 16, 'n_layers': 1, 'latent_size': 4,
-        'batch_size': 64, 'max_epochs': 3, 'n_annealing_epochs': 3, 'early_stopping': False, 'deterministic': False,
-        'random_seed': 0, 'outdir': str(tmp_path), **mode_kwargs, **kwargs,
-    }
-    return Composer(make_adata(), **kwargs)
+def make_model(mode='piano', **kwargs):
+    """
+    A small PIANO model (mode 'piano', the batch as its covariate) or SCVI model (mode 'scvi', the batch as batch_key),
+    on the CPU without torch.compile, so two models with the same seed in this process train identically.
+    """
+    if mode == 'scvi':
+        model_class, covariates = piano.model.SCVI, {'batch_key': 'batch'}
+    else:
+        model_class, covariates = piano.model.PIANO, {'categorical_covariate_keys': ['batch']}
+    settings = {'memory_mode': 'CPU', 'compile_model': False, 'n_hidden': 16, 'n_layers': 1, 'n_latent': 4,
+                'random_seed': 0, **covariates, **kwargs}
+    return model_class(make_adata(), **settings)
 
 
-def train(tmp_path, mode='piano', **kwargs):
-    pianist = make_composer(tmp_path, mode, **kwargs)
-    pianist.run_pipeline()
-    return pianist
+def train(folder, mode='piano', **train_kwargs):
+    """A new model of mode, trained with TRAIN and train_kwargs, writing its files to folder."""
+    model = make_model(mode)
+    model.train(**{**TRAIN, 'checkpoint_dir': str(folder), **train_kwargs})
+    return model
 
 
-def checkpoint(tmp_path, name):
-    return torch.load(f'{tmp_path}/checkpoints/{name}', map_location='cpu', weights_only=True)
+def checkpoint(folder, name):
+    return torch.load(f'{folder}/{name}', map_location='cpu', weights_only=True)
 
 
-def saved_weight_files(tmp_path):
-    return {name for name in os.listdir(f'{tmp_path}/checkpoints') if name.endswith('.pt')}
+def saved_weight_files(folder):
+    return {name for name in os.listdir(folder) if name.endswith('.pt')}
 
 
 def same_weights(a, b):
@@ -84,13 +89,33 @@ def same_weights(a, b):
     return all(torch.equal(a[name].cpu(), b[name].cpu()) for name in a)
 
 
-def model_weights(pianist):
-    return {name: weights.detach().cpu().clone() for name, weights in pianist.model.state_dict().items()}
+def model_weights(model):
+    return {name: weights.detach().cpu().clone() for name, weights in model.module.state_dict().items()}
 
 
-def latent_of_checkpoint(pianist, path):
-    pianist.load_model(path)
-    return pianist.get_latent_representation()  # The posterior mean, which is deterministic
+def latent_of_checkpoint(mode, path):
+    """The latents of a new model of mode with the weights of the file path."""
+    model = make_model(mode)
+    model.load_weights(path)
+    return model.get_latent_representation()  # The posterior mean, which is deterministic
+
+
+def add_to_loss_while(network, key, value, condition):
+    """Make network's training steps add value to their loss key whenever condition() is true."""
+    training_step = network.training_step
+
+    def training_step_with_loss_changed(batch, kld_weight, adv_weight):
+        losses = training_step(batch, kld_weight, adv_weight)
+        if condition():
+            losses[key] = losses[key] + value
+        return losses
+
+    network.training_step = training_step_with_loss_changed
+
+
+def make_validation_elbo_nan(network):
+    """Make network's validation steps (in eval mode) return a NaN reconstruction loss, so a NaN validation ELBO."""
+    add_to_loss_while(network, 'reconstruction', float('nan'), lambda: not network.training)
 
 
 @pytest.fixture
@@ -103,26 +128,30 @@ def restore_determinism():
 
 
 # ---------------------------------------------------------------------------
-# Checking the values when the Composer is created
+# Checking the values when train() is called
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('mode', MODES)
 @pytest.mark.parametrize('checkpoint_epochs', [[0], [4], [1, 1], [1.5], ['2']],
                          ids=['zero', 'above_max_epochs', 'duplicate', 'float', 'string'])
-def test_invalid_checkpoint_epochs_raise_when_composer_is_created(tmp_path, mode, checkpoint_epochs):
+def test_invalid_checkpoint_epochs_raise_before_training(tmp_path, mode, checkpoint_epochs):
     # max_epochs=3: values must be integers from 1 to 3, each at most once
+    model = make_model(mode)
     with pytest.raises(ValueError, match='checkpoint_epochs'):
-        make_composer(tmp_path, mode, checkpoint_epochs=checkpoint_epochs)
+        model.train(**TRAIN, checkpoint_dir=str(tmp_path / 'files'), checkpoint_epochs=checkpoint_epochs)
+    assert not model.is_trained
+    assert not (tmp_path / 'files').exists()
 
 
-@pytest.mark.parametrize('n_annealing_epochs', [None, 3])
+@pytest.mark.parametrize('plan_kwargs', [{}, {'n_epochs_kl_warmup': 3}], ids=['default_warmup', 'warmup_3'])
 @pytest.mark.parametrize('mode', MODES)
-def test_no_warning_at_creation(tmp_path, mode, n_annealing_epochs):
-    # The default KL annealing schedule is a fixed number of epochs, so the epoch-N weights match an N-epoch run with
-    # either setting: nothing to warn about, and the default (None) must not warn on every run
+def test_no_warning_about_the_kl_warmup(tmp_path, mode, plan_kwargs):
+    # The default KL warm-up is a fixed number of epochs, so the epoch-N weights match an N-epoch run with either
+    # setting: nothing to warn about, and the default must not warn on every run
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
-        make_composer(tmp_path, mode, checkpoint_epochs=[1], n_annealing_epochs=n_annealing_epochs)
-    assert not [w for w in caught if 'checkpoint_epochs' in str(w.message) or 'n_annealing_epochs' in str(w.message)]
+        train(tmp_path, mode, checkpoint_epochs=[1], plan_kwargs=plan_kwargs)
+    names = ('checkpoint_epochs', 'n_epochs_kl_warmup', 'n_annealing_epochs')
+    assert not [w for w in caught if any(name in str(w.message) for name in names)]
 
 
 # ---------------------------------------------------------------------------
@@ -146,41 +175,45 @@ def test_without_checkpoint_epochs_only_the_last_and_final_models_are_saved(tmp_
 
 @pytest.mark.parametrize('mode', MODES)
 def test_checkpoint_epochs_do_not_change_training(tmp_path, mode):
-    # In scVI mode the validation ELBO is then scored every epoch, which must not change the training either
+    # SCVI then scores the validation ELBO every epoch, which must not change the training either
     plain = model_weights(train(tmp_path / 'plain', mode))
     with_checkpoints = model_weights(train(tmp_path / 'with_checkpoints', mode, checkpoint_epochs=[1, 2]))
     assert same_weights(plain, with_checkpoints)
 
 
 @GPU
-def test_scvi_mode_checkpoint_epochs_do_not_change_gpu_training(tmp_path, restore_determinism):
+def test_scvi_checkpoint_epochs_do_not_change_gpu_training(tmp_path, restore_determinism):
     # On the GPU the posterior samples of the validation ELBO draw from the CUDA generator, which training draws from too
-    gpu = {'memory_mode': 'GPU', 'deterministic': True}
-    plain = model_weights(train(tmp_path / 'plain', 'scvi', **gpu))
-    with_checkpoints = model_weights(train(tmp_path / 'with_checkpoints', 'scvi', checkpoint_epochs=[1, 2], **gpu))
+    def train_on_the_gpu(folder, **train_kwargs):
+        model = make_model('scvi', memory_mode='GPU', deterministic=True)
+        model.train(**{**TRAIN, 'accelerator': 'gpu', 'checkpoint_dir': str(folder), **train_kwargs})
+        return model_weights(model)
+
+    plain = train_on_the_gpu(tmp_path / 'plain')
+    with_checkpoints = train_on_the_gpu(tmp_path / 'with_checkpoints', checkpoint_epochs=[1, 2])
     assert same_weights(plain, with_checkpoints)
 
 
 # ---------------------------------------------------------------------------
 # Listed epochs that training does not reach
 # ---------------------------------------------------------------------------
+# min_delta is out of reach, so with patience=1 training stops after its 2nd epoch
+STOP_AFTER_2_EPOCHS = {'early_stopping': True, 'early_stopping_min_delta': 1e9, 'early_stopping_patience': 1}
+
+
 @pytest.mark.parametrize('mode', MODES)
 def test_listed_epoch_after_early_stopping_warns_and_is_not_saved(tmp_path, mode):
-    # min_delta is out of reach, so with patience=1 training stops after its 2nd epoch of 5, before epoch 4
     with pytest.warns(UserWarning, match=r'checkpoint_epochs \[4\] were not saved.*early stopping'):
-        train(tmp_path, mode, max_epochs=5, early_stopping=True, min_delta=1e9, patience=1, checkpoint_epochs=[1, 4])
+        train(tmp_path, mode, max_epochs=5, checkpoint_epochs=[1, 4], **STOP_AFTER_2_EPOCHS)
     assert 'model_epochs=1.pt' in saved_weight_files(tmp_path)
     assert 'model_epochs=4.pt' not in saved_weight_files(tmp_path)
 
 
 @pytest.mark.parametrize('mode', MODES)
-def test_max_epochs_below_a_listed_epoch_cannot_be_set_later(tmp_path, mode):
-    # Previously lowering max_epochs by assignment skipped epoch 3 with a warning; the write is now checked as
-    # configure_training checks it
-    pianist = make_composer(tmp_path, mode, checkpoint_epochs=[1, 3])
+def test_listed_epoch_above_max_epochs_raises(tmp_path, mode):
+    model = make_model(mode)
     with pytest.raises(ValueError, match=r'checkpoint_epochs must be from 1 to max_epochs=2'):
-        pianist.max_epochs = 2
-    assert pianist.max_epochs == 3
+        model.train(**{**TRAIN, 'max_epochs': 2}, checkpoint_dir=str(tmp_path), checkpoint_epochs=[1, 3])
 
 
 @pytest.mark.parametrize('mode', MODES)
@@ -191,52 +224,26 @@ def test_no_warning_when_every_listed_epoch_is_saved(tmp_path, mode):
     assert not [w for w in caught if 'were not saved' in str(w.message)]
 
 
-@pytest.mark.parametrize('mode, exact', [('piano', False), ('scvi', False), ('scvi', True)],
-                         ids=['piano', 'scvi', 'exact_scvi'])
-def test_unsaved_checkpoint_epochs_warning_points_at_the_train_call(tmp_path, mode, exact):
-    # Coverage: the warning names the user's train() line (here, in this file), whichever mode's training loop warns
-    # min_delta is out of reach, so with patience=1 training stops after its 2nd epoch, before epoch 3
-    pianist = make_composer(tmp_path, mode, checkpoint_epochs=[1, 3], exact=exact, early_stopping=True, min_delta=1e9,
-                            patience=1)
-    with pytest.warns(UserWarning, match='were not saved') as record:
-        pianist.train()
-    assert [warning.filename for warning in record if 'were not saved' in str(warning.message)] == [__file__]
-
-
 # ---------------------------------------------------------------------------
-# Training on from model_last.pt, as the README shows: a new Composer with a new outdir
+# Training on from model_last.pt, as the README shows: a new model with a new checkpoint_dir
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('mode', MODES)
-def test_continue_training_from_model_last_in_a_new_outdir(tmp_path, mode):
+def test_continue_training_from_model_last_in_a_new_checkpoint_dir(tmp_path, mode):
     first = tmp_path / 'first_200_epochs'
     train(first, mode, max_epochs=2, checkpoint_epochs=[2])
     first_files = {name: checkpoint(first, name) for name in saved_weight_files(first)}
 
-    # save_initial_weights writes the weights training starts from to model_epoch=-1.pt
     more = tmp_path / 'more_epochs'
-    pianist = make_composer(more, mode, max_epochs=1, save_initial_weights=True)
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model(**pianist.model_kwargs)
-    pianist.load_model(f'{first}/checkpoints/model_last.pt')
-    pianist.train()
+    model = make_model(mode)
+    model.load_weights(first / 'model_last.pt')
+    loaded = model_weights(model)
+    model.train(**{**TRAIN, 'max_epochs': 1}, checkpoint_dir=str(more))
 
     # Training started from the loaded weights and changed them; the first run's files are untouched
-    assert same_weights(checkpoint(more, 'model_epoch=-1.pt'), first_files['model_last.pt'])
+    assert same_weights(loaded, first_files['model_last.pt'])
     assert not same_weights(checkpoint(more, 'model_last.pt'), first_files['model_last.pt'])
     assert saved_weight_files(first) == first_files.keys()
     assert all(same_weights(checkpoint(first, name), weights) for name, weights in first_files.items())
-
-
-# ---------------------------------------------------------------------------
-# Log messages
-# ---------------------------------------------------------------------------
-@pytest.mark.parametrize('mode', MODES)
-def test_model_last_message_counts_epochs_trained(tmp_path, mode, capsys):
-    # Epochs trained (1-based), as model_epochs=<N>.pt and best_epoch count them
-    train(tmp_path, mode, checkpoint_epochs=[3])
-    out = capsys.readouterr().out
-    assert re.search(r'Model of the last epoch, after 3 epochs, saved to .*model_last\.pt', out)
 
 
 # ---------------------------------------------------------------------------
@@ -244,152 +251,123 @@ def test_model_last_message_counts_epochs_trained(tmp_path, mode, capsys):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('mode', MODES)
 def test_epoch_n_checkpoint_gives_the_latent_of_an_n_epoch_run(tmp_path, mode):
-    # The 2-epoch run's last epoch comes from checkpoint_every_n_epochs (model_epoch=1.pt, 0-based), which exists already,
-    # since in PIANO mode the run's final model is its best epoch, not necessarily its last
-    long_run = train(tmp_path / 'long', mode, max_epochs=3, checkpoint_epochs=[2])
-    short_run = train(tmp_path / 'short', mode, max_epochs=2, checkpoint_every_n_epochs=2)
-    latent = latent_of_checkpoint(long_run, f'{tmp_path}/long/checkpoints/model_epochs=2.pt')
-    expected = latent_of_checkpoint(short_run, f'{tmp_path}/short/checkpoints/model_epoch=1.pt')
+    # Both runs save the weights after their 2nd epoch; the 2-epoch run's own final model is not compared, since
+    # PIANO's final model is its best epoch, not necessarily its last
+    train(tmp_path / 'long', mode, max_epochs=3, checkpoint_epochs=[2])
+    train(tmp_path / 'short', mode, max_epochs=2, checkpoint_epochs=[2])
+    latent = latent_of_checkpoint(mode, tmp_path / 'long' / 'model_epochs=2.pt')
+    expected = latent_of_checkpoint(mode, tmp_path / 'short' / 'model_epochs=2.pt')
     np.testing.assert_array_equal(latent, expected)
 
 
-def test_piano_mode_best_model_is_the_final_saved_model(tmp_path, monkeypatch):
-    pianist = make_composer(tmp_path, checkpoint_epochs=[1], checkpoint_every_n_epochs=1)
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model(**pianist.model_kwargs)
-
-    # Make every epoch after the first look worse in the loss that picks the best epoch ('ref'), so the best epoch is the
-    # first, not the last; training itself follows the 'total' loss and is unchanged (as in test_training_checkpoints.py)
-    # Epochs are counted where training ends each one
+def test_piano_best_model_is_the_final_saved_model(tmp_path, monkeypatch):
+    # Make every epoch after the first look worse in the loss that picks the best epoch (the default monitor,
+    # unweighted_loss_train: the plan's 'ref'), so the best epoch is the first, not the last; training itself follows
+    # the 'total' loss and is unchanged (as in test_training_checkpoints.py). Epochs are counted where training ends
+    # each one
     finished_epochs = 0
+
     def count_finished_epochs(epoch_losses):
         nonlocal finished_epochs
         finished_epochs += 1
+
     call_at_each_epoch_end(monkeypatch, 'PianoTrainingPlan', count_finished_epochs)
+    model = make_model()
+    add_to_loss_while(model.module, 'ref', 1e6, lambda: finished_epochs > 0)
 
-    training_step = pianist.model.training_step
-    def training_step_with_later_epochs_worse(batch, kld_weight, adv_weight):
-        losses = training_step(batch, kld_weight, adv_weight)
-        if finished_epochs > 0:
-            losses['ref'] = losses['ref'] + 1e6
-        return losses
-    pianist.model.training_step = training_step_with_later_epochs_worse
+    model.train(**TRAIN, checkpoint_dir=str(tmp_path), checkpoint_epochs=[1, 2, 3])
 
-    pianist.train()
     # The epoch counter saw every epoch (max_epochs=3, no early stopping), so later epochs were made worse
-    assert finished_epochs == pianist.max_epochs
+    assert finished_epochs == TRAIN['max_epochs']
     # best_epoch counts epochs trained (1-based)
-    assert pianist.best_epoch == 1
+    assert model.best_epoch == 1
     best = checkpoint(tmp_path, 'model_best.pt')
     assert same_weights(best, checkpoint(tmp_path, 'model_checkpoint.pt'))
     assert same_weights(best, checkpoint(tmp_path, 'model_epochs=1.pt'))
-    # The last epoch's weights differ from the best: model_last.pt holds the last (0-based model_epoch=2.pt)
+    assert same_weights(best, model_weights(model))
+    # The last epoch's weights differ from the best: model_last.pt holds the last
     last = checkpoint(tmp_path, 'model_last.pt')
-    assert same_weights(last, checkpoint(tmp_path, 'model_epoch=2.pt'))
-    assert not same_weights(last, best)
-
-
-def test_scvi_mode_best_model_is_the_lowest_validation_elbo(tmp_path, capsys):
-    # early_stopping is off, so the validation ELBO is scored every epoch only because checkpoint_epochs is set
-    pianist = make_composer(tmp_path, 'scvi', checkpoint_epochs=[1, 2, 3])
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model(**pianist.model_kwargs)
-
-    # Make the validation ELBO of every epoch after the first much worse, so the best epoch is the first, not the last
-    # scVI mode keeps; only the model's eval-mode (validation) losses change, so training is unchanged. Validation runs
-    # in eval mode after each epoch's training steps, so each switch from training to eval mode starts an epoch's
-    # validation
-    validations_started, last_step_trained = 0, True
-    training_step = pianist.model.training_step
-    def training_step_with_later_validation_worse(batch, kld_weight, adv_weight):
-        nonlocal validations_started, last_step_trained
-        if last_step_trained and not pianist.model.training:
-            validations_started += 1
-        last_step_trained = pianist.model.training
-        losses = training_step(batch, kld_weight, adv_weight)
-        if not pianist.model.training and validations_started > 1:
-            losses['reconstruction'] = losses['reconstruction'] + 1e6
-        return losses
-    pianist.model.training_step = training_step_with_later_validation_worse
-
-    pianist.train()
-    # One validation per epoch, as the counter above assumes
-    assert validations_started == pianist.max_epochs
-    elbos = [float(value) for value in re.findall(r'Validation ELBO: ([-\d.e+]+)', capsys.readouterr().out)]
-    assert len(elbos) == 3, 'the validation ELBO is printed every epoch'
-    assert int(np.argmin(elbos)) + 1 == pianist.best_epoch == 1
-    best = checkpoint(tmp_path, 'model_best.pt')
-    assert same_weights(best, checkpoint(tmp_path, 'model_epochs=1.pt'))
-    # scVI mode still keeps the last epoch as its model, which model_last.pt holds
-    last = checkpoint(tmp_path, 'model_last.pt')
-    assert same_weights(last, model_weights(pianist))
     assert same_weights(last, checkpoint(tmp_path, 'model_epochs=3.pt'))
     assert not same_weights(last, best)
 
 
-def test_scvi_mode_without_a_finite_validation_elbo_warns_and_skips_model_best(tmp_path):
+def test_scvi_best_model_is_the_lowest_validation_elbo(tmp_path):
+    # early_stopping is off, so the validation ELBO is scored every epoch only because checkpoint_epochs is set
+    model = make_model('scvi')
+    network = model.module
+
+    # Make the validation ELBO of every epoch after the first much worse, so the best epoch is the first, not the last
+    # SCVI keeps; only the network's eval-mode (validation) losses change, so training is unchanged. Validation runs in
+    # eval mode after each epoch's training steps, so each switch from training to eval mode starts an epoch's
+    # validation
+    validations_started, last_step_trained = 0, True
+
+    def count_validations():
+        nonlocal validations_started, last_step_trained
+        if last_step_trained and not network.training:
+            validations_started += 1
+        last_step_trained = network.training
+        return not network.training and validations_started > 1
+
+    add_to_loss_while(network, 'reconstruction', 1e6, count_validations)
+
+    model.train(**TRAIN, checkpoint_dir=str(tmp_path), checkpoint_epochs=[1, 2, 3])
+
+    # One validation per epoch, as the counter above assumes
+    assert validations_started == TRAIN['max_epochs']
+    elbos = list(model.history['elbo_validation']['elbo_validation'])
+    assert len(elbos) == 3, 'the validation ELBO is scored every epoch'
+    assert int(np.argmin(elbos)) + 1 == model.best_epoch == 1
+    best = checkpoint(tmp_path, 'model_best.pt')
+    assert same_weights(best, checkpoint(tmp_path, 'model_epochs=1.pt'))
+    # SCVI still keeps the last epoch as its model, which model_last.pt holds
+    last = checkpoint(tmp_path, 'model_last.pt')
+    assert same_weights(last, model_weights(model))
+    assert same_weights(last, checkpoint(tmp_path, 'model_epochs=3.pt'))
+    assert not same_weights(last, best)
+
+
+def test_scvi_without_a_finite_validation_elbo_warns_and_skips_model_best(tmp_path):
     # A validation ELBO that is NaN in every epoch (training itself finite) leaves no best epoch: training still finishes
     # and saves its model, without model_best.pt
-    pianist = make_composer(tmp_path, 'scvi', checkpoint_epochs=[1])
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model(**pianist.model_kwargs)
-
-    training_step = pianist.model.training_step
-    def training_step_with_nan_validation(batch, kld_weight, adv_weight):
-        losses = training_step(batch, kld_weight, adv_weight)
-        if not pianist.model.training:
-            losses['reconstruction'] = losses['reconstruction'] + float('nan')
-        return losses
-    pianist.model.training_step = training_step_with_nan_validation
+    model = make_model('scvi')
+    make_validation_elbo_nan(model.module)
 
     with pytest.warns(UserWarning, match='model_best.pt'):
-        pianist.train()
-    assert pianist.trained_model
-    assert pianist.best_epoch is None
+        model.train(**TRAIN, checkpoint_dir=str(tmp_path), checkpoint_epochs=[1])
+    assert model.is_trained
+    assert model.best_epoch is None
     assert saved_weight_files(tmp_path) == {'model_epochs=1.pt', 'model_last.pt', 'model_checkpoint.pt'}
 
 
 @pytest.mark.parametrize('exact', [False, True], ids=['scvi', 'exact_scvi'])
-def test_scvi_mode_non_finite_validation_elbo_warning_points_at_the_train_call(tmp_path, exact):
+def test_scvi_non_finite_validation_elbo_warning_points_at_the_train_call(tmp_path, exact):
     # Coverage: the warning that model_best.pt was not saved names the user's train() line (here, in this file)
-    pianist = make_composer(tmp_path, 'scvi', checkpoint_epochs=[1], exact=exact)
-    pianist.initialize_features()
-    pianist.prepare_data()
-    pianist.prepare_model(**pianist.model_kwargs)
-
-    # A NaN validation ELBO in every epoch, as in the test above
-    training_step = pianist.model.training_step
-    def training_step_with_nan_validation(batch, kld_weight, adv_weight):
-        losses = training_step(batch, kld_weight, adv_weight)
-        if not pianist.model.training:
-            losses['reconstruction'] = losses['reconstruction'] + float('nan')
-        return losses
-    pianist.model.training_step = training_step_with_nan_validation
+    model = make_model('scvi', exact=exact)
+    make_validation_elbo_nan(model.module)
 
     with pytest.warns(UserWarning, match='model_best.pt') as record:
-        pianist.train()
+        model.train(**TRAIN, checkpoint_dir=str(tmp_path), checkpoint_epochs=[1])
     assert [warning.filename for warning in record if 'model_best.pt' in str(warning.message)] == [__file__]
 
 
 @pytest.mark.parametrize('mode', MODES)
 def test_model_last_is_the_epoch_early_stopping_stopped_at(tmp_path, mode):
-    # min_delta is out of reach, so with patience=1 training stops after its 2nd epoch of 5
-    train(tmp_path, mode, max_epochs=5, early_stopping=True, min_delta=1e9, patience=1, checkpoint_every_n_epochs=1)
-    assert 'model_epoch=1.pt' in saved_weight_files(tmp_path)
-    assert 'model_epoch=2.pt' not in saved_weight_files(tmp_path)
-    assert same_weights(checkpoint(tmp_path, 'model_last.pt'), checkpoint(tmp_path, 'model_epoch=1.pt'))
+    # Training stops after its 2nd epoch of 5, before the listed epoch 3
+    with pytest.warns(UserWarning, match='were not saved'):
+        train(tmp_path, mode, max_epochs=5, checkpoint_epochs=[1, 2, 3], **STOP_AFTER_2_EPOCHS)
+    assert 'model_epochs=2.pt' in saved_weight_files(tmp_path)
+    assert 'model_epochs=3.pt' not in saved_weight_files(tmp_path)
+    assert same_weights(checkpoint(tmp_path, 'model_last.pt'), checkpoint(tmp_path, 'model_epochs=2.pt'))
 
 
 # ---------------------------------------------------------------------------
 # End to end: train, then load an epoch-N checkpoint and embed
 # ---------------------------------------------------------------------------
 def test_end_to_end_with_checkpoint_epochs(tmp_path):
-    pianist = train(tmp_path, checkpoint_epochs=[1, 2], max_epochs=2)
+    train(tmp_path, checkpoint_epochs=[1, 2], max_epochs=2)
     for name in ['model_epochs=1.pt', 'model_epochs=2.pt', 'model_best.pt', 'model_last.pt']:
-        latent = latent_of_checkpoint(pianist, f'{tmp_path}/checkpoints/{name}')
+        latent = latent_of_checkpoint('piano', tmp_path / name)
         assert latent.shape == (N_CELLS, 4)
         assert np.isfinite(latent).all()
 
