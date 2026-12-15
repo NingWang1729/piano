@@ -259,6 +259,24 @@ def test_int_setting_takes_its_bounds_numpy_integers_and_its_none(name):
             assert type(stored) is int and stored == value
 
 
+# 'REF': the plan took the metric in any case before
+@pytest.mark.parametrize('metric', ['REF', 'unweighted_loss_train', None])
+def test_unknown_early_stopping_metric_raises_naming_no_argument(metric):
+    # The model classes name the metric through early_stopping_monitor; the plan takes only LOSS_KEYS' own spelling
+    from piano.core.config import check_early_stopping_metric
+
+    with pytest.raises(RuntimeError, match=re.escape(repr(metric))) as error:
+        check_early_stopping_metric(metric)
+    assert 'early_stopping_metric' not in str(error.value)
+
+
+@pytest.mark.parametrize('metric', ['total', 'elbo', 'nll', 'kld', 'adv', 'ref'])
+def test_early_stopping_metric_takes_the_loss_keys(metric):
+    from piano.core.config import check_early_stopping_metric
+
+    check_early_stopping_metric(metric)
+
+
 def test_exact_mode_without_a_seed_raises_naming_random_seed():
     # The model classes always pass a seed; a Config built directly may not, and exact training cannot reproduce
     # scvi-tools without one

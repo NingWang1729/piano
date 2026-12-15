@@ -190,14 +190,16 @@ def canonical_matmul_precision(matmul_precision):
     return matmul_precision.lower()
 
 
-def canonical_early_stopping_metric(early_stopping_metric):
+def check_early_stopping_metric(metric):
     """
-    Return the canonical (lowercase) name of an early stopping metric given in any case ('REF' gives 'ref').
-    An unknown name raises here, before training, rather than after a whole epoch.
+    Raise a RuntimeError unless metric is one of the training plan's losses (LOSS_KEYS), which its early stopping reads.
+
+    The model classes translate early_stopping_monitor into this name, so an unknown one is a bug in piano; it raises
+    when the training plan is built, rather than after a whole epoch.
     """
-    if not isinstance(early_stopping_metric, str) or early_stopping_metric.lower() not in LOSS_KEYS:
-        raise ValueError(f"early_stopping_metric must be one of {LOSS_KEYS} (in any case), not '{early_stopping_metric}'")
-    return early_stopping_metric.lower()
+    if metric not in LOSS_KEYS:
+        raise RuntimeError(f"The training plan's early stopping metric must be one of {LOSS_KEYS}, not {metric!r}: "
+                           "this is a bug in piano, please report it")
 
 
 def check_exact_needs_scvi_mode(mode, exact):
