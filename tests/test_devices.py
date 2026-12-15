@@ -308,10 +308,13 @@ def test_load_raises_the_device_errors(accelerator, device, error, message, save
             == (error, message))
 
 
-def test_auto_accelerator_without_a_gpu_warns(device_rules, no_gpu):
-    expected = ('cpu', [(UserWarning, AUTO_WITHOUT_GPU_WARNING)])
-    assert recorded_messages(lambda: device_rules.load_device('auto', 'auto')) == expected
-    assert recorded_messages(lambda: device_rules.train_device('auto', 'auto')) == expected
+def test_auto_accelerator_without_a_gpu_gives_the_cpu_and_warns_only_when_asked(device_rules, no_gpu):
+    # The device rules resolve without warning; train() and load() warn once their checks have passed
+    assert recorded_messages(lambda: device_rules.load_device('auto', 'auto')) == ('cpu', [])
+    assert recorded_messages(lambda: device_rules.train_device('auto', 'auto')) == ('cpu', [])
+    expected = (None, [(UserWarning, AUTO_WITHOUT_GPU_WARNING)])
+    assert recorded_messages(lambda: device_rules.warn_cpu_without_gpu('auto')) == expected
+    assert recorded_messages(lambda: device_rules.warn_cpu_without_gpu('cpu')) == (None, [])
 
 
 def auto_warnings(record):

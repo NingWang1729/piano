@@ -251,16 +251,21 @@ def _check_decoder_dropout_rate(decoder_dropout_rate):
         )
 
 
-def _check_max_epochs(max_epochs):
-    """Raise an error if training would run no epochs, which leaves no trained weights to save."""
+def _check_max_epochs(name, max_epochs):
+    """
+    Raise a ValueError if training would run no epochs, which leaves no trained weights to save.
+
+    The message names name, the setting or argument as typed.
+    """
     if max_epochs < 1:
-        raise ValueError(f"max_epochs must be at least 1, not {max_epochs}")
+        raise ValueError(f"{name} must be at least 1, not {max_epochs}")
 
 
 def _check_annealing_epochs(name, n_epochs):
     """
-    Raise an error for a negative number of annealing epochs, given as the setting name; 0 means no annealing (maximum
-    weight from the start).
+    Raise a ValueError for a negative number of annealing epochs, naming name, the setting or argument as typed.
+
+    0 means no annealing (the maximum weight from the start).
     """
     if n_epochs < 0:
         raise ValueError(f"{name} must be 0 (no annealing) or more, not {n_epochs}")
@@ -359,6 +364,35 @@ def _check_scvi_fixed_settings(group):
 
 
 # ---------------------------------------------------------------------------
+# The value rules of each group's settings, by field name. Each rule takes the name its message shows and the value,
+# and raises for a value the setting cannot take. A group checks its own values first, before any rule that reads them
+# (_validate_values); the model classes check the arguments a user types against the same rules, under the typed names
+# (validate_setting)
+# ---------------------------------------------------------------------------
+MODEL_VALUE_RULES = {}
+DATA_VALUE_RULES = {}
+TRAINING_VALUE_RULES = {'max_epochs': _check_max_epochs, 'n_annealing_epochs': _check_annealing_epochs}
+OUTPUT_VALUE_RULES = {}
+VALUE_RULES = {**MODEL_VALUE_RULES, **DATA_VALUE_RULES, **TRAINING_VALUE_RULES, **OUTPUT_VALUE_RULES}
+
+
+def validate_setting(setting, value, shown_name):
+    """
+    Raise if value breaks the value rule of the setting (VALUE_RULES), naming the setting shown_name.
+
+    shown_name is the name the user typed, such as a model class's argument. A setting without a value rule passes.
+    """
+    if setting in VALUE_RULES:
+        VALUE_RULES[setting](shown_name, value)
+
+
+def _validate_values(group, rules):
+    """Raise for the first field of the settings group whose value breaks its rule in rules, naming the field."""
+    for name, rule in rules.items():
+        rule(name, getattr(group, name))
+
+
+# ---------------------------------------------------------------------------
 # Builtin values: what a group stores, so saved settings hold plain Python values
 # ---------------------------------------------------------------------------
 def _as_builtin(value):
@@ -411,6 +445,7 @@ class ModelConfig:
 
     def __post_init__(self):
         object.__setattr__(self, 'mode', canonical_mode(self.mode))
+        _validate_values(self, MODEL_VALUE_RULES)
         check_exact_needs_scvi_mode(self.mode, self.exact)
         # The mode's rules first, as they name the mode: a value another mode takes gets the mode's message
         if self.mode == 'piano':
@@ -463,6 +498,7 @@ class DataConfig:
 
     def __post_init__(self):
         object.__setattr__(self, 'memory_mode', canonical_memory_mode(self.memory_mode))
+        _validate_values(self, DATA_VALUE_RULES)
         _check_layer_name(self.layer)
         validate_layer_fits_memory_mode(self.layer, self.memory_mode)
         _check_num_workers(self.num_workers, self.memory_mode)
@@ -505,8 +541,7 @@ class TrainingConfig:
         # None means not requested, the same as False, and is stored as False
         if self.deterministic is None:
             object.__setattr__(self, 'deterministic', False)
-        _check_max_epochs(self.max_epochs)
-        _check_annealing_epochs('n_annealing_epochs', self.n_annealing_epochs)
+        _validate_values(self, TRAINING_VALUE_RULES)
         object.__setattr__(self, 'matmul_precision', canonical_matmul_precision(self.matmul_precision))
         _store_builtins(self)
 
@@ -532,6 +567,7 @@ class OutputConfig:
     print_notes: bool = True
 
     def __post_init__(self):
+        _validate_values(self, OUTPUT_VALUE_RULES)
         for name in ('print_epoch_lines', 'show_minibatch_progress', 'print_notes'):
             check_is_bool(name, getattr(self, name))
         if self.outdir is not None:

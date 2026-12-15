@@ -22,7 +22,10 @@ from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
     counterfactual_mask_and_values, inference_memory_mode, validate_counterfactual_query,
 )
-from piano.model._base import PLAN_KWARGS_SETTINGS, _VAEModel, _is_real_number, _settings_from_constructor_arguments
+from piano.model._base import (
+    PLAN_KWARGS_SETTINGS, _VAEModel, _is_real_number, _settings_from_constructor_arguments,
+    _validate_constructor_arguments,
+)
 
 # The adversary's schedule in train()'s plan_kwargs, by field name. scvi-tools has no adversary, so these have no
 # scvi-tools aliases
@@ -156,6 +159,8 @@ class PIANO(_VAEModel):
         init_args = self._get_init_args(locals())
         del init_args['other_keywords']
         _check_constructor_keywords(other_keywords)
+        # Every value first, before any rule or warning reads one
+        _validate_constructor_arguments(init_args)
         _check_decoder_dropout_probability(decoder_dropout_rate)
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "

@@ -21,7 +21,7 @@ import pandas as pd
 
 from piano._warnings import warn
 from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
-from piano.model._base import _VAEModel, _settings_from_constructor_arguments
+from piano.model._base import _VAEModel, _settings_from_constructor_arguments, _validate_constructor_arguments
 from piano.utils.data import count_batches
 
 # The constructor arguments of scvi-tools' that only select options piano does not have, checked and left out of the
@@ -126,6 +126,8 @@ class SCVI(_VAEModel):
                  n_latent=None, gene_likelihood=None):
         # First, so that locals() holds only the arguments
         init_args = self._get_init_args(locals())
+        # Every value first, before any rule or warning reads one
+        _validate_constructor_arguments(init_args)
         # Every argument but scvi-tools' options checked below, which have no setting
         model_settings = _settings_from_constructor_arguments(
             {name: value for name, value in init_args.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS},

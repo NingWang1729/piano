@@ -43,11 +43,12 @@ from piano.core.adata_checks import (
 )
 from piano.core.config import (
     DEFAULTS_BY_IMPLEMENTATION, GROUPS, Config, build_config, canonical_memory_mode, check_is_bool,
-    implementation_name, warn_creation_notes,
+    implementation_name, validate_setting, warn_creation_notes,
 )
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, check_cpp_compiler, check_cuda_device_exists,
     cpu_fallback, default_device, has_cpu_fallback, is_auto, load_device, memory_mode_for_device, train_device,
+    warn_cpu_without_gpu,
 )
 from piano.core.inference import (
     check_mc_samples, inference_batch_size, inference_loader, inference_memory_mode, latent_representation,
@@ -79,6 +80,8 @@ UNEXPOSED_SETTING_DEFAULTS = {
 }
 # The setting that no model class takes an argument for, which the settings views leave out: the mode is the class
 SETTINGS_NO_CLASS_TAKES = ('mode',)
+# train()'s own arguments that set an output setting, by the setting each sets
+TRAIN_ARGUMENT_SETTINGS = {'checkpoint_dir': 'outdir'}
 # Warning of load() on the CPU for a model built with a GPU memory mode, filled in with that memory mode and its CPU
 # fallback
 LOAD_ON_CPU_MEMORY_MODE_WARNING = (
@@ -94,32 +97,62 @@ RETRAIN_FIX = "Train the model again with this version and save it"
 SAVED_STATE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError)
 
 
+def _check_one_name_per_setting(given, aliases):
+    """
+    Raise a TypeError for a setting of given ({name: value}) given by both its field name and its alias in aliases
+    ({alias: field name}), naming the fix.
+    """
+    for alias, name in aliases.items():
+        if alias in given and name in given:
+            raise TypeError(f"pass {name} or its alias {alias}, not both")
+
+
 def _by_field_name(given, aliases):
     """
     Return the given settings {name: value} by field name, each alias in aliases ({alias: field name}) renamed.
 
     :raises TypeError: for a setting given by both its field name and its alias, naming the fix.
     """
-    for alias, name in aliases.items():
-        if alias in given and name in given:
-            raise TypeError(f"pass {name} or its alias {alias}, not both")
+    _check_one_name_per_setting(given, aliases)
     return {aliases.get(name, name): value for name, value in given.items()}
+
+
+def _given_constructor_arguments(arguments):
+    """
+    Return the constructor arguments {name: value} that were given.
+
+    latent_size, distribution and their aliases n_latent and gene_likelihood are None when not given, so None is not a
+    name given; every other argument counts as given.
+    """
+    # Only the network settings with an alias default to None, the mark of an argument not given
+    names_with_aliases = (*CONSTRUCTOR_ALIASES, *CONSTRUCTOR_ALIASES.values())
+    return {name: value for name, value in arguments.items() if not (name in names_with_aliases and value is None)}
 
 
 def _settings_from_constructor_arguments(arguments, defaults):
     """
     Return the constructor arguments {name: value} as settings, by field name.
 
-    latent_size, distribution and their aliases n_latent and gene_likelihood are None when not given, so None is not a
-    name given. A setting given by neither name takes its default from defaults.
+    A setting given by neither name (_given_constructor_arguments) takes its default from defaults.
 
     :raises TypeError: for a setting given by both names.
     """
-    # Only the network settings with an alias default to None, the mark of an argument not given
-    names_with_aliases = (*CONSTRUCTOR_ALIASES, *CONSTRUCTOR_ALIASES.values())
-    given = {name: value for name, value in arguments.items()
-             if not (name in names_with_aliases and value is None)}
-    return {**defaults, **_by_field_name(given, CONSTRUCTOR_ALIASES)}
+    return {**defaults, **_by_field_name(_given_constructor_arguments(arguments), CONSTRUCTOR_ALIASES)}
+
+
+def _validate_constructor_arguments(arguments):
+    """
+    Raise for the first constructor argument whose value its setting cannot take.
+
+    arguments are the constructor's arguments by name. A setting given by both its field name and its alias raises the
+    TypeError of _check_one_name_per_setting first, whatever its values, so both names of a setting are treated alike.
+    Other errors name the argument as the user typed it (latent_size or n_latent). Arguments without a setting, or
+    whose setting has no value rule, pass.
+    """
+    given = _given_constructor_arguments(arguments)
+    _check_one_name_per_setting(given, CONSTRUCTOR_ALIASES)
+    for name, value in given.items():
+        validate_setting(CONSTRUCTOR_ALIASES.get(name, name), value, name)
 
 
 def _settings_for_build_config(model_settings):
@@ -614,15 +647,14 @@ class _VAEModel:
                                                       drop_last, plan_kwargs, early_stopping_settings, trainer_kwargs)
         # None is no value for these (plan_kwargs' None raised above)
         _check_arguments_not_none({'batch_size': batch_size, 'early_stopping': early_stopping})
+        self._validate_train_arguments(max_epochs, batch_size, early_stopping, plan_kwargs, early_stopping_settings,
+                                       trainer_kwargs, checkpoint_dir)
         self._check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
         # A call that chooses no device trains on the last one chosen, if any
         chooses_device = _chooses_device(accelerator, devices)
         if not chooses_device and self._chosen_accelerator_devices is not None:
             accelerator, devices = self._chosen_accelerator_devices
-        # torch's determinism flags, in every mode (also exact scVI mode, whose training never reseeds and runs under
-        # scvi-tools' own flags), before anything starts CUDA: deterministic=True sets CUBLAS_WORKSPACE_CONFIG, which
-        # torch reads only at the first GPU matrix product of the process
-        set_determinism_flags(self._model_state.config.training, self._call_config().output)
+        # The device, resolved without its warning, which comes once every check has passed
         device = train_device(accelerator, devices)
         device_memory_mode = memory_mode_for_device(self._requested_memory_mode, accelerator, device)
         self._check_device_memory_mode_matches_training(device_memory_mode)
@@ -637,6 +669,13 @@ class _VAEModel:
                                          show_training_output, show_minibatch_progress)
         self._check_training_data_fit(config)
         self._check_training_device(device, config)
+
+        # Every check has passed, so the call changes things only from here on: the warning of 'auto' without a GPU,
+        # then torch's determinism flags, in every mode (also exact scVI mode, whose training never reseeds and runs
+        # under scvi-tools' own flags), before any GPU matrix product: deterministic=True sets CUBLAS_WORKSPACE_CONFIG,
+        # which torch reads only at the first GPU matrix product of the process
+        warn_cpu_without_gpu(accelerator)
+        set_determinism_flags(config.training, config.output)
 
         # The network moves to the training device (and stays there); the data are built once, in the training memory
         # mode, and kept for later calls. Training reseeds the global generators from the model's seed; the caller's
@@ -665,6 +704,28 @@ class _VAEModel:
             raise ValueError(f"shuffle=False with samples_per_class={samples_per_class} would train every epoch on the "
                              "same first cells of each class: leave shuffle=True, or build the model without "
                              "samples_per_class")
+
+    def _validate_train_arguments(self, max_epochs, batch_size, early_stopping, plan_kwargs, early_stopping_settings,
+                                  trainer_kwargs, checkpoint_dir):
+        """
+        Raise for the first of train()'s arguments whose value its setting cannot take.
+
+        The error names the argument as the user typed it, by its field name or its alias, such as a plan_kwargs key
+        (n_epochs_kl_warmup) or a trainer keyword (early_stopping_patience). max_epochs=None, the class's default, is
+        not checked here, nor are patience and min_delta left as None (early_stopping_settings holds those given).
+        """
+        # (name as typed, setting, value) of each argument that sets a setting
+        arguments = [('batch_size', 'batch_size', batch_size), ('early_stopping', 'early_stopping', early_stopping),
+                     ('checkpoint_dir', TRAIN_ARGUMENT_SETTINGS['checkpoint_dir'], checkpoint_dir)]
+        if max_epochs is not None:
+            arguments.append(('max_epochs', 'max_epochs', max_epochs))
+        arguments += [(key, self._plan_kwargs_aliases.get(key, key), value)
+                      for key, value in (plan_kwargs or {}).items()]
+        arguments += [(name, name, value) for name, value in early_stopping_settings.items()]
+        arguments += [(key, TRAINER_KWARGS_ALIASES[key], value) for key, value in trainer_kwargs.items()
+                      if key in TRAINER_KWARGS_ALIASES]
+        for name, setting, value in arguments:
+            validate_setting(setting, value, name)
 
     def _train_call_config(self, changes, memory_mode, checkpoint_dir, checkpoint_epochs, show_training_output,
                            show_minibatch_progress):
@@ -1100,6 +1161,8 @@ class _VAEModel:
         if adata is None and _files.holds_saved_anndata(info, prefix):
             adata = model._read_saved_adata(dir_path, prefix)
         model._set_adata(adata)
+        # Once the model has loaded
+        warn_cpu_without_gpu(accelerator)
         return model
 
     def _restore_saved_state(self, path, saved_version):

@@ -193,9 +193,11 @@ def _device(accelerator, gpu_index, argument, value, index_format, cpu_values):
 
 def _device_type(accelerator):
     """
-    Return the device type ('cuda' or 'cpu') for accelerator: 'auto' takes a CUDA GPU if there is one, else the CPU with
-    a warning; 'gpu' or 'cuda' without a CUDA GPU raise a ValueError; scvi-tools' other accelerators
-    NotImplementedError.
+    Return the device type ('cuda' or 'cpu') for accelerator.
+
+    'auto' takes a CUDA GPU if there is one, else the CPU, without a warning here: the caller warns once its checks have
+    passed (warn_cpu_without_gpu). 'gpu' or 'cuda' without a CUDA GPU raise a ValueError, and scvi-tools' other
+    accelerators NotImplementedError.
     """
     if accelerator in ('gpu', 'cuda'):
         if not torch.cuda.is_available():
@@ -205,14 +207,21 @@ def _device_type(accelerator):
     if accelerator == 'cpu':
         return 'cpu'
     if accelerator == 'auto':
-        if torch.cuda.is_available():
-            return 'cuda'
-        warn("No CUDA GPU is available: using the CPU, which is much slower to train on. Pass accelerator='cpu' to use "
-             "the CPU without this warning")
-        return 'cpu'
+        return 'cuda' if torch.cuda.is_available() else 'cpu'
     if isinstance(accelerator, str):
         raise NotImplementedError(f"accelerator={accelerator!r} is not supported yet: use 'auto', 'gpu' or 'cpu'")
     raise ValueError(f"accelerator must be 'auto', 'gpu', 'cuda' or 'cpu', not {accelerator!r}")
+
+
+def warn_cpu_without_gpu(accelerator):
+    """
+    Warn that the model uses the CPU if accelerator is 'auto' and this machine has no CUDA GPU.
+
+    train() and load() call this once every check of the call has passed, so a call that raises gives no warning.
+    """
+    if accelerator == 'auto' and not torch.cuda.is_available():
+        warn("No CUDA GPU is available: using the CPU, which is much slower to train on. Pass accelerator='cpu' to use "
+             "the CPU without this warning")
 
 
 def memory_mode_for_device(requested, accelerator, device):
