@@ -231,18 +231,32 @@ def _check_known_trainer_keywords(trainer_kwargs):
             )
 
 
+def _check_dict_or_none(name, value, fix):
+    """
+    Raise a ValueError naming name and fix unless value is None or a dict.
+
+    Only None means not given: another value that is no dict (False, 0, '', a string of keys) raises rather than passing
+    as no keys or being read one character per key.
+    """
+    if value is not None and not isinstance(value, dict):
+        raise ValueError(f"{name} must be None or a dict, not {value!r}: {fix}")
+
+
 def _check_datasplitter_kwargs(datasplitter_kwargs):
     """
     Raise unless datasplitter_kwargs is None or a dict without keys, since piano's own data splitter takes none.
 
-    Only None means not given: another value that is no dict (False, 0, '', a string of keys) raises a ValueError rather
-    than passing as no keys, and a dict with a key raises NotImplementedError, as unknown plan_kwargs keys do.
+    A value that is no dict raises a ValueError, and a dict with a key raises NotImplementedError, as unknown
+    plan_kwargs keys do.
     """
-    if datasplitter_kwargs is None:
-        return
-    if not isinstance(datasplitter_kwargs, dict):
-        raise ValueError(f"datasplitter_kwargs must be None or a dict, not {datasplitter_kwargs!r}: leave it out")
-    _check_known_keys('datasplitter_kwargs', datasplitter_kwargs, ())
+    _check_dict_or_none('datasplitter_kwargs', datasplitter_kwargs, "leave it out")
+    if datasplitter_kwargs is not None:
+        _check_known_keys('datasplitter_kwargs', datasplitter_kwargs, ())
+
+
+def _check_plan_kwargs_is_dict(plan_kwargs):
+    """Raise a ValueError unless plan_kwargs is None or a dict."""
+    _check_dict_or_none('plan_kwargs', plan_kwargs, "give a dict such as {'lr': 1e-3}")
 
 
 def _check_unsupported_arguments_at_default(arguments):
@@ -571,7 +585,7 @@ class _VAEModel:
         :param plan_kwargs: lr, weight_decay, max_kld_weight, min_kld_weight and n_annealing_epochs (the KL weight
             warmed up from min_kld_weight to max_kld_weight over n_annealing_epochs epochs), or scvi-tools' aliases
             max_kl_weight, min_kl_weight and n_epochs_kl_warmup; both names of one setting raise a TypeError, other
-            keys NotImplementedError.
+            keys NotImplementedError. None (default) gives none; another value that is no dict raises a ValueError.
         :param checkpoint_dir: PIANO extension: a folder for the weights of the last epoch (model_last.pt), the final
             model (model_checkpoint.pt), the genes (var_names.csv) and those of checkpoint_epochs (model_epochs=N.pt and
             model_best.pt). None (default): no files at all. load_weights() reads each of these weights files back into
@@ -632,6 +646,7 @@ class _VAEModel:
             'datamodule': (datamodule, None), 'trainer_config': (trainer_config, None),
         })
         _check_datasplitter_kwargs(datasplitter_kwargs)
+        _check_plan_kwargs_is_dict(plan_kwargs)
         show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
         check_is_bool('show_minibatch_progress', show_minibatch_progress)
         self._check_loader_arguments(shuffle, drop_last)
@@ -645,7 +660,7 @@ class _VAEModel:
                           if not (key in TRAINER_KWARGS_ALIASES and value is None)}
         changes = self._settings_from_train_arguments(max_epochs, batch_size, early_stopping, train_size, shuffle,
                                                       drop_last, plan_kwargs, early_stopping_settings, trainer_kwargs)
-        # None is no value for these (plan_kwargs' None raised above)
+        # None is no value for these (a plan_kwargs key given as None raised above)
         _check_arguments_not_none({'batch_size': batch_size, 'early_stopping': early_stopping})
         self._validate_train_arguments(max_epochs, batch_size, early_stopping, plan_kwargs, early_stopping_settings,
                                        trainer_kwargs, checkpoint_dir)
@@ -720,7 +735,7 @@ class _VAEModel:
         if max_epochs is not None:
             arguments.append(('max_epochs', 'max_epochs', max_epochs))
         arguments += [(key, self._plan_kwargs_aliases.get(key, key), value)
-                      for key, value in (plan_kwargs or {}).items()]
+                      for key, value in ({} if plan_kwargs is None else plan_kwargs).items()]
         arguments += [(name, name, value) for name, value in early_stopping_settings.items()]
         arguments += [(key, TRAINER_KWARGS_ALIASES[key], value) for key, value in trainer_kwargs.items()
                       if key in TRAINER_KWARGS_ALIASES]
@@ -850,10 +865,12 @@ class _VAEModel:
         """
         Return the settings that plan_kwargs set, by field name.
 
-        :raises NotImplementedError: for keys the class's plan_kwargs does not take, and for None.
+        :raises NotImplementedError: for keys the class's plan_kwargs does not take, and for a key given as None.
         :raises TypeError: for a setting given by both its field name and its alias.
         """
-        plan_kwargs = plan_kwargs or {}
+        # None: no keys (train() has refused other values that are no dict)
+        if plan_kwargs is None:
+            return {}
         _check_known_keys('plan_kwargs', plan_kwargs, (*self._plan_kwargs_settings, *self._plan_kwargs_aliases))
         for key, value in plan_kwargs.items():
             # scvi-tools takes None for some keys (e.g. n_epochs_kl_warmup), which have no setting here

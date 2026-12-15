@@ -164,3 +164,22 @@ def test_model_class_plan_kwargs_errors_name_the_key(make_model, key, value, mes
     assert_error_names(lambda: model.train(**SMALL_TRAINING, plan_kwargs={key: value}), ValueError,
                        f'{key} {message}', setting)
     assert not model.is_trained
+
+
+# ---------------------------------------------------------------------------
+# plan_kwargs: only None means no keys
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('plan_kwargs', [False, 0, '', 'lr', ['lr']])
+def test_plan_kwargs_that_is_no_dict_raises_before_training(make_model, plan_kwargs):
+    # Previously False, 0 and '' trained as no keys, and 'lr' was read as the unknown key 'l'
+    assert_train_raises_before_training(make_model(), 'plan_kwargs must be None or a dict', plan_kwargs=plan_kwargs)
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_plan_kwargs_none_or_empty_trains(make_model):
+    # Coverage: None and {} still mean no keys
+    model = make_model()
+    model.train(**SMALL_TRAINING, plan_kwargs=None)
+    model.train(**SMALL_TRAINING, plan_kwargs={})
+    assert model.is_trained

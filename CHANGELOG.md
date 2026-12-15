@@ -183,6 +183,8 @@ leads with the model classes. In short (the detailed entries follow):
     CPU, sets torch's determinism flags or moves the model, so a call that raises leaves these as they were; an error
     about a `plan_kwargs` key or a trainer keyword names that key (e.g. `n_epochs_kl_warmup`). `load()` likewise warns
     about the CPU only once the model has loaded, after its memory-mode warning.
+  - `train(plan_kwargs=...)` must be None or a dict: another value, such as False, 0, '' or a str of keys, raises a
+    `ValueError` rather than counting as no keys.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
