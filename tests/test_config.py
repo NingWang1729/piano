@@ -132,6 +132,38 @@ def test_lists_are_stored_as_tuples_of_ints_and_train_size_as_a_float(tmp_path):
     assert list(config.categorical_covariate_keys) == ['batch', 'donor']
 
 
+@pytest.mark.parametrize('make_keys', [list, tuple, np.array])
+def test_covariate_keys_are_stored_as_tuples_of_str(make_keys):
+    config, _ = small_config(categorical_covariate_keys=make_keys(['batch', 'donor']),
+                             continuous_covariate_keys=make_keys(['depth']))
+    assert config.data.categorical_covariate_keys == ('batch', 'donor')
+    assert config.data.continuous_covariate_keys == ('depth',)
+    assert all(type(key) is str for key in (*config.data.categorical_covariate_keys,
+                                            *config.data.continuous_covariate_keys))
+
+
+@pytest.mark.parametrize('name, value, message', [
+    ('categorical_covariate_keys', 'batch',
+     r"categorical_covariate_keys must be a list of column names, such as \['batch'\]"),
+    ('continuous_covariate_keys', [1], r'continuous_covariate_keys must hold column names \(str\), not 1'),
+    ('sparse_continuous_covariate_keys', [('cell_type', 'score', 'depth')],
+     r'sparse_continuous_covariate_keys must be a list of \(category column, value column\) pairs'),
+])
+def test_covariate_keys_that_are_no_list_of_names_raise_naming_the_setting(name, value, message):
+    with pytest.raises(ValueError, match=message):
+        small_config(**{name: value})
+
+
+def test_sparse_covariate_pairs_read_back_from_json_lists_as_tuples():
+    from piano.core.config import Config
+
+    config, _ = small_config(memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('cell_type', 'score')])
+    # JSON gives the pairs back as lists of lists
+    as_lists = json.loads(json.dumps(config.as_dict()))
+    assert as_lists['data']['sparse_continuous_covariate_keys'] == [['cell_type', 'score']]
+    assert Config.from_dict(as_lists).data.sparse_continuous_covariate_keys == (('cell_type', 'score'),)
+
+
 def test_numpy_values_and_paths_are_stored_as_builtins(tmp_path):
     numpy_values = {'max_epochs': np.int64(3), 'batch_size': np.int64(32), 'lr': np.float32(0.5),
                     'weight_decay': np.float64(0.25), 'random_seed': np.int64(7)}

@@ -24,7 +24,7 @@ from piano.core.inference import (
 )
 from piano.model._base import (
     PLAN_KWARGS_SETTINGS, _VAEModel, _is_real_number, _settings_from_constructor_arguments,
-    _validate_constructor_arguments,
+    _validate_constructor_arguments, _with_canonical_covariate_keys,
 )
 
 # The adversary's schedule in train()'s plan_kwargs, by field name. scvi-tools has no adversary, so these have no
@@ -165,7 +165,8 @@ class PIANO(_VAEModel):
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")
-        categorical_keys = self._covariate_keys_with_batch_key_first(batch_key, categorical_covariate_keys)
+        arguments = _with_canonical_covariate_keys(init_args)
+        categorical_keys = self._covariate_keys_with_batch_key_first(batch_key, arguments['categorical_covariate_keys'])
         if adversarial and not categorical_keys:
             # Warned here, naming PIANO's arguments; the settings, built with adversarial=False, then have nothing to
             # note
@@ -173,7 +174,7 @@ class PIANO(_VAEModel):
                  "off: give batch_key or categorical_covariate_keys, or pass adversarial=False")
             adversarial = False
         # Every argument as a setting, but batch_key (in the categorical covariates, first) and dispersion (None)
-        arguments = {name: value for name, value in init_args.items() if name not in ('batch_key', 'dispersion')}
+        arguments = {name: value for name, value in arguments.items() if name not in ('batch_key', 'dispersion')}
         model_settings = {**_settings_from_constructor_arguments(arguments, self._setting_defaults),
                           'categorical_covariate_keys': categorical_keys, 'adversarial': adversarial}
         super().__init__(adata, init_args, model_settings)

@@ -183,3 +183,85 @@ def test_plan_kwargs_none_or_empty_trains(make_model):
     model.train(**SMALL_TRAINING, plan_kwargs=None)
     model.train(**SMALL_TRAINING, plan_kwargs={})
     assert model.is_trained
+
+
+# ---------------------------------------------------------------------------
+# Covariate keys: any one-dimensional list-like of column names, stored as a tuple of str; a bare str raises naming the
+# list it should be
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('name, column', [
+    ('categorical_covariate_keys', 'cell_type'), ('continuous_covariate_keys', 'depth'),
+])
+def test_covariate_keys_given_as_one_str_raise_naming_the_list(make_model, name, column):
+    # Read as a sequence, 'depth' would be the columns 'd', 'e', 'p', 't', 'h'
+    with pytest.raises(ValueError, match=rf"{name}.*\['{column}'\]"):
+        make_model(**{name: column})
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('name', ['categorical_covariate_keys', 'continuous_covariate_keys'])
+def test_covariate_keys_that_are_not_column_names_raise(make_model, name):
+    with pytest.raises(ValueError, match=rf'{name} must hold column names \(str\), not 1'):
+        make_model(**{name: [1]})
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('name, column', [
+    ('categorical_covariate_keys', 'cell_type'), ('continuous_covariate_keys', 'depth'),
+])
+def test_covariate_keys_given_as_a_set_raise(make_model, name, column):
+    # A set's order varies between runs, and the key order sets the encoding order
+    with pytest.raises(ValueError, match=rf'{name} must be a list of column names'):
+        make_model(**{name: {column}})
+
+
+@pytest.mark.parametrize('keys', [
+    'cell_type',  # a bare str
+    ['cell_type', 'score'],  # one pair without its list: two str, not pairs
+    [('cell_type', 1)],  # a pair whose value column is no name
+    [('cell_type', 'score', 'depth')],  # not a pair
+])
+def test_sparse_continuous_covariate_keys_that_are_not_pairs_of_names_raise(keys):
+    match = r'sparse_continuous_covariate_keys must be a list of \(category column, value column\) pairs'
+    with pytest.raises(ValueError, match=match):
+        make_piano_model(memory_mode='SparseCPU', sparse_continuous_covariate_keys=keys)
+
+
+def test_covariate_keys_as_lists_or_tuples_train():
+    # The cheap end-to-end check: keys as lists and as tuples are both taken
+    model = make_piano_model(categorical_covariate_keys=('cell_type',), continuous_covariate_keys=['depth'],
+                             memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('cell_type', 'score')])
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained
+
+
+@pytest.mark.parametrize('keys', [[['cell_type', 'score']], (('cell_type', 'score'),)])
+def test_sparse_continuous_covariate_pairs_as_lists_or_tuples_read_back_as_tuples(keys):
+    model = make_piano_model(memory_mode='SparseCPU', sparse_continuous_covariate_keys=keys)
+    assert model.settings['sparse_continuous_covariate_keys'] == (('cell_type', 'score'),)
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('make_keys', [pd.Index, np.array, list, tuple])
+def test_covariate_keys_as_any_list_like_read_back_as_a_tuple_of_str_and_train(make_model, make_keys):
+    # Any one-dimensional list-like of column names, e.g. adata.obs.columns[2:], is stored as the tuple of its keys,
+    # each a builtin str (numpy's elements are numpy.str_). PIANO puts its batch_key first among them, which reads the
+    # keys, and shows the batch as its first categorical covariate
+    model = make_model(categorical_covariate_keys=make_keys(['cell_type']),
+                       continuous_covariate_keys=make_keys(['depth', 'score']))
+    batch = ('batch',) if make_model is make_piano_model else ()
+    assert model.settings['categorical_covariate_keys'] == (*batch, 'cell_type')
+    assert model.settings['continuous_covariate_keys'] == ('depth', 'score')
+    for key in (*model.settings['categorical_covariate_keys'], *model.settings['continuous_covariate_keys']):
+        assert type(key) is str
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('make_keys', [pd.Index, np.array])
+def test_covariate_keys_as_an_index_or_array_must_be_columns(make_model, make_keys):
+    # Converted keys are checked as given ones: a missing column raises naming it
+    with pytest.raises(ValueError, match='no_such_column'):
+        make_model(categorical_covariate_keys=make_keys(['cell_type', 'no_such_column']))

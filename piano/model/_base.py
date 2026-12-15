@@ -42,8 +42,8 @@ from piano.core.adata_checks import (
     check_training_adatas, check_training_labels,
 )
 from piano.core.config import (
-    DEFAULTS_BY_IMPLEMENTATION, GROUPS, Config, build_config, canonical_memory_mode, check_is_bool,
-    implementation_name, validate_setting, warn_creation_notes,
+    DATA_CANONICAL_RULES, DEFAULTS_BY_IMPLEMENTATION, GROUPS, Config, build_config, canonical_memory_mode,
+    check_is_bool, implementation_name, validate_setting, warn_creation_notes,
 )
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, check_cpp_compiler, check_cuda_device_exists,
@@ -153,6 +153,17 @@ def _validate_constructor_arguments(arguments):
     _check_one_name_per_setting(given, CONSTRUCTOR_ALIASES)
     for name, value in given.items():
         validate_setting(CONSTRUCTOR_ALIASES.get(name, name), value, name)
+
+
+def _with_canonical_covariate_keys(arguments):
+    """
+    Return the constructor arguments with each covariate key argument as the tuple of its keys.
+
+    The arguments have been validated. A pandas Index or numpy array of keys thus becomes a tuple before anything reads
+    its truth value, and None an empty tuple. Other arguments are kept.
+    """
+    return {name: DATA_CANONICAL_RULES[name](name, value) if name in DATA_CANONICAL_RULES else value
+            for name, value in arguments.items()}
 
 
 def _settings_for_build_config(model_settings):

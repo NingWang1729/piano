@@ -185,6 +185,10 @@ leads with the model classes. In short (the detailed entries follow):
     about the CPU only once the model has loaded, after its memory-mode warning.
   - `train(plan_kwargs=...)` must be None or a dict: another value, such as False, 0, '' or a str of keys, raises a
     `ValueError` rather than counting as no keys.
+  - Covariate keys are a list, tuple, pandas Index or one-dimensional numpy array of column names, which the settings
+    hold as a tuple of str; a single str raises a `ValueError` naming the list it should be (e.g. `['batch']`), and a
+    set, whose order varies between runs (0.2.3 took one), raises a `ValueError` too; `sparse_continuous_covariate_keys`
+    must be (category column, value column) pairs.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;

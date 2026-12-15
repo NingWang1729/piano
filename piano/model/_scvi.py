@@ -21,7 +21,9 @@ import pandas as pd
 
 from piano._warnings import warn
 from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
-from piano.model._base import _VAEModel, _settings_from_constructor_arguments, _validate_constructor_arguments
+from piano.model._base import (
+    _VAEModel, _settings_from_constructor_arguments, _validate_constructor_arguments, _with_canonical_covariate_keys,
+)
 from piano.utils.data import count_batches
 
 # The constructor arguments of scvi-tools' that only select options piano does not have, checked and left out of the
@@ -129,8 +131,9 @@ class SCVI(_VAEModel):
         # Every value first, before any rule or warning reads one
         _validate_constructor_arguments(init_args)
         # Every argument but scvi-tools' options checked below, which have no setting
+        arguments = _with_canonical_covariate_keys(init_args)
         model_settings = _settings_from_constructor_arguments(
-            {name: value for name, value in init_args.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS},
+            {name: value for name, value in arguments.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS},
             self._setting_defaults)
         self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution,
                                               model_settings['distribution'])

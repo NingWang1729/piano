@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 import numpy as np
+import pandas as pd
 
 from piano._warnings import warn
 from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, scvi_max_epochs
@@ -363,6 +364,48 @@ def _check_scvi_fixed_settings(group):
             )
 
 
+def canonical_covariate_keys(name, keys):
+    """
+    Return the covariate keys as a tuple of builtin str, and () for None.
+
+    keys is a list, tuple, pandas Index or one-dimensional numpy array of column names. A bare str raises a ValueError
+    that names the list it should be, since it would be read as one column per character. Keys that are not str raise
+    too. The messages name name (the setting or argument as typed).
+    """
+    if keys is None:
+        return ()
+    if isinstance(keys, str):
+        raise ValueError(f"{name} must be a list of column names, such as [{keys!r}], not the str {keys!r}")
+    is_list_like = isinstance(keys, (list, tuple, pd.Index)) or (isinstance(keys, np.ndarray) and keys.ndim == 1)
+    if not is_list_like:
+        raise ValueError(f"{name} must be a list of column names (str), not {keys!r}")
+    for key in keys:
+        if not isinstance(key, str):
+            raise ValueError(f"{name} must hold column names (str), not {key!r}")
+    # numpy's str elements become builtin str
+    return tuple(str(key) for key in keys)
+
+
+def canonical_sparse_covariate_pairs(name, pairs):
+    """
+    Return the sparse continuous covariate keys as a tuple of (category column, value column) tuples, and () for None.
+
+    pairs is a list or tuple of pairs, each a list or tuple of two column names (str). Other values raise a ValueError
+    naming the setting name.
+    """
+    if pairs is None:
+        return ()
+    message = (f"{name} must be a list of (category column, value column) pairs, such as [('cell_type', 'score')], "
+               f"not {pairs!r}")
+    if not isinstance(pairs, (list, tuple)):
+        raise ValueError(message)
+    for pair in pairs:
+        is_pair = isinstance(pair, (list, tuple)) and len(pair) == 2
+        if not is_pair or not all(isinstance(key, str) for key in pair):
+            raise ValueError(message)
+    return tuple((str(category), str(value)) for category, value in pairs)
+
+
 # ---------------------------------------------------------------------------
 # The value rules of each group's settings, by field name. Each rule takes the name its message shows and the value,
 # and raises for a value the setting cannot take. A group checks its own values first, before any rule that reads them
@@ -373,7 +416,14 @@ MODEL_VALUE_RULES = {}
 DATA_VALUE_RULES = {}
 TRAINING_VALUE_RULES = {'max_epochs': _check_max_epochs, 'n_annealing_epochs': _check_annealing_epochs}
 OUTPUT_VALUE_RULES = {}
-VALUE_RULES = {**MODEL_VALUE_RULES, **DATA_VALUE_RULES, **TRAINING_VALUE_RULES, **OUTPUT_VALUE_RULES}
+# The rules that also give a setting's canonical value, which the group stores (_store_canonical_group_values)
+DATA_CANONICAL_RULES = {
+    'categorical_covariate_keys': canonical_covariate_keys, 'continuous_covariate_keys': canonical_covariate_keys,
+    'sparse_continuous_covariate_keys': canonical_sparse_covariate_pairs,
+}
+VALUE_RULES = {
+    **MODEL_VALUE_RULES, **DATA_VALUE_RULES, **DATA_CANONICAL_RULES, **TRAINING_VALUE_RULES, **OUTPUT_VALUE_RULES,
+}
 
 
 def validate_setting(setting, value, shown_name):
@@ -392,6 +442,16 @@ def _validate_values(group, rules):
         rule(name, getattr(group, name))
 
 
+def _store_canonical_group_values(group, canonical_rules):
+    """
+    Set each field of the frozen settings group named in canonical_rules to the canonical value its rule gives.
+
+    A rule raises, naming the field, for a value the setting cannot take.
+    """
+    for name, canonical in canonical_rules.items():
+        object.__setattr__(group, name, canonical(name, getattr(group, name)))
+
+
 # ---------------------------------------------------------------------------
 # Builtin values: what a group stores, so saved settings hold plain Python values
 # ---------------------------------------------------------------------------
@@ -400,22 +460,14 @@ def _as_builtin(value):
     return value.item() if isinstance(value, np.generic) else value
 
 
-def _as_tuple(values):
-    """A list (or tuple) of values as a tuple, its numpy scalars and inner lists (pairs) as builtins; None stays None."""
-    if values is None:
-        return None
-    return tuple(_as_tuple(value) if isinstance(value, (list, tuple)) else _as_builtin(value) for value in values)
-
-
-def _store_builtins(group, tuple_fields=()):
+def _store_builtins(group):
     """
-    Set each field of the frozen group to its builtin value (_as_builtin), the fields named in tuple_fields to tuples
-    (_as_tuple). object.__setattr__ is the documented way for a frozen dataclass to set its own fields in __post_init__.
+    Set each field of the frozen group to its builtin value (_as_builtin).
+
+    object.__setattr__ is the documented way for a frozen dataclass to set its own fields in __post_init__.
     """
     for group_field in dataclasses.fields(group):
-        value = getattr(group, group_field.name)
-        stored = _as_tuple(value) if group_field.name in tuple_fields else _as_builtin(value)
-        object.__setattr__(group, group_field.name, stored)
+        object.__setattr__(group, group_field.name, _as_builtin(getattr(group, group_field.name)))
 
 
 # ---------------------------------------------------------------------------
@@ -499,14 +551,12 @@ class DataConfig:
     def __post_init__(self):
         object.__setattr__(self, 'memory_mode', canonical_memory_mode(self.memory_mode))
         _validate_values(self, DATA_VALUE_RULES)
+        # The covariate keys as tuples (None, no covariates, as an empty one) before anything reads them
+        _store_canonical_group_values(self, DATA_CANONICAL_RULES)
         _check_layer_name(self.layer)
         validate_layer_fits_memory_mode(self.layer, self.memory_mode)
         _check_num_workers(self.num_workers, self.memory_mode)
-        # None (no covariates) is stored as an empty tuple
-        for name in ('categorical_covariate_keys', 'continuous_covariate_keys', 'sparse_continuous_covariate_keys'):
-            object.__setattr__(self, name, getattr(self, name) or ())
-        _store_builtins(self, tuple_fields=(
-            'categorical_covariate_keys', 'continuous_covariate_keys', 'sparse_continuous_covariate_keys'))
+        _store_builtins(self)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -762,8 +812,9 @@ def build_config(n_cells, **arguments):
     if model.mode == 'scvi' and filled['max_epochs'] is None:
         filled['max_epochs'], epoch_notes = _scvi_default_max_epochs(n_cells)
         notes.extend(epoch_notes)
-    has_categorical_covariates = bool(filled['categorical_covariate_keys']) or (
-        model.mode == 'scvi' and filled['batch_key'] is not None)
+    # The keys as their tuple, as DataConfig holds them: a pandas Index or numpy array has no truth value
+    categorical_keys = canonical_covariate_keys('categorical_covariate_keys', filled['categorical_covariate_keys'])
+    has_categorical_covariates = len(categorical_keys) > 0 or (model.mode == 'scvi' and filled['batch_key'] is not None)
     if filled['adversarial'] and not has_categorical_covariates:
         notes.append("adversarial=True has no effect without categorical_covariate_keys, so adversarial training is "
                      "turned off")
