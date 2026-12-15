@@ -3,7 +3,8 @@ Integrate single-cell datasets with PIANO: an example script to copy and edit.
 
 It reads raw counts from .h5ad files, selects highly variable genes, trains piano.model.PIANO (--mode piano) or
 piano.model.SCVI (--mode scvi), and writes into --outdir: the trained model (model/), its checkpoints (checkpoints/),
-the latent representation of every cell (latents.h5ad, obs and latents without counts) and UMAP plots (figures/).
+the latent representation of every cell (latents.h5ad, obs and latents without counts), UMAP plots (figures/) and,
+with --counterfactual in PIANO mode, every cell's batch-corrected expected counts (counterfactuals.h5ad).
 Only the essentials are flags; every other setting is a keyword argument below, to edit in your copy. For every
 setting as a flag, and piano's full pipeline (validation data, counterfactual plots, benchmarking), use
 `python -m piano --help`.
@@ -58,8 +59,11 @@ def main():
     latent_adata = build_latents(adatas, model.get_latent_representation(), obsm_key)
     # Latents of other cells with the same genes and obs columns:
     # query_latents = model.get_latent_representation(query_adata)
-    # PIANO mode's batch-corrected expected counts of the training cells (cells x genes):
-    # corrected_counts = model.get_counterfactual()
+
+    # --counterfactual (PIANO mode): every training cell's batch-corrected expected counts, by the model's genes.
+    # Opt-in, as they are a dense cells x genes array: about 16 GB for 1M cells x 4096 genes, freed before the UMAP
+    if args.counterfactual:
+        write_counterfactuals(model, latent_adata.obs, adatas[0].var.loc[model.var_names], args.outdir)
 
     # UMAP of the latents. rapids_singlecell computes the neighbors and UMAP on a GPU, faster:
     # import rapids_singlecell as rsc
@@ -77,8 +81,8 @@ def parse_args():
     """
     Return the command line's essentials, with the UMAP labels filled in.
 
-    Stop with a usage error for --batch_key in PIANO mode or also listed as a covariate in scVI mode, or when there is
-    nothing to color the UMAPs by.
+    Stop with a usage error for --batch_key in PIANO mode or also listed as a covariate in scVI mode, for
+    --counterfactual in scVI mode, or when there is nothing to color the UMAPs by.
     """
     parser = argparse.ArgumentParser(description="Integrate .h5ad files of raw counts with PIANO or scVI")
     parser.add_argument('--adata_train_list', nargs='+', required=True,
@@ -101,6 +105,11 @@ def parse_args():
     parser.add_argument('--umap_labels', nargs='+', default=None,
                         help="The obs columns to color the UMAPs by. Default: --batch_key and "
                              "--categorical_covariate_keys")
+    parser.add_argument('--counterfactual', action='store_true',
+                        help="PIANO mode only: also write every cell's batch-corrected expected counts "
+                             "(covariates='marginal') to counterfactuals.h5ad, a dense cells x genes array: about "
+                             "16 GB for 1M cells x 4096 genes. Continuous covariates are used as given: normalize "
+                             "them beforehand")
     args = parser.parse_args()
     if args.mode == 'piano' and args.batch_key is not None:
         parser.error("--batch_key is scVI's batch, for --mode scvi only: in PIANO mode, list the batch in "
@@ -108,6 +117,8 @@ def parse_args():
     if args.mode == 'scvi' and args.batch_key in args.categorical_covariate_keys:
         parser.error(f"--batch_key {args.batch_key} is scVI's batch already: leave it out of "
                      "--categorical_covariate_keys")
+    if args.mode == 'scvi' and args.counterfactual:
+        parser.error("--counterfactual needs --mode piano")
     if args.umap_labels is None:
         # dict.fromkeys drops a column listed twice, keeping the order, so each is plotted once
         args.umap_labels = list(dict.fromkeys(given_columns(args.batch_key) + args.categorical_covariate_keys))
@@ -218,6 +229,17 @@ def build_latents(adatas, latents, obsm_key):
     latent_adata.obs_names_make_unique()
     latent_adata.obsm[obsm_key] = latents
     return latent_adata
+
+
+def write_counterfactuals(model, obs, var, outdir):
+    """Write every training cell's batch-corrected expected counts to counterfactuals.h5ad, in its layer 'marginal'."""
+    # Each cell's expected counts, in the order of the files, decoded from its latents with covariates='marginal', which
+    # averages each categorical covariate over its labels. Continuous covariates are used as given: normalize them
+    # beforehand. A dict sets the covariates it names for every cell and keeps each cell's own others (name its layer
+    # yourself: a label such as 'L2/3 IT' cannot name an h5ad layer):
+    # counts = model.get_counterfactual(covariates={'batch': 'a'})
+    counterfactuals = ad.AnnData(obs=obs, var=var, layers={'marginal': model.get_counterfactual(covariates='marginal')})
+    counterfactuals.write_h5ad(f'{outdir}/counterfactuals.h5ad')
 
 
 if __name__ == '__main__':
