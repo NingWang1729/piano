@@ -18,11 +18,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Tests of the training output of piano.model.SCVI and piano.model.PIANO. train() prints one line per epoch to the
 # caller's stdout, "Epoch n/N: " (n counted from 1 within each call, N = max_epochs) with the mode's losses and the
-# epoch's time, and nothing else of the Composer's notes; the minibatch progress bar (stderr) is off unless
+# epoch's time, and none of piano's notes; the minibatch progress bar (stderr) is off unless
 # show_minibatch_progress=True, and then labeled with the same "Epoch n/N"; enable_progress_bar=False turns off all
 # training output, so asking for the bar with it is a ValueError. None of this changes a training number, and the model
-# still saves after train(), also after a train() that raised. What other libraries print during train() shows. The
-# plain Composer prints its own notes.
+# still saves after train(), also after a train() that raised. What other libraries print during train() shows.
 
 import io
 import re
@@ -37,7 +36,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano
-from piano import Composer
 from settings_helpers import turn_notes_on
 
 N_CELLS = 200
@@ -48,7 +46,7 @@ SMALL_NETWORK = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 4}
 SMALL_SETUP = {'memory_mode': 'CPU', 'compile_model': False, 'batch_key': 'batch'}
 TRAIN = {'max_epochs': 3, 'batch_size': 64, 'accelerator': 'cpu'}
 # The fields of each mode's epoch line, in order: scVI mode's training loss and its parts, PIANO mode's losses (the
-# Composer's names), the KL (and adversary) weight, then the epoch's time
+# training plan's names), the KL (and adversary) weight, then the epoch's time
 SCVI_FIELDS = ['Loss', 'Reconstruction', 'KL', 'KLD weight', 'Time']
 # scVI mode with the validation cells scored (early stopping or checkpoint_epochs)
 SCVI_VALIDATION_FIELDS = ['Loss', 'Reconstruction', 'KL', 'KLD weight', 'Validation ELBO', 'Time']
@@ -96,8 +94,7 @@ def make_non_integer_adata():
 
 def model_class(name):
     """
-    piano.model.SCVI or piano.model.PIANO, imported here rather than at the top of the module, so that the plain
-    Composer's tests run where piano.model does not exist.
+    Return piano.model.SCVI or piano.model.PIANO, imported here rather than at the top of the module.
     """
     import piano.model
     return getattr(piano.model, name)
@@ -126,7 +123,7 @@ def assert_field_values(line, fields):
 
 def assert_epoch_lines(stdout, n_lines, max_epochs, fields):
     """
-    stdout holds only epoch lines (no other Composer note), n_lines of them, numbered "Epoch 1/N: " to
+    stdout holds only epoch lines (no note), n_lines of them, numbered "Epoch 1/N: " to
     "Epoch n_lines/N: " in order with N = max_epochs, each with the fields.
     """
     lines = [line for line in stdout.splitlines() if line.strip()]
@@ -152,11 +149,11 @@ def assert_model_saves(model, dir_path):
 
 
 # ---------------------------------------------------------------------------
-# Default output: one line per epoch on stdout, nothing else of the Composer's, no minibatch bar
+# Default output: one line per epoch on stdout, no note, no minibatch bar
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('name', CLASS_NAMES)
 def test_default_train_prints_one_line_per_epoch_and_no_other_note(name, tmp_path, capfd):
-    # With checkpoint_dir, so the Composer's "... saved to ..." notes would be printed if they were not kept quiet; the
+    # With checkpoint_dir, so piano's "... saved to ..." notes would be printed if they were not kept quiet; the
     # settings line ("Training started ..." / "Training in scVI mode ...") and the compiling note too
     model = make_model(name)
     model.train(**TRAIN, checkpoint_dir=str(tmp_path / 'checkpoints'))
@@ -177,7 +174,7 @@ def test_default_train_shows_no_minibatch_bar(name, capfd):
 
 @pytest.mark.parametrize('name', CLASS_NAMES)
 def test_show_minibatch_progress_shows_the_bar_labeled_as_the_epoch_lines(name, capfd):
-    # The bar goes to stderr, labeled with the 1-based "Epoch n/N" of the lines (not the plain Composer's "Epoch 0/N");
+    # The bar goes to stderr, labeled with the 1-based "Epoch n/N" of the lines;
     # the epoch lines still go to stdout
     make_model(name).train(**TRAIN, show_minibatch_progress=True)
     captured = capfd.readouterr()
@@ -268,9 +265,9 @@ def test_each_epoch_line_is_flushed(name, monkeypatch):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('name', CLASS_NAMES)
 def test_only_train_prints_and_only_its_epoch_lines(name, tmp_path, capfd, restore_determinism_flags):
-    # Coverage (passes before the change, when every call hid the Composer's notes by replacing stdout): creation,
+    # Coverage (passes before the change, when every call hid piano's notes by replacing stdout): creation,
     # latents, counterfactuals, save and load print nothing, and train() prints its epoch lines only, also with
-    # deterministic=True, which sets the cuBLAS variable the Composer prints a note about (unset here)
+    # deterministic=True, which sets the cuBLAS variable piano prints a note about (unset here)
     restore_determinism_flags.delenv('CUBLAS_WORKSPACE_CONFIG')
     capfd.readouterr()
     model = make_model(name, deterministic=True)
@@ -320,7 +317,7 @@ def test_training_prints_the_data_note_when_notes_are_on(name, monkeypatch, capf
 
 
 def test_compiled_training_prints_only_its_epoch_lines(capfd):
-    # Coverage (passes before the change): with compile_model=True the Composer notes that it compiles the training
+    # Coverage (passes before the change): with compile_model=True piano notes that it compiles the training
     # step; the model classes print only their epoch lines. Compiling on the CPU needs a C++ compiler
     from piano.core.devices import check_cpp_compiler
     try:
@@ -494,38 +491,3 @@ def test_train_on_the_cpu_after_a_failed_one_trains(name, monkeypatch):
     model.train(**TRAIN)
 
     assert model.is_trained
-
-
-# ---------------------------------------------------------------------------
-# The plain Composer prints its own notes
-# ---------------------------------------------------------------------------
-def make_composer(tmp_path, mode, adata=None):
-    """Return a small Composer of the mode on adata or make_adata(), writing its checkpoints to tmp_path."""
-    covariates = {'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
-    return Composer(make_adata() if adata is None else adata, mode=mode, **covariates, memory_mode='CPU',
-                    compile_model=False, n_hidden=16, n_layers=1, latent_size=4, max_epochs=2, batch_size=64,
-                    deterministic=False, outdir=str(tmp_path))
-
-
-# Coverage-only: passes before and after the change. Composer.train prints its settings line and today's epoch lines
-# ("Epoch Total: ..." in PIANO mode, "Epoch 0 Reconstruction: ..." in scVI mode, without the model classes' "n/N" and
-# time) to stdout, and its minibatch bar on stderr with the 0-based "Epoch 0/N" label
-@pytest.mark.parametrize('mode, settings_line, epoch_line', [
-    ('piano', 'Training started', r'Epoch Total: \S+, Elbo: \S+, Nll: \S+, Kld: \S+, Adv: \S+, Ref: \S+, '
-                                  r'KLD weight: \S+, ADV weight: \S+'),
-    ('scvi', 'Training in scVI mode', r'Epoch [01] Reconstruction: \S+, KL: \S+, KLD weight: \S+'),
-])
-def test_plain_composer_prints_as_before(tmp_path, capfd, mode, settings_line, epoch_line):
-    composer = make_composer(tmp_path, mode)
-    capfd.readouterr()
-    composer.train()
-    captured = capfd.readouterr()
-
-    assert settings_line in captured.out
-    lines = epoch_lines(captured.out)
-    assert len(lines) == 2
-    assert all(re.fullmatch(epoch_line, line) for line in lines), lines
-    if mode == 'scvi':
-        assert [line.split(' ', 2)[1] for line in lines] == ['0', '1']
-    assert 'Epoch 0/2:' in captured.err
-    assert 'Time:' not in captured.out

@@ -17,7 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 # Tests that piano's warnings point at the user's line (warning.filename is this file), however deep in piano they are
-# raised: under piano.model.SCVI and piano.model.PIANO, in the training plans, and in the Composer. Also tests of
+# raised: under piano.model.SCVI and piano.model.PIANO, and in the training plans. Also tests of
 # piano._warnings.warn, the helper that finds the user's frame. Further location tests of single warnings are in the
 # test files of their features (grep "filename == __file__").
 
@@ -34,7 +34,6 @@ from scipy.sparse import csr_matrix
 
 import piano
 import piano.model
-from piano import Composer
 
 N_CELLS = 64
 N_GENES = 20
@@ -70,12 +69,6 @@ def make_model(model_class, adata=None, **kwargs):
     return model_class(make_adata() if adata is None else adata, **settings)
 
 
-def make_composer(adata=None, **kwargs):
-    kwargs.setdefault('categorical_covariate_keys', ['batch'])
-    return Composer(make_adata() if adata is None else adata, **SMALL_SETUP, n_hidden=8, n_layers=1, latent_size=2,
-                    max_epochs=1, batch_size=16, early_stopping=False, outdir=None, **kwargs)
-
-
 def warning_files(record, text):
     """The files the warnings in record whose message holds text point at."""
     return [warning.filename for warning in record if text in str(warning.message)]
@@ -87,7 +80,7 @@ def warning_files(record, text):
 @NO_GPU
 @pytest.mark.parametrize('model_class', MODEL_CLASSES, ids=MODEL_CLASS_IDS)
 def test_construction_memory_mode_fallback_points_at_the_call(model_class):
-    # A GPU memory mode without a GPU falls back to the CPU one when the Composer is built
+    # A GPU memory mode without a GPU falls back to the CPU one when the model is built
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         make_model(model_class, memory_mode='GPU')
@@ -276,45 +269,6 @@ def test_load_auto_accelerator_without_gpu_points_at_the_call(tmp_path):
         warnings.simplefilter('always')
         piano.model.SCVI.load(tmp_path / 'model', adata=make_adata())
     assert warning_files(record, 'No CUDA GPU is available') == [__file__]
-
-
-# ---------------------------------------------------------------------------
-# Composer warnings that pointed into piano before (no or a too small stacklevel)
-# ---------------------------------------------------------------------------
-def test_composer_mixed_int_float_covariate_points_at_the_call():
-    adata = make_adata()
-    adata.obs['level'] = pd.Series([1 if i % 2 else 2.0 for i in range(N_CELLS)], index=adata.obs_names, dtype=object)
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter('always')
-        make_composer(adata, categorical_covariate_keys=['level'])
-    assert warning_files(record, 'mixes int and float values') == [__file__]
-
-
-def test_composer_non_whole_float_covariate_points_at_the_call():
-    adata = make_adata()
-    adata.obs['level'] = np.where(np.arange(N_CELLS) % 2, 0.5, 1.5)
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter('always')
-        make_composer(adata, categorical_covariate_keys=['level'])
-    assert warning_files(record, 'not all whole numbers') == [__file__]
-
-
-def test_composer_stratify_column_without_samples_per_class_points_at_the_call():
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter('always')
-        make_composer(stratify_column='cell_type')
-    assert warning_files(record, 'samples_per_class is None') == [__file__]
-
-
-def test_composer_clipped_counts_point_at_the_call():
-    adata = make_adata()
-    adata.X[0, 0] = 70_000
-    pianist = make_composer(adata)
-    pianist.initialize_features()
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter('always')
-        pianist.prepare_data()
-    assert warning_files(record, 'the largest uint16 value; clipping') == [__file__]
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,6 @@ from piano import time_code, read_gene_set_genes, plot_umaps
 from piano._settings import _set_print_notes  # Private: the notes switch
 from piano._warnings import warn
 from piano.model import PIANO, SCVI
-from piano.model._base import save_composer_pickle  # Private: writes pianist.pkl from a model
 from piano.utils.io import read_adata
 from piano.core.config import EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
 from piano.core.devices import cpu_fallback, has_cpu_fallback
@@ -48,10 +47,11 @@ def optional_bool(value):
 
 def check_mode_arguments(parser, args):
     """
-    Stop with a usage error for arguments the mode cannot take, before any data is read: exact without scVI mode (the
-    Composer's own check, which it makes only when created, after loading the data and selecting genes),
-    --plot_counterfactual in scVI mode, which has no counterfactuals yet (it would fail after training), and PIANO-only
-    flags in scVI mode (piano.model.SCVI has no such keywords).
+    Stop with a usage error for arguments the mode cannot take, before any data is read.
+
+    Exact training needs scVI mode. The model classes check this only when created, after the data are loaded and the
+    genes selected. --plot_counterfactual needs PIANO mode, since scVI mode has no counterfactuals yet and would fail
+    after training. PIANO-only flags need PIANO mode, since piano.model.SCVI has no such keywords.
     """
     try:
         check_exact_needs_scvi_mode(args.mode, args.exact == 'True')
@@ -67,8 +67,10 @@ def check_mode_arguments(parser, args):
 
 def get_piano_only_flags_given(parser, args):
     """
-    The flags of PIANO_ONLY_FLAGS given away from their defaults: --parameterization compared in any case, as the
-    Composer does, and --adversarial False not counted, as it asks for no adversary, which scVI mode has none of.
+    Return the flags of PIANO_ONLY_FLAGS given away from their defaults.
+
+    --parameterization is compared in any case, as the model classes compare it. --adversarial False is not counted,
+    since it asks for no adversary, and scVI mode has none.
     """
     given = []
     for flag in PIANO_ONLY_FLAGS:
@@ -94,9 +96,11 @@ def check_benchmarking_arguments(parser, args):
 
 def get_mode_defaults(args):
     """
-    The CLI's defaults for settings not given: its mode's Composer defaults (PIANO_DEFAULTS, SCVI_DEFAULTS, or
-    EXACT_SCVI_DEFAULTS with --exact True), which it passes to the model class explicitly for every such setting
-    without an alias flag (the others, see given_keywords, take the class's defaults, which equal these).
+    Return the CLI's defaults for the settings not given: PIANO_DEFAULTS, SCVI_DEFAULTS, or EXACT_SCVI_DEFAULTS with
+    --exact True.
+
+    The CLI passes these to the model class explicitly for every such setting without an alias flag; the others (see
+    given_keywords) take the class's defaults, which equal these.
     """
     if args.mode == 'piano':
         return PIANO_DEFAULTS
@@ -200,8 +204,10 @@ def early_stopping_monitor_keyword(args):
 
 def get_usable_memory_mode(memory_mode):
     """
-    --memory_mode, or without a CUDA GPU, for a GPU memory mode (in any case), its CPU counterpart, as the Composer falls
-    back (piano.core.devices.cpu_fallback), with one warning naming the flag to pass.
+    Return --memory_mode, or its CPU counterpart for a GPU memory mode (in any case) without a CUDA GPU.
+
+    The fallback is the model classes' (piano.core.devices.cpu_fallback). It comes with one warning naming the flag to
+    pass.
     """
     # The flag's canonical spelling, for the fallback rule; every other flag (CPU or unknown) is returned as typed
     canonical = {mode.lower(): mode for mode in MEMORY_MODES}.get(memory_mode.lower())
@@ -215,12 +221,11 @@ def get_usable_memory_mode(memory_mode):
 
 def save_model(model, outdir):
     """
-    Save the trained model to outdir/model, and its Composer to outdir/pianist.pkl.
+    Save the trained model to outdir/model.
 
-    Load the model with piano.model.PIANO.load or SCVI.load, and the Composer with Composer.load.
+    Load it with piano.model.PIANO.load or SCVI.load.
     """
     model.save(f'{outdir}/model', overwrite=True)
-    save_composer_pickle(model, f'{outdir}/pianist.pkl')
 
 
 def main(args):

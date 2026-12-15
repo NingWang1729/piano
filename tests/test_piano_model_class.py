@@ -16,10 +16,10 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of piano.model.PIANO, the scvi-tools-style model class for PIANO's own model. Its keywords are the Composer's
+# Tests of piano.model.PIANO, the scvi-tools-style model class for PIANO's own model. Its keywords are PIANO's own
 # names, or the scvi-tools-style names piano.model.SCVI uses; the KL weight is a training setting (train's plan_kwargs),
 # not a constructor argument; get_counterfactual(covariates=None) gives the reconstruction with each cell's own
-# covariates, as the Composer's does. Save and load: test_model_class_save_load.py.
+# covariates. Save and load: test_model_class_save_load.py.
 
 import copy
 import inspect
@@ -207,7 +207,7 @@ def test_default_model_has_32_latent_dimensions():
 
 
 def test_train_does_not_stop_early_by_default():
-    # As SCVI and a Composer in PIANO mode
+    # As SCVI
     parameters = inspect.signature(piano.model.PIANO.train).parameters
 
     assert parameters['early_stopping'].default is PIANO_DEFAULTS['early_stopping']
@@ -299,7 +299,7 @@ def test_explicit_default_option_trains_as_the_default(kwargs, default_latent):
 
 @pytest.mark.parametrize('rate', [-0.1, 1.0, 1.5, float('nan'), True, '0.1', None])
 def test_decoder_dropout_rate_outside_zero_to_one_raises_at_construction(rate):
-    # A dropout probability is a number in [0, 1); None (the Composer's "same as dropout_rate") is refused too
+    # A dropout probability is a number in [0, 1); None (piano 0.2's "same as dropout_rate") is refused too
     with pytest.raises(ValueError, match='decoder_dropout_rate must be a number in \\[0, 1\\)'):
         make_model(decoder_dropout_rate=rate)
 
@@ -652,7 +652,7 @@ def test_known_parameterizations_are_accepted_in_any_case(parameterization):
 
 
 # ---------------------------------------------------------------------------
-# Training checks and warnings that only Composer tests covered
+# Training checks and warnings of PIANO's training
 # ---------------------------------------------------------------------------
 def test_zero_max_epochs_raise_before_training(tmp_path):
     model = make_model()

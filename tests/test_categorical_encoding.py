@@ -43,7 +43,7 @@ EXPECTED_LABELS = {
 @pytest.mark.parametrize('kind', list(COLUMNS))
 def test_encoding_gives_string_labels_in_sorted_order_without_warnings(kind):
     # FutureWarning as an error: pandas 2 warns that factorize on a list "will raise in a future version", and pandas 3
-    # raises TypeError, which failed every Composer with a categorical covariate
+    # raises TypeError, which failed every model with a categorical covariate
     with warnings.catch_warnings():
         warnings.simplefilter('error', FutureWarning)
         counterfactual, encoding, decoding = encode_categorical_covariates(pd.DataFrame({'key': COLUMNS[kind]}), ['key'])

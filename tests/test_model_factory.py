@@ -26,7 +26,6 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-from piano import Composer
 from piano.core.adata_checks import check_exact_categorical_labels, check_one_adata
 from piano.core.config import DEFAULTS_BY_IMPLEMENTATION, build_config
 from piano.core.model_factory import (
@@ -118,7 +117,7 @@ CONFIGURATIONS = {
         },
     ),
 }
-# One configuration per row, for the Composer
+# One configuration per row
 ONE_PER_ROW = ['piano-ksi-psi', 'piano-mu-theta', 'scvi-gene-no-batch', 'scvi-exact-nb']
 # The model class and its arguments for each configuration of ONE_PER_ROW, with SMALL's network on the CPU
 MODEL_CLASS_ARGUMENTS = {
@@ -135,8 +134,8 @@ MODEL_CLASS_ARGUMENTS = {
 # The saved state file of a model class (the save format's), which holds the random state after building
 STATE_FILE = 'model_state.pt'
 
-# Each row's expected pieces: the network class (prepare_model) and its constructor arguments (PIANO mode's or
-# scVI mode's), the training plan (by name), the covariate numbering (initialize_features), the inference batch size and
+# Each row's expected pieces: the network class (build_network) and its constructor arguments (PIANO mode's or
+# scVI mode's), the training plan (by name), the covariate numbering (encode_covariates), the inference batch size and
 # context (get_latent_representation: scvi-tools' 128 cells under its backend settings in exact scVI mode, else 4096
 # cells), and the extra training-AnnData checks (exact scVI mode: one AnnData, a label in every cell)
 ROWS = {
@@ -207,12 +206,6 @@ def make_inputs(name):
     return config, encode_covariates([make_adata()], config, model_implementation(config.model).encode_categorical)
 
 
-def make_composer(name, **changes):
-    """A Composer on make_adata() for configuration name with SMALL settings and changes."""
-    settings, _, _ = CONFIGURATIONS[name]
-    return Composer(make_adata(), **{**SMALL, **settings, **changes})
-
-
 def make_model(name, **changes):
     """Return a model class's model on make_adata() for configuration name of ONE_PER_ROW, with SMALL's network."""
     import piano.model  # Here, so this file is collected where the module does not exist
@@ -260,7 +253,7 @@ def reference(name, **changes):
 
 
 def assert_same_weights(first, second):
-    """Assert that two networks have the same state dict, bit for bit, wherever each is (a Composer moves its own)."""
+    """Assert that two networks have the same state dict, bit for bit, wherever each is."""
     first, second = first.state_dict(), second.state_dict()
     assert first.keys() == second.keys()
     for key in first:
@@ -335,7 +328,7 @@ def test_build_network_without_a_seed_draws_from_the_callers_generator(name):
 
 
 # ---------------------------------------------------------------------------
-# The Composer: the reference's initial weights, and the state after building kept in every implementation
+# The model classes: the reference's initial weights, and the state after building kept in every implementation
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('name', ONE_PER_ROW)
 def test_model_builds_the_rows_network_and_keeps_the_state_after_building(name, tmp_path):
@@ -352,42 +345,6 @@ def test_model_builds_the_rows_network_and_keeps_the_state_after_building(name, 
     np.testing.assert_array_equal(saved_random_state(model, tmp_path / 'model'), expected_state)
 
 
-def test_composer_without_a_seed_keeps_the_callers_state_after_building():
-    pianist = make_composer('piano-ksi-psi', random_seed=None)
-    pianist.initialize_features()  # before seeding, so only building draws
-    seed_cpu_generator(SEED)
-
-    pianist.prepare_model()
-
-    after = torch.random.get_rng_state().numpy()
-    np.testing.assert_array_equal(pianist.exact_training_rng_state, after)
-
-
-def test_composer_state_after_building_is_a_copy():
-    """Changing the array exact_training_rng_state returns leaves the kept state unchanged."""
-    _, expected_state = reference('scvi-exact-nb')
-    pianist = make_composer('scvi-exact-nb', random_seed=SEED)
-    pianist.prepare_model()
-
-    pianist.exact_training_rng_state[:] = 0
-
-    np.testing.assert_array_equal(pianist.exact_training_rng_state, expected_state)
-
-
-def test_composer_state_after_building_is_none_before_a_model():
-    pianist = make_composer('piano-ksi-psi', random_seed=SEED)
-
-    assert pianist.exact_training_rng_state is None
-
-
-def test_composer_state_after_building_is_read_only():
-    pianist = make_composer('piano-ksi-psi', random_seed=SEED)
-    pianist.prepare_model()
-
-    with pytest.raises(AttributeError):
-        pianist.exact_training_rng_state = np.zeros(1, dtype=np.uint8)
-
-
 def test_model_keeps_the_state_after_building_through_save_and_load(tmp_path):
     """A loaded model holds the state after building of the saved one (here PIANO's), which its own save keeps."""
     import piano.model  # Here, so this file is collected where the module does not exist
@@ -398,20 +355,3 @@ def test_model_keeps_the_state_after_building_through_save_and_load(tmp_path):
     loaded = piano.model.PIANO.load(str(tmp_path / 'model'), adata=make_adata(), accelerator='cpu')
 
     np.testing.assert_array_equal(saved_random_state(loaded, tmp_path / 'loaded'), expected_state)
-
-
-def test_composer_prepare_model_overrides_in_scvi_mode():
-    """
-    In scVI mode prepare_model's keyword arguments override the network settings it uses (n_hidden, and epsilon, which
-    draws no weight), and the Composer's own settings are unchanged.
-    """
-    expected, _ = reference('scvi', n_hidden=16)
-    pianist = make_composer('scvi', random_seed=SEED)
-
-    network = pianist.prepare_model(n_hidden=16, epsilon=1e-3)
-
-    assert_same_weights(network, expected)
-    assert network.var_eps == 1e-3
-    assert pianist.model_kwargs['n_hidden'] == 8
-    # scVI mode's own epsilon, scvi-tools' var_eps
-    assert pianist.model_kwargs['epsilon'] == 1e-4

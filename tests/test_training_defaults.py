@@ -30,7 +30,6 @@ from scipy.sparse import csr_matrix
 import torch
 
 import piano.model
-from piano import Composer
 from piano.models.base_models import Etude, EtudeMuTheta
 from test_trainer import training_run
 
@@ -47,16 +46,7 @@ DEFAULTS = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'max_kld_weight':
             'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'lr': 2e-4, 'max_epochs': 50}
 # The default network of every mode since 0.3.0: 3 hidden layers of 256 units and 32 latent dimensions
 NETWORK = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32}
-# The default network of 0.2.x, passed explicitly below: 4 x 512, with 32 latent dimensions (PIANO mode) or 10
-OLD_NETWORKS = {'piano': {'n_hidden': 512, 'n_layers': 4, 'latent_size': 32},
-                'scvi': {'n_hidden': 512, 'n_layers': 4, 'latent_size': 10}}
-# Composer arguments of each mode (exact scVI mode needs a seed); the batch is a covariate in PIANO mode
-MODE_KWARGS = {
-    'piano': {'categorical_covariate_keys': ['batch']},
-    'scvi': {'mode': 'scvi', 'batch_key': 'batch'},
-    'exact_scvi': {'mode': 'scvi', 'exact': True, 'batch_key': 'batch', 'random_seed': 0},
-}
-N_ANNEALING_EPOCHS = 400  # Composer default since 0.3.0 (scVI's); 200 before, as the CLIs' --n_annealing_epochs
+N_ANNEALING_EPOCHS = 400  # Default since 0.3.0 (scVI's); 200 before, as the CLIs' --n_annealing_epochs
 # The model classes of each mode, with the batch as their covariate (exact scVI needs a seed)
 MODEL_CLASSES = {
     'piano': (piano.model.PIANO, {'categorical_covariate_keys': ['batch']}),
@@ -85,7 +75,7 @@ def make_adata(n_cells=300, seed=0):
 
 
 # ---------------------------------------------------------------------------
-# Composer and model defaults
+# Model defaults
 # ---------------------------------------------------------------------------
 def warmup_weight(*args, **kwargs):
     """The plans' warmup_weight, imported here so this file is collected where it does not exist yet."""
@@ -107,26 +97,10 @@ def test_default_network_is_3_layers_of_256_with_32_latent_dimensions(mode):
 
 
 @pytest.mark.parametrize('model_class', [Etude, EtudeMuTheta])
-def test_model_class_defaults_match_the_composer(model_class):
-    # Users who build the model directly get the Composer's default network (previously 4 x 512)
+def test_network_classes_default_to_the_model_classes_network(model_class):
+    # Users who build the network directly get the model classes' default network (previously 4 x 512)
     parameters = inspect.signature(model_class.__init__).parameters
     assert {key: parameters[key].default for key in NETWORK} == NETWORK
-
-
-@pytest.mark.parametrize('mode', list(OLD_NETWORKS))
-def test_saved_composer_keeps_its_network(tmp_path, mode):
-    # Coverage only (passes before the default changed): a Composer saved with a non-default network (0.2.x's, passed
-    # explicitly) loads with it, with or without the checkpoint. The pickle and checkpoint go to the temporary directory
-    pianist = Composer(make_adata(), memory_mode='CPU', compile_model=False, batch_size=SMALL_BATCH, max_epochs=1,
-                       deterministic=False, outdir=str(tmp_path), **MODE_KWARGS[mode], **OLD_NETWORKS[mode])
-    pianist.run_pipeline()
-    pianist.save(tmp_path / 'pianist.pkl')
-    checkpoint = f'{pianist.checkpoint_path}/model_checkpoint.pt'
-    expected = OLD_NETWORKS[mode]
-    for loaded in [Composer.load(tmp_path / 'pianist.pkl'),
-                   Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=checkpoint)]:
-        assert (loaded.model.n_hidden, loaded.model.n_layers) == (expected['n_hidden'], expected['n_layers'])
-        assert loaded.get_latent_representation(make_adata()).shape == (300, expected['latent_size'])
 
 
 def test_default_max_kl_weight_is_1():
@@ -200,20 +174,6 @@ def test_default_trains_every_epoch_without_early_stopping(capsys, early_stoppin
     make_piano().train(max_epochs=4, early_stopping_min_delta=1e9, early_stopping_patience=1, **SMALL_TRAINING,
                        **kwargs)
     assert len(epoch_lines(capsys)) == expected_epochs
-
-
-def test_default_batch_size_is_512(tmp_path):
-    # 600 cells, so one default batch fits
-    pianist = Composer(make_adata(n_cells=600), memory_mode='CPU', compile_model=False, deterministic=False,
-                       outdir=str(tmp_path))
-    # Previously 128
-    assert pianist.batch_size == DEFAULTS['batch_size']
-
-
-def test_fewer_cells_than_default_batch_raise_at_creation(tmp_path):
-    # 300 cells are fewer than one default batch, which drop_last=True drops; previously accepted with batches of 128
-    with pytest.raises(ValueError, match=r'Training would have no batches: an epoch draws 300 cells, fewer than batch_size=512'):
-        Composer(make_adata(), memory_mode='CPU', compile_model=False, deterministic=False, outdir=str(tmp_path))
 
 
 # ---------------------------------------------------------------------------

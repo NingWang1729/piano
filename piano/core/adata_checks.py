@@ -36,7 +36,7 @@ from scipy.sparse import issparse
 from piano._warnings import warn
 from piano.core.config import check_layer_memory_mode
 from piano.core.scvi_mode import SCVI_TRAIN_FRACTION, scvi_split_sizes
-from piano.utils.covariates import get_unseen_values
+from piano.utils.covariates import UNLABELED, get_unseen_values
 from piano.utils.data import (
     _check_backed_view_keeps_cells, _read_stored_obs, backed_h5ad_path, count_batches, count_cells_per_epoch,
 )
@@ -89,16 +89,15 @@ def check_exact_categorical_labels(adatas, config):
     so exact training cannot match. The unlabeled value is also refused as an unused category of a pandas Categorical,
     which would get a code of its own.
     """
-    unlabeled = config.data.unlabeled
     for adata in adatas:
         for column in config.categorical_covariate_keys:
             values = adata.obs[column]
             categories = values.cat.categories.astype(str) if isinstance(values.dtype, pd.CategoricalDtype) else []
-            if values.isna().any() or (values.astype(str) == unlabeled).any() or unlabeled in categories:
+            if values.isna().any() or (values.astype(str) == UNLABELED).any() or UNLABELED in categories:
                 raise ValueError(
                     f"exact=True needs a label for every cell, but obs column '{column}' has missing values or the "
-                    f"unlabeled value '{unlabeled}' (as a value or a category), which scvi-tools treats differently: "
-                    f"fill them with a category of their own, or rename a real category named '{unlabeled}'"
+                    f"unlabeled value '{UNLABELED}' (as a value or a category), which scvi-tools treats differently: "
+                    f"fill them with a category of their own, or rename a real category named '{UNLABELED}'"
                 )
 
 
@@ -109,7 +108,7 @@ def _check_adata(adata, index, memory_mode, layer):
     """
     Check one dataset for memory_mode, so unsupported inputs fail here rather than during training or inference.
 
-    The Composer takes AnnData objects only; reading files is left to the caller (e.g. the command line interface).
+    The model classes take AnnData objects only; reading files is left to the caller (e.g. the command line interface).
     Backed mode keeps counts on disk, so it takes AnnDatas read with read_h5ad(path, backed='r'), whose obs and var
     are in memory, and views of them that keep every cell in order (e.g. adata[:, genes]); a view that drops,
     reorders or renames cells is refused, since cells are read by their position in the file. The other memory
@@ -231,7 +230,7 @@ def _check_categorical_covariates(adata, index, config):
     Raise an error if a categorical covariate column of config is missing from adata.obs or mixes kinds of values, and
     warn about columns that mix int and float values or whose float values are not whole numbers.
 
-    Without this check a missing column fails only later: training data in run_pipeline with a bare AssertionError,
+    Without this check a missing column fails only later: training data in the encoding with a bare AssertionError,
     query data with a bare KeyError from pandas. A column must hold one kind of value (number, str, bool, or one other
     Python type such as bytes); missing values (NaN, None, pd.NA, NaT) and the unlabeled value (compared by str(), as
     the encoding drops it) do not count as a kind, so [1, 2, 'Unknown'] is accepted.
@@ -239,7 +238,7 @@ def _check_categorical_covariates(adata, index, config):
     for column in config.categorical_covariate_keys:
         _check_obs_has_column(adata, index, column, 'categorical_covariate_keys')
         values = adata.obs[column]
-        value_types = _get_categorical_covariate_value_types(values, config.data.unlabeled)
+        value_types = _get_categorical_covariate_value_types(values)
         _check_categorical_covariate_kinds(value_types, index, column)
         _warn_mixed_int_float_categorical_covariate(value_types, index, column)
         _warn_non_whole_float_categorical_covariate(values, index, column)
@@ -251,19 +250,18 @@ def _check_categorical_covariates_have_labels(adatas, config):
     values (NaN, None, pd.NA) or the unlabeled value (compared by str(), as the encoding drops it).
 
     Such a column has no categories to encode (missing values are encoded as unlabeled). Without this check, it
-    would fail in run_pipeline with a bare AssertionError from encode_categorical_covariates. Query data needs no
+    would fail in the encoding with a bare AssertionError from encode_categorical_covariates. Query data needs no
     such check: its labels are those of the training data.
     """
-    unlabeled = config.data.unlabeled
     for column in config.categorical_covariate_keys:
         # unique() of a pd.Categorical gives only the categories the cells use, so unused categories are no labels
         has_labels = any(
-            str(value) != unlabeled for adata in adatas for value in adata.obs[column].dropna().unique()
+            str(value) != UNLABELED for adata in adatas for value in adata.obs[column].dropna().unique()
         )
         if not has_labels:
             raise ValueError(
                 f"Categorical covariate '{column}' has no labeled values in any training adata, only missing values "
-                f"or the unlabeled value '{unlabeled}': label its cells, or remove it from categorical_covariate_keys"
+                f"or the unlabeled value '{UNLABELED}': label its cells, or remove it from categorical_covariate_keys"
             )
 
 
@@ -274,17 +272,16 @@ def warn_missing_categorical_values(adata, index, config):
 
     Missing values are encoded as the unlabeled value; cells holding the unlabeled value itself do not warn.
     """
-    unlabeled = config.data.unlabeled
     for column in config.categorical_covariate_keys:
         n_missing = int(adata.obs[column].isna().sum())
         if n_missing > 0:
             warn(
                 f"adata {index}.obs['{column}'] has {n_missing} missing values, encoded as "
-                f"'{unlabeled}' (no label): fill them with '{unlabeled}' to silence this"
+                f"'{UNLABELED}' (no label): fill them with '{UNLABELED}' to silence this"
             )
 
 
-def _get_categorical_covariate_value_types(values, unlabeled):
+def _get_categorical_covariate_value_types(values):
     """
     The Python types of the values of a categorical covariate column, each with one example value, in order of first
     appearance. Missing values and values whose str() is the unlabeled value are left out. For a pd.Categorical,
@@ -304,7 +301,7 @@ def _get_categorical_covariate_value_types(values, unlabeled):
     value_types = {}
     for code, value_type in enumerate(unique_types):
         # Only the distinct values of one type are converted with str(), to leave out the unlabeled value
-        labeled = [value for value in pd.unique(cells[type_codes == code]) if str(value) != unlabeled]
+        labeled = [value for value in pd.unique(cells[type_codes == code]) if str(value) != UNLABELED]
         if labeled:
             value_types[value_type] = labeled[0]
     return value_types
@@ -480,8 +477,8 @@ def _check_same_training_genes(adatas):
     for index, adata in enumerate(adatas[1:], start=1):
         if not adata.var_names.equals(adatas[0].var_names):
             raise ValueError(
-                f"adata {index} has other genes than adata 0, or the same genes in another order, but the Composer "
-                "trains on all genes of the training AnnDatas: subset every AnnData to the same genes in the same "
+                f"adata {index} has other genes than adata 0, or the same genes in another order, but piano trains "
+                "on all genes of the training AnnDatas: subset every AnnData to the same genes in the same "
                 "order, e.g. adata = adata[:, genes].copy() (for a backed AnnData, the view adata[:, genes])"
             )
 
@@ -489,7 +486,7 @@ def _check_same_training_genes(adatas):
 def _warn_unapplied_hvg_mask(adatas):
     """
     Warn once if a training AnnData marks some genes as not highly variable (a boolean var['highly_variable'] column
-    with at least one False): the Composer trains on all its genes, not only those marked. A column of another dtype
+    with at least one False): piano trains on all its genes, not only those marked. A column of another dtype
     (e.g. strings) is not read as a mask and gives no warning.
     """
     masked = [index for index, adata in enumerate(adatas) if _has_unapplied_hvg_mask(adata)]
@@ -497,7 +494,7 @@ def _warn_unapplied_hvg_mask(adatas):
         return
     which = f'AnnData {masked[0]} has' if len(masked) == 1 else f'AnnDatas {masked} have'
     warn(
-        f"Training {which} a boolean var['highly_variable'] column with False values, but the Composer trains on all "
+        f"Training {which} a boolean var['highly_variable'] column with False values, but piano trains on all "
         f"{adatas[0].n_vars} genes of the AnnDatas it is given: to train on the highly variable genes only, subset "
         "first, e.g. adata = adata[:, adata.var['highly_variable']].copy() (for a backed AnnData, the view "
         "adata[:, adata.var['highly_variable']])"
@@ -518,7 +515,7 @@ def _check_query_has_model_genes(adata, var_names):
     if len(missing) > 0:
         raise ValueError(
             f"adata query is missing {len(missing)} of the {len(var_names)} selected genes, e.g. "
-            f"{list(missing[:5])}: a query must have all of the model's genes (Composer.var_names)"
+            f"{list(missing[:5])}: a query must have all of the model's genes (model.var_names)"
         )
 
 

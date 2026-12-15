@@ -25,7 +25,6 @@ import torch.nn.functional as F
 from scipy.sparse import csr_matrix
 
 import piano
-from piano import Composer
 from piano.models import EtudeSCVI
 
 N_CELLS = 64
@@ -34,10 +33,6 @@ SEED = 3
 # A small network, a categorical covariate besides the batch and one continuous covariate
 ARCH = {'n_hidden': 16, 'latent_size': 4, 'n_layers': 2, 'n_continuous_cov': 1}
 N_CATS_PER_COV = (4,)
-# Small Composer settings: one epoch on 64 cells (scVI's split gives 58 training cells: batches of 32 and 26)
-COMPOSER_SETTINGS = {'n_hidden': 16, 'latent_size': 4, 'n_layers': 2, 'batch_size': 32, 'max_epochs': 1,
-                     'memory_mode': 'CPU', 'compile_model': False, 'random_seed': SEED}
-
 # Float tolerance: the same model computed with a different order of operations (the differences seen are a few float32
 # ulps, about 2e-7 relative)
 TOLERANCE = {'rtol': 1e-5, 'atol': 1e-5}
@@ -96,15 +91,6 @@ def make_adata(n_cells=N_CELLS, seed=0):
     adata = ad.AnnData(X=csr_matrix(counts), obs=obs)
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
     return adata
-
-
-def make_composer(tmp_path, exact, **kwargs):
-    """A scVI-mode Composer of the small settings, its model built; fast or exact."""
-    pianist = Composer(make_adata(), mode='scvi', exact=exact, batch_key='batch', categorical_covariate_keys=['donor'],
-                       outdir=str(tmp_path), **COMPOSER_SETTINGS, **kwargs)
-    pianist.prepare_data()
-    pianist.prepare_model()
-    return pianist
 
 
 def make_model(exact, **kwargs):
@@ -178,15 +164,6 @@ def test_fast_and_exact_modules_load_the_same_scvi_tools_weights(distribution):
 # Which classes exact and fast scVI mode build and train with
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('exact', [False, True])
-def test_composer_builds_the_module_of_its_mode(tmp_path, exact):
-    # Exact mode builds the exact subclass, fast mode the base class itself; exact is a class constant of each
-    exact_class = exact_module_class()
-    model = make_composer(tmp_path, exact).model
-    assert type(model) is (exact_class if exact else EtudeSCVI)
-    assert model.exact is exact and type(model).exact is exact
-
-
-@pytest.mark.parametrize('exact', [False, True])
 def test_scvi_model_class_builds_the_module_of_its_mode(monkeypatch, exact):
     # piano.model.SCVI builds its module at creation. It does not expose it yet, so the test reads it from the model's
     # private state (the torch module the class holds)
@@ -244,15 +221,3 @@ def test_fast_training_leaves_the_backend_settings_alone(monkeypatch):
     monkeypatch.setattr(EtudeSCVI, 'training_step', recording_training_step)
     train_one_epoch(model)
     assert seen and all(settings == expected for settings in seen)
-
-
-def test_exact_composer_loads_with_the_exact_module(tmp_path):
-    # Composer.load unpickles the saved model (no checkpoint given), so the exact class must be on its allowlist
-    exact_class = exact_module_class()
-    pianist = make_composer(tmp_path, exact=True)
-    pianist.train()
-    pianist.save(tmp_path / 'pianist.pkl')
-    # Loaded on the device it trained on, so both latents come from the same kernels
-    loaded = Composer.load(tmp_path / 'pianist.pkl', device=pianist.device)
-    assert type(loaded.model) is exact_class and loaded.model.exact
-    assert np.array_equal(loaded.get_latent_representation(make_adata()), pianist.get_latent_representation())

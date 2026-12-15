@@ -26,7 +26,6 @@ from ._settings import settings
 from .models.base_models import Etude, EtudeMuTheta
 from .models.base_modules import GradReverse, grad_reverse
 from .models.scvi_models import EtudeSCVI, ExactEtudeSCVI
-from .utils.composer import Composer
 from .utils.covariates import encode_categorical_covariates, encode_continuous_covariates
 from .utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, TensorBatchSampler
 from .utils.preprocessing import highly_variable_genes, read_gene_set_genes
@@ -60,8 +59,6 @@ __all__ = [
     'EtudeSCVI',
     'ExactEtudeSCVI',
     # .utils
-    ## .composer
-    'Composer',
     ## .covariates
     'encode_categorical_covariates',
     'encode_continuous_covariates',

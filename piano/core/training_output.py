@@ -15,11 +15,10 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-What one training call writes: each epoch's line, the minibatch progress bar, the Composer's notes and the checkpoint
-files. Every function reads the call's output settings, output (a Config's output group, OutputConfig), and nothing is
-stored between calls: the Composer trains with its own output settings, and the model classes give theirs in each
-train() call. The stream epoch lines go to is a runtime argument of the call, not a setting (a live stream is no
-setting); notes go to stdout, the bar to stderr.
+What one training call writes: each epoch's line, the minibatch progress bar, piano's notes and the checkpoint files.
+Every function reads the call's output settings, output (a Config's output group, OutputConfig), and nothing is stored
+between calls: the model classes give their output settings in each train() call. The stream epoch lines go to is a
+runtime argument of the call, not a setting (a live stream is no setting); notes go to stdout, the bar to stderr.
 """
 
 import os
@@ -36,20 +35,18 @@ from piano.core.config import LOSS_KEYS
 # ---------------------------------------------------------------------------
 # Epoch lines and the minibatch progress bar
 # ---------------------------------------------------------------------------
-def epoch_number(epoch_idx, output):
+def epoch_number(epoch_idx):
     """
-    Return the number the output shows for the epoch of index epoch_idx, which counts from 0.
+    Return the number the output shows for the epoch of index epoch_idx.
 
-    The Composer's form counts epochs from 0, as the Composer always has. The model classes' form counts them from 1, as
-    their best_epoch does.
+    The index counts from 0, and the number from 1, as best_epoch does.
     """
-    first_epoch_number = 1 if output.epoch_line_format == 'model class' else 0
-    return epoch_idx + first_epoch_number
+    return epoch_idx + 1
 
 
-def epoch_label(epoch_idx, max_epochs, output):
+def epoch_label(epoch_idx, max_epochs):
     """Return the epoch's label, "Epoch n/N" with n = epoch_number and N = max_epochs."""
-    return f"Epoch {epoch_number(epoch_idx, output)}/{max_epochs}"
+    return f"Epoch {epoch_number(epoch_idx)}/{max_epochs}"
 
 
 def minibatches(loader, label, output):
@@ -72,28 +69,25 @@ def format_scvi_losses(metrics, kld_weight):
             f"KLD weight: {kld_weight:.6f}")
 
 
-def write_epoch_line(output, stream, epoch_idx, max_epochs, epoch_start, *, composer_text, model_class_text):
+def write_epoch_line(output, stream, epoch_idx, max_epochs, epoch_start, losses_text):
     """
-    Write the epoch's line to stream if output.print_epoch_lines, in output.epoch_line_format, and flush it so it shows
-    at once in logs. The Composer's form is "Epoch <composer_text>", as it always printed; the model classes' form is
-    "Epoch n/N: <model_class_text>, Time: <seconds> s" (epoch_label; the seconds since epoch_start, a
-    time.perf_counter() value). Each text is the epoch's losses as that form shows them, formatted by the caller (which
-    waits for the GPU).
+    Write the epoch's line to stream if output.print_epoch_lines.
+
+    The line is "Epoch n/N: <losses_text>, Time: <seconds> s", where "Epoch n/N" is epoch_label and the seconds count
+    from epoch_start, a time.perf_counter() value. The caller formats losses_text, which waits for the GPU. The line is
+    flushed, so it shows at once in logs.
     """
     if not output.print_epoch_lines:
         return
     nvtx.range_push("Print epoch losses")
-    if output.epoch_line_format == 'model class':
-        seconds = time.perf_counter() - epoch_start
-        line = f"{epoch_label(epoch_idx, max_epochs, output)}: {model_class_text}, Time: {seconds:.1f} s"
-    else:
-        line = f"Epoch {composer_text}"
+    seconds = time.perf_counter() - epoch_start
+    line = f"{epoch_label(epoch_idx, max_epochs)}: {losses_text}, Time: {seconds:.1f} s"
     print(line, file=stream, flush=True)
     nvtx.range_pop()  # "Print epoch losses"
 
 
 def note(output, text):
-    """Print text, one of the Composer's notes while training, to stdout if output.print_notes."""
+    """Print text, one of piano's notes while training, to stdout if output.print_notes."""
     if output.print_notes:
         print(text, flush=True)
 
@@ -101,53 +95,27 @@ def note(output, text):
 # ---------------------------------------------------------------------------
 # Checkpoint files
 # ---------------------------------------------------------------------------
-def _checkpoint_folder(output):
-    """
-    The folder training writes its files to: outdir/<checkpoint_subfolder>, or outdir itself for a subfolder of None;
-    None for outdir=None (no files).
-    """
-    if output.outdir is None:
-        return None
-    if output.checkpoint_subfolder is None:
-        return output.outdir
-    # Joined as text, not with os.path.join, so the printed paths stay as they were (e.g. './results//checkpoints')
-    return f'{output.outdir}/{output.checkpoint_subfolder}'
-
-
 class CheckpointFiles:
     """
-    The files of one training call, in _checkpoint_folder(output), with the Composer's note about each when
-    output.print_notes. With outdir=None, the settings object allows no option that saves checkpoints, and nothing
-    is written.
+    The files of one training call, in output.outdir, with a note about each when output.print_notes. With
+    outdir=None, the settings object allows no option that saves checkpoints, and nothing is written.
     """
 
     def __init__(self, output):
         self.output = output
-        self.folder = _checkpoint_folder(output)
+        self.folder = output.outdir
 
     def make_folder(self):
         """Create the folder (and its parents) if there is one."""
         if self.folder is not None:
             os.makedirs(self.folder, exist_ok=True)
 
-    def save_initial(self, network):
-        """Save the weights before training (model_epoch=-1.pt) if save_initial_weights or epoch checkpoints are on."""
-        nvtx.range_push("Save model weights")
-        if self.output.save_initial_weights or self.output.checkpoint_every_n_epochs is not None:
-            torch.save(network.state_dict(), f'{self.folder}/model_epoch=-1.pt')
-            note(self.output, f'Model saved at {self.folder}/model_epoch=-1.pt')
-        nvtx.range_pop()  # "Save model weights"
-
     def save_epoch(self, epoch_idx, network):
         """
-        Save the weights after the epoch epoch_idx (0-based) if an option asks for it: every checkpoint_every_n_epochs
-        epochs to model_epoch=<epoch_idx>.pt, and after the numbers of trained epochs (1-based) in checkpoint_epochs to
-        model_epochs=<N>.pt.
+        Save the weights after the epoch epoch_idx (0-based) to model_epochs=<N>.pt if checkpoint_epochs holds N, the
+        number of trained epochs (1-based).
         """
         nvtx.range_push("Possibly saving model checkpoint")
-        every_n_epochs = self.output.checkpoint_every_n_epochs
-        if every_n_epochs is not None and (epoch_idx + 1) % every_n_epochs == 0:
-            torch.save(network.state_dict(), f'{self.folder}/model_epoch={epoch_idx}.pt')
         n_epochs_trained = epoch_idx + 1
         if self.output.checkpoint_epochs is not None and n_epochs_trained in self.output.checkpoint_epochs:
             path = f'{self.folder}/model_epochs={n_epochs_trained}.pt'
@@ -158,7 +126,8 @@ class CheckpointFiles:
     def save_last(self, epoch_idx, network):
         """
         Save the weights of the last epoch trained (after early stopping too) to model_last.pt, whatever the options: in
-        PIANO mode the final model is the best epoch, which can be an earlier one. Weights only, as load_model reads them.
+        PIANO mode the final model is the best epoch, which can be an earlier one. Weights only, as load_weights reads
+        them.
         """
         if self.folder is None:
             return

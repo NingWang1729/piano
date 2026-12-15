@@ -26,7 +26,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from piano.core.config import build_config
 from piano.models import EtudeSCVI
 from settings_helpers import config_arguments
@@ -35,9 +34,6 @@ from test_scvi_model_class import assert_same_history
 N_CELLS = 200
 N_GENES = 40
 SEED = 3
-# Small settings shared by scvi-tools and PIANO: 200 cells give scVI's split 180 training cells, so batches of 64, 64
-# and a last partial batch of 52, and 20 validation cells. NETWORK has the keyword names of both SCVI classes
-SETTINGS = {'n_hidden': 16, 'latent_size': 4, 'n_layers': 2, 'dropout_rate': 0.1, 'batch_size': 64}
 NETWORK = {'n_hidden': 16, 'n_latent': 4, 'n_layers': 2, 'dropout_rate': 0.1}
 BATCH_SIZE = 64
 
@@ -320,19 +316,6 @@ def test_exact_settings_need_shuffled_training_cells():
                                                  shuffle=False))
 
 
-def test_exact_outside_scvi_mode_names_only_the_mode(tmp_path):
-    # scVI mode needs no batch_key, so the message asks for the mode alone
-    with pytest.raises(ValueError, match=r"so it needs mode='scvi': set mode='scvi', or leave exact=False"):
-        make_composer(tmp_path, exact=True, mode='piano', batch_key=None, categorical_covariate_keys=['batch'])
-
-
-def test_exact_needs_one_anndata(tmp_path):
-    # scvi-tools trains on one AnnData; several would need their own category order
-    with pytest.raises(ValueError, match='one AnnData'):
-        Composer([make_adata(), make_adata(seed=1)], mode='scvi', exact=True, batch_key='batch', memory_mode='CPU',
-                 outdir=str(tmp_path), **SETTINGS)
-
-
 @pytest.mark.parametrize('column, value', [('batch', np.nan), ('donor', None), ('donor', 'Unknown')])
 def test_exact_refuses_unlabeled_categorical_values(column, value):
     # PIANO encodes missing and unlabeled values as zeros, scvi-tools as a category (or fails), so they cannot match
@@ -373,32 +356,12 @@ def test_exact_training_and_inference_restore_the_callers_settings():
     assert after_training[1:] == before[1:] and after_inference[1:] == before[1:]
 
 
-def test_exact_composer_round_trips_through_save_and_load(tmp_path):
-    # The loaded Composer is still exact and embeds as before, with scvi-tools' inference minibatches
-    pianist = make_composer(tmp_path, exact=True, random_seed=SEED, categorical_covariate_keys=['donor'],
-                            continuous_covariate_keys=['depth', 'n_genes'], max_epochs=2)
-    pianist.run_pipeline()
-    latent = pianist.get_latent_representation()
-    pianist.save(tmp_path / 'pianist.pkl')
-    loaded = Composer.load(tmp_path / 'pianist.pkl', model_checkpoint_path=f'{pianist.checkpoint_path}/model_checkpoint.pt',
-                           device=pianist.device)
-    assert loaded.exact and loaded.model.exact
-    assert np.array_equal(loaded.exact_training_rng_state, pianist.exact_training_rng_state)
-    assert np.array_equal(loaded.get_latent_representation(make_adata()), latent)
-
-
 def test_exact_refuses_the_unlabeled_value_as_an_unused_category():
     # A pandas Categorical keeps unused categories, which scvi-tools numbers; PIANO would also map the value to zeros
     adata = make_adata()
     adata.obs['batch'] = adata.obs['batch'].cat.add_categories(['Unknown'])
     with pytest.raises(ValueError, match="'batch'"):
         piano.model.SCVI(adata, exact=True, batch_key='batch', memory_mode='CPU', random_seed=SEED, **NETWORK)
-
-
-def make_composer(tmp_path, **kwargs):
-    """A small exact-capable scVI-mode Composer, for the Composer's own tests (removed with it)."""
-    kwargs = {'mode': 'scvi', 'batch_key': 'batch', 'memory_mode': 'CPU', 'outdir': str(tmp_path), **SETTINGS, **kwargs}
-    return Composer(make_adata(), **kwargs)
 
 
 # ---------------------------------------------------------------------------

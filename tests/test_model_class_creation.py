@@ -20,7 +20,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # process-wide torch settings it leaves alone until train(), the C++ compiler check and the GPU memory mode's fallback
 # without a GPU. Small explicit settings, so each model builds in well under a second on the CPU.
 
-import inspect
 import os
 import resource
 import subprocess
@@ -38,7 +37,6 @@ from scipy.sparse import csr_matrix
 
 import piano
 import piano.model
-from piano import Composer
 # The fixtures of the compiler tests: no CUDA GPU, and no C++ compiler for torch to find
 from test_compile_model import no_cpp_compiler, no_gpu  # noqa: F401 (pytest fixtures)
 
@@ -86,22 +84,15 @@ def make_model(class_name, adata=None, **kwargs):
 @pytest.mark.parametrize('class_name', CLASS_NAMES)
 @pytest.mark.parametrize('empty', [[], ()], ids=['list', 'tuple'])
 def test_model_class_with_no_anndata_raises_value_error(class_name, empty):
-    # A ValueError naming the fix, from the check the model classes share with the Composer
+    # A ValueError naming the fix, from the check the model classes share
     with pytest.raises(ValueError, match='adata is empty: pass an AnnData or a non-empty list'):
         make_model(class_name, empty)
-
-
-@pytest.mark.parametrize('empty', [[], ()], ids=['list', 'tuple'])
-def test_composer_with_no_anndata_raises_value_error(tmp_path, empty):
-    # The Composer and the model classes share one check
-    with pytest.raises(ValueError, match='adata is empty: pass an AnnData or a non-empty list'):
-        Composer(empty, memory_mode='CPU', outdir=str(tmp_path))
 
 
 @pytest.mark.parametrize('class_name', CLASS_NAMES)
 @pytest.mark.parametrize('memory_mode', ['backed', 'CPU'])
 def test_model_class_with_a_file_path_raises_type_error(class_name, memory_mode, tmp_path):
-    # An entry that is not an AnnData is a TypeError naming how to read the file (it named the Composer before), also
+    # An entry that is not an AnnData is a TypeError naming how to read the file, also
     # in backed mode, which reads counts from the file
     with pytest.raises(TypeError, match='piano takes AnnData objects: read the file first'):
         make_model(class_name, [make_adata(), str(tmp_path / 'adata.h5ad')], memory_mode=memory_mode)
@@ -115,21 +106,12 @@ def test_model_class_takes_a_tuple_of_anndatas(class_name):
     assert model.get_latent_representation().shape == (N_CELLS + 50, SMALL_NETWORK['n_latent'])
 
 
-def test_settings_the_constructors_do_not_take_are_the_composers_defaults():
-    # The model classes build with the Composer's defaults for the settings their constructors do not take: the table
-    # they read them from (private) matches the Composer's signature
-    from piano.model._base import UNEXPOSED_SETTING_DEFAULTS
-    defaults = {name: parameter.default for name, parameter in inspect.signature(Composer).parameters.items()}
-
-    assert {name: defaults[name] for name in UNEXPOSED_SETTING_DEFAULTS} == UNEXPOSED_SETTING_DEFAULTS
-
-
 # ---------------------------------------------------------------------------
 # torch's process-wide determinism flags: set by train(), not by creation
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('class_name', CLASS_NAMES)
 def test_creation_leaves_torch_determinism_flags_alone(class_name, monkeypatch):
-    # Only train() sets them, as documented for deterministic ("process-wide"); a Composer sets them at creation.
+    # Only train() sets them, as documented for deterministic ("process-wide").
     # train() may set CUBLAS_WORKSPACE_CONFIG; monkeypatch puts the caller's value back afterwards
     monkeypatch.delenv('CUBLAS_WORKSPACE_CONFIG', raising=False)
     torch.use_deterministic_algorithms(False)
@@ -187,7 +169,7 @@ def test_first_gpu_train_in_a_fresh_process_sets_the_flags_before_cuda_starts(cl
 
 
 # ---------------------------------------------------------------------------
-# Compiling on the CPU needs a C++ compiler: the model class raises at creation, as the Composer does
+# Compiling on the CPU needs a C++ compiler: the model class raises at creation
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('class_name', CLASS_NAMES)
 def test_missing_cpp_compiler_raises_at_creation(class_name, no_gpu, no_cpp_compiler):

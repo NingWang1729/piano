@@ -13,7 +13,7 @@ dependencies = [
     "fast-array-utils",
     "matplotlib",
     "numpy>=2",
-    "pandas<3",  # pandas 3 is not supported yet (.h5ad writes of its string arrays, Composer.load)
+    "pandas<3",  # pandas 3 is not supported yet (.h5ad writes of its string arrays)
     "scipy",
     "scikit-misc",
     "anndata",

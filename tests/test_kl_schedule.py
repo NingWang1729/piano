@@ -27,7 +27,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from piano.core.config import PIANO_DEFAULTS, build_config
 from settings_helpers import config_arguments
 from test_cli_scvi_mode import (
@@ -66,16 +65,6 @@ def warmup_weight(*args, **kwargs):
 def make_model():
     """Return a small PIANO model with the batch as its categorical covariate."""
     return piano.model.PIANO(make_adata(), categorical_covariate_keys=['batch'], **SMALL)
-
-
-# The Composer's settings, for its configure_training and save tests (which go with it)
-COMPOSER_SMALL = {'n_hidden': 8, 'n_layers': 1, 'latent_size': 4, 'batch_size': 32, 'memory_mode': 'CPU',
-                  'compile_model': False, 'deterministic': False, 'random_seed': 0, 'outdir': None}
-COMPOSER_MODES = {'piano': {'categorical_covariate_keys': ['batch']}, 'scvi': {'mode': 'scvi', 'batch_key': 'batch'}}
-
-
-def make_composer(mode='piano', **kwargs):
-    return Composer(make_adata(), **{**COMPOSER_SMALL, **COMPOSER_MODES[mode], **kwargs})
 
 
 def train_recording_weights(model, max_epochs=None, plan_kwargs=None, adversary=None):
@@ -217,46 +206,6 @@ def test_negative_n_adv_annealing_epochs_raise():
     with pytest.raises(ValueError, match='n_adv_annealing_epochs must be 0'):
         train_recording_weights(model, 1, adversary={'n_adv_annealing_epochs': -1})
     assert not model.is_trained
-
-
-# ---------------------------------------------------------------------------
-# configure_training
-# ---------------------------------------------------------------------------
-def test_configure_training_trains_as_given_at_creation():
-    settings = {'max_epochs': 3, 'n_annealing_epochs': 8, **ADVERSARIES['ramped']}
-    created = make_composer(n_adv_annealing_epochs=1, **settings)
-    created.run_pipeline()
-
-    pianist = make_composer(**settings)
-    pianist.configure_training(n_adv_annealing_epochs=1)
-    assert pianist.n_adv_annealing_epochs == 1
-    pianist.run_pipeline()
-    assert_same_weights(pianist.model, created.model)
-
-
-@pytest.mark.parametrize('mode, value, error', [
-    ('scvi', 5, 'scVI mode has no adversary'),
-    ('piano', -1, 'n_adv_annealing_epochs must be 0'),
-    ('piano', None, 'n_adv_annealing_epochs=None is not a value'),
-], ids=['scvi_mode', 'negative', 'none'])
-def test_configure_training_raises_and_changes_nothing(mode, value, error):
-    # max_epochs is valid, and stays unchanged with the setting that raises
-    pianist = make_composer(mode)
-    before = (pianist.n_adv_annealing_epochs, pianist.max_epochs)
-    with pytest.raises(ValueError, match=error):
-        pianist.configure_training(n_adv_annealing_epochs=value, max_epochs=7)
-    assert (pianist.n_adv_annealing_epochs, pianist.max_epochs) == before
-
-
-# ---------------------------------------------------------------------------
-# Saved Composers keep their adversary schedule
-# ---------------------------------------------------------------------------
-def test_saved_composer_keeps_its_n_adv_annealing_epochs(tmp_path):
-    pianist = make_composer(n_annealing_epochs=7, n_adv_annealing_epochs=3)
-    pianist.prepare_model()
-    pianist.save(tmp_path / 'pianist.pkl')
-    loaded = Composer.load(tmp_path / 'pianist.pkl', device='cpu')
-    assert (loaded.n_annealing_epochs, loaded.n_adv_annealing_epochs) == (7, 3)
 
 
 # ---------------------------------------------------------------------------

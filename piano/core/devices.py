@@ -17,12 +17,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Devices and memory modes, that is, where training runs: turns accelerator, device and memory-mode requests into what
 this machine can run, with each policy written once, as plain functions of plain values, plus the compiler rule
-that depends on the device. Two policies live side by side, as their callers differ:
-
-- the Composer's (available_memory_mode, available_device): a request this machine cannot run falls back to the CPU,
-  with a warning;
-- the model classes' (train_device, load_device): a request this machine cannot run raises; only accelerator='auto'
-  takes the CPU without a GPU, with a warning.
+that depends on the device. A device request this machine cannot run raises (train_device, load_device); only
+accelerator='auto' takes the CPU without a GPU, with a warning. A GPU memory mode falls back to its CPU one without a
+CUDA GPU, with a warning (available_memory_mode).
 
 Memory modes come in their canonical spelling (piano.core.config.canonical_memory_mode).
 
@@ -43,8 +40,7 @@ piano distinguishes four memory modes, each passed on to the next:
   requested one: None gives 'GPU' on a GPU and 'CPU' on the CPU, and on the CPU a GPU memory mode falls back to its CPU
   one with accelerator='auto' and raises with accelerator='cpu'. train() makes it the model's memory_mode setting.
 - The training memory mode: the memory_mode setting that training builds its data in. For a model class it is the device
-  memory mode. For a Composer it is the Composer's memory_mode setting, after the Composer's own fallback without a CUDA
-  GPU (available_memory_mode). TrainingData holds it (set_training_memory_mode) and keeps the training dataset it builds
+  memory mode. TrainingData holds it (set_training_memory_mode) and keeps the training dataset it builds
   in it; once that dataset is kept, the training memory mode cannot change.
 - The inference memory mode (piano.core.inference.inference_memory_mode): the memory mode one call of
   get_latent_representation or get_counterfactual reads its cells with: the call's memory_mode, or the training memory
@@ -59,18 +55,13 @@ from piano.core.config import is_integer
 
 # Memory mode used instead of each GPU memory mode when no CUDA GPU is available: the CPU mode with the same data layout
 CPU_FALLBACK_MEMORY_MODES = {'GPU': 'CPU', 'SparseGPU': 'SparseCPU'}
-# Warnings for that fallback, filled in with the memory mode asked for and the one used instead: the default one, for a
-# memory_mode argument, and the one of Composer.load, which has no memory_mode argument
+# The warning for that fallback, filled in with the memory mode asked for and the one used instead
 MEMORY_MODE_FALLBACK_WARNING = (
     "memory_mode='{memory_mode}' needs a CUDA GPU, but none is available: using memory_mode='{fallback_memory_mode}' "
     "on the CPU instead. Pass memory_mode='{fallback_memory_mode}' to use the CPU without this warning."
 )
-LOAD_MEMORY_MODE_FALLBACK_WARNING = (
-    "This Composer was saved with memory_mode='{memory_mode}', which needs a CUDA GPU, but none is available: using "
-    "memory_mode='{fallback_memory_mode}' on the CPU instead."
-)
 # torch.compile mode of the training step, by device type: 'max-autotune' benchmarks GPU kernels to pick the fastest;
-# on the CPU it was measured to give no faster epochs than 'default', only a longer compilation. A Composer only uses
+# on the CPU it was measured to give no faster epochs than 'default', only a longer compilation. Training only uses
 # these two device types
 TORCH_COMPILE_MODES = {'cuda': 'max-autotune', 'cpu': 'default'}
 
@@ -91,7 +82,7 @@ def cpu_fallback(memory_mode):
 def available_memory_mode(memory_mode, warning_text):
     """
     Return memory_mode, or, without a CUDA GPU, the CPU memory mode a GPU memory mode falls back to (cpu_fallback), with
-    a warning (the Composer's policy). warning_text is the caller's text of the warning, with {memory_mode} and
+    a warning. warning_text is the caller's text of the warning, with {memory_mode} and
     {fallback_memory_mode} filled in (e.g. MEMORY_MODE_FALLBACK_WARNING).
     """
     if torch.cuda.is_available() or not has_cpu_fallback(memory_mode):
@@ -102,7 +93,7 @@ def available_memory_mode(memory_mode, warning_text):
 
 
 # ---------------------------------------------------------------------------
-# The Composer's devices: a CUDA device without a GPU falls back to the CPU
+# The default device and CUDA device indices
 # ---------------------------------------------------------------------------
 def is_auto(value):
     """
@@ -116,30 +107,6 @@ def is_auto(value):
 def default_device():
     """Return the device used when none is given: 'cuda' when a CUDA GPU is available, else 'cpu'."""
     return 'cuda' if torch.cuda.is_available() else 'cpu'
-
-
-def available_device(device):
-    """
-    Return device as a torch.device, as given ('cuda' stays without an index, so this does not initialize CUDA;
-    canonical_device gives the comparable form), or, for a CUDA device without a CUDA GPU, torch.device('cpu'), with a
-    warning (the Composer's policy). Callers without a device pass default_device().
-    """
-    device = torch.device(device)
-    if device.type == 'cuda' and not torch.cuda.is_available():
-        warn(f"device='{device}' needs a CUDA GPU, but none is available: using device='cpu' instead.")
-        return torch.device('cpu')
-    return device
-
-
-def canonical_device(device):
-    """
-    Return the device as a torch.device that compares equal to the same device given another way: a CUDA device
-    without an index ('cuda') is the current CUDA device, so 'cuda' and 'cuda:0' are the same device on most machines.
-    """
-    device = torch.device(device)
-    if device.type == 'cuda' and device.index is None and torch.cuda.is_available():
-        return torch.device('cuda', torch.cuda.current_device())
-    return device
 
 
 def check_cuda_device_exists(device):
@@ -253,7 +220,7 @@ def memory_mode_for_device(requested, accelerator, device):
     Return the device memory mode (see the module docstring): the model classes' memory mode to train in on device,
     from the requested memory mode requested (the one given at construction), or None's default ('GPU' on a GPU, 'CPU'
     on the CPU). On the CPU a GPU memory mode raises with accelerator='cpu'; with 'auto'
-    it fell back to the CPU one (with the Composer's warning) when the model was built, so it falls back here without
+    it fell back to the CPU one (with a warning) when the model was built, so it falls back here without
     one.
     """
     if torch.device(device).type == 'cuda':

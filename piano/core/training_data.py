@@ -129,7 +129,7 @@ def encode_covariates(adatas, config, encode_categorical):
     """
     obs_list = [adata.obs for adata in adatas]
     keys = list(config.categorical_covariate_keys)
-    _, categorical, decoding = encode_categorical(obs_list, keys, config.data.unlabeled)
+    _, categorical, decoding = encode_categorical(obs_list, keys)
     sparse = encode_sparse_continuous_covariates(obs_list, list(config.data.sparse_continuous_covariate_keys))
     return Encodings(
         var_names=tuple(str(name) for name in adatas[0].var_names),
@@ -181,7 +181,6 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     notes = config.output.print_notes
     dataset_kwargs = dict(
         memory_mode=memory_mode,
-        unlabeled=config.data.unlabeled,  # The datasets otherwise default to 'Unknown'
         categorical_covariate_keys=list(config.categorical_covariate_keys),
         continuous_covariate_keys=list(config.data.continuous_covariate_keys),
         obs_encoding_dict=encodings.categorical,
@@ -213,8 +212,7 @@ def sampler_device(memory_mode):
 class TrainingData:
     """
     The training AnnDatas: first the caller's, then (prepare_adatas) the AnnDatas training reads; and the training
-    dataset over them, built once for the training memory mode and kept. Not saved: a pickled or copied Composer drops
-    it.
+    dataset over them, built once for the training memory mode and kept. Saves do not hold it.
     """
 
     def __init__(self, adatas):
@@ -252,18 +250,10 @@ class TrainingData:
             self.adatas = [_training_adata(adata, layer, _must_copy_counts(adata, copy_adata)) for adata in self.adatas]
         self._adatas_prepared = True
 
-    def has_prepared_adatas(self):
-        """Whether prepare_adatas made the AnnDatas training reads (its settings then hold for this TrainingData)."""
-        return self._adatas_prepared
-
-    def drop_dataset(self):
-        """Drop the kept training dataset (stale, e.g. after the encodings changed), so the next dataset() builds it."""
-        self._dataset = None
-
     def set_training_memory_mode(self, memory_mode):
         """
         Make memory_mode the training memory mode (piano.core.devices). Raises RuntimeError if a training dataset of
-        another training memory mode is kept (the Composer refuses that change after prepare_data first).
+        another training memory mode is kept.
         """
         if self.has_dataset() and memory_mode != self._training_memory_mode:
             raise RuntimeError(

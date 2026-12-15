@@ -457,8 +457,9 @@ def test_backed_inplace_annotates_var(genes, tmp_path):
 
 def test_backed_subset_in_place_raises(tmp_path):
     backed = write_backed(make_adata(), tmp_path)
-    # The message suggests the gene-subset view, which the Composer reads in backed mode
-    with pytest.raises(ValueError, match=r"adata\[:, adata\.var\['highly_variable'\]\], a view the Composer reads in backed mode"):
+    # The message suggests the gene-subset view, which the model classes read in backed mode
+    with pytest.raises(ValueError, match=r"adata\[:, adata\.var\['highly_variable'\]\], "
+                                         r"a view the model classes read in backed mode"):
         highly_variable_genes(backed, n_top_genes=N_TOP_GENES, subset=True)
     assert backed.n_vars == N_GENES and 'highly_variable' not in backed.var
 

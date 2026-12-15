@@ -19,7 +19,7 @@ Inference: the latent representation and counterfactual counts of a network (tra
 training cells or of a query, and what a call needs first: its memory mode and loader, the checks of its arguments and
 of a query's unseen values, and the counterfactual covariates encoded as the mask and values the decoder uses. Plain
 functions of a network, a Config and the Encodings, never of a front end. No function here prints (the dataset classes
-query_dataset builds may; the Composer prints its notes); warnings point at the caller's line.
+query_dataset builds may); warnings point at the caller's line.
 """
 
 import numbers
@@ -42,6 +42,7 @@ from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mo
 from piano.core.model_factory import model_implementation
 from piano.core.torch_settings import matmul_precision
 from piano.core.training_data import make_dataset, sampler_device
+from piano.utils.covariates import UNLABELED
 from piano.utils.data import TensorBatchSampler
 from piano.utils.preprocessing import _get_counts_matrix
 
@@ -95,8 +96,7 @@ def inference_memory_mode(memory_mode, config):
     """
     The inference memory mode (piano.core.devices) a call of latents or counterfactuals reads its cells with: for None,
     config's memory_mode, the training memory mode (already usable on this machine); else memory_mode in its canonical
-    spelling, falling back to the CPU without a CUDA GPU with a warning, as at Composer creation
-    (available_memory_mode).
+    spelling, falling back to the CPU without a CUDA GPU with a warning (available_memory_mode).
     """
     if memory_mode is None:
         return config.data.memory_mode
@@ -255,7 +255,7 @@ def _check_counterfactual_categorical_values_not_missing(covariates, config):
         if any(pd.api.types.is_scalar(v) and pd.isna(v) for v in _counterfactual_label_list(key, value)):
             raise ValueError(
                 f"Missing value in covariates for categorical covariate '{key}' (got {value!r}): missing values are "
-                f"not labels; pass the unlabeled value '{config.data.unlabeled}' to mean 'no label'"
+                f"not labels; pass the unlabeled value '{UNLABELED}' to mean 'no label'"
             )
 
 
@@ -337,7 +337,7 @@ def _check_unseen_categorical_values_not_used(unseen, covariates, config):
         problems.append(
             f"adata.obs {format_unseen_values(column, unseen_values, categorical_argument(config, column))}, "
             f"and covariates does not replace this covariate, so those cells would be decoded as unlabeled "
-            f"('{config.data.unlabeled}'), not as their own category; pass covariates='marginal' or "
+            f"('{UNLABELED}'), not as their own category; pass covariates='marginal' or "
             f"{{'{column}': <a training label, or 'marginal'>}} to replace it, or relabel those cells"
         )
     if problems:
@@ -373,7 +373,7 @@ def validate_latent_query(adata, memory_mode, config, encodings):
     )
     warn_unseen_categorical_values(
         unseen_categorical_values(query_obs(adata, memory_mode), config, encodings), config,
-        f"their cells are encoded as unlabeled ('{config.data.unlabeled}': zeros in every column of this covariate); "
+        f"their cells are encoded as unlabeled ('{UNLABELED}': zeros in every column of this covariate); "
         "the latent representation does not use covariates, so it is not affected",
     )
 

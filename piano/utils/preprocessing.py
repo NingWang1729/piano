@@ -354,7 +354,7 @@ def highly_variable_genes(
     if inplace and subset and any(one_adata.isbacked for one_adata in adata_list):
         raise ValueError(
             "Backed AnnDatas cannot be subset in place: use subset=False, which annotates their var, and then subset, "
-            "e.g. adata = adata[:, adata.var['highly_variable']], a view the Composer reads in backed mode "
+            "e.g. adata = adata[:, adata.var['highly_variable']], a view the model classes read in backed mode "
             "(or .to_memory() it)"
         )
     for index, one_adata in enumerate(adata_list):
@@ -493,7 +493,7 @@ def read_gene_set_genes(var_names: pd.Index, geneset_path: str) -> pd.Index:
     """Return the genes of var_names that are listed in the gene set file at geneset_path.
 
     Used by both command-line entry points, so they select the same genes and report the same problems; subset the
-    AnnDatas to these genes (adata[:, genes].copy()) before creating the Composer, which trains on all genes given.
+    AnnDatas to these genes (adata[:, genes].copy()) before creating the model, which trains on all genes given.
 
     Parameters
     ----------

@@ -29,13 +29,11 @@ import pytest
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from test_cli_scvi_mode import CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, without_rapids_env, write_adata
 
 N_CELLS = 200
 N_GENES = 60
 SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 8}  # Fast to train; the genes are what is tested
-REMOVED_ERROR = 'removed from the Composer in piano 0.3.0'
 SAME_GENES_ERROR = 'subset every AnnData to the same genes in the same order'
 MASK_WARNING = "var['highly_variable'] column with False values"
 
@@ -231,13 +229,12 @@ def test_cli_passes_no_gene_arguments(tmp_path, entry_point):
     assert not {'n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor'} & set(arguments)
 
 
-def test_cli_end_to_end_selects_genes_before_the_composer(tmp_path):
-    # Coverage: one PIANO-mode run with HVGs selected by the script, which gives the Composer no removed argument
+def test_cli_end_to_end_selects_genes(tmp_path):
+    # One PIANO-mode run with HVGs selected by the script: the saved model holds those genes
     args = cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU', '--n_top_genes', '20',
                     '--categorical_covariate_keys', 'batch', '--compile_model', 'False', '--n_hidden', '16',
                     '--n_layers', '1', '--latent_size', '4', '--batch_size', '64', '--max_epochs', '1')
     result = run_cli('piano', args, env=without_rapids_env(tmp_path))
     assert result.returncode == 0, result.stderr[-3000:]
-    assert REMOVED_ERROR not in result.stderr
-    pianist = Composer.load(str(tmp_path / 'outdir/piano/piano_v0.0/pianist.pkl'))
-    assert len(pianist.var_names) == 20
+    model = piano.model.PIANO.load(str(tmp_path / 'outdir/piano/piano_v0.0/model'), accelerator='cpu')
+    assert len(model.var_names) == 20

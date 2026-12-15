@@ -135,7 +135,7 @@ def test_default_monitor_trains_as_the_unweighted_loss(tmp_path, capsys):
 @pytest.mark.parametrize('monitor', ['ref', 'elbo', 'elbo_train', 'elbo_validation', 'TRAIN_LOSS', 'loss', None, 1,
                                      'adversary_loss_train', 'adv'])
 def test_unknown_monitor_raises_before_training(monitor, tmp_path):
-    # Exact names only; the Composer's short names, scvi-tools' validation metrics, other cases and the adversary's loss
+    # Exact names only; the plans' short names, scvi-tools' validation metrics, other cases and the adversary's loss
     # (whose lowest epoch is the least integrated) are refused
     model = make_model()
     with pytest.raises(ValueError, match='early_stopping_monitor') as error:

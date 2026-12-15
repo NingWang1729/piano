@@ -120,18 +120,17 @@ def make_config(n_cells=N_CELLS, **changes):
 
 def make_encodings(adatas, config):
     """
-    Today's encodings of adatas for config (the Composer's obs_encoding_dict and sparse_continuous_covariates_dict),
-    under the field names of the encodings object: categorical and sparse.
+    Return the encodings of adatas for config (the categorical encoding and the sparse continuous covariates), under
+    the field names of the encodings object: categorical and sparse.
     """
     obs_list = [adata.obs for adata in adatas]
-    keys, unlabeled = config.categorical_covariate_keys, config.data.unlabeled
-    _, categorical, _ = encode_categorical_covariates(obs_list, keys, unlabeled)
+    _, categorical, _ = encode_categorical_covariates(obs_list, config.categorical_covariate_keys)
     sparse = encode_sparse_continuous_covariates(obs_list, config.data.sparse_continuous_covariate_keys)
     return types.SimpleNamespace(categorical=categorical, sparse=sparse)
 
 
 def exact_checks(config):
-    """Config's extra training-AnnData checks, as the Composer looks them up (exact scVI mode's only)."""
+    """Return Config's extra training-AnnData checks, as the model classes look them up (exact scVI mode's only)."""
     return model_implementation(config.model).adata_checks
 
 
@@ -179,8 +178,8 @@ TRAINING_ERRORS = [
      "adata 0.obs['dose'] has dtype bool, but continuous covariates must be numbers (float or int): convert the column "
      "to numbers (e.g. with pd.to_numeric, or .astype(float) for bool)"),
     ('other_genes', lambda: [make_adata(), reversed_genes(make_adata())], {}, ValueError,
-     "adata 1 has other genes than adata 0, or the same genes in another order, but the Composer trains on all genes "
-     "of the training AnnDatas: subset every AnnData to the same genes in the same order, e.g. adata = adata[:, "
+     "adata 1 has other genes than adata 0, or the same genes in another order, but piano trains on all genes of "
+     "the training AnnDatas: subset every AnnData to the same genes in the same order, e.g. adata = adata[:, "
      "genes].copy() (for a backed AnnData, the view adata[:, genes])"),
     ('missing_stratify_column', lambda: [make_adata()], {'stratify_column': 'group'}, ValueError,
      "adata 0.obs has no column 'group', which stratify_column names: add the column or remove it from "
@@ -211,7 +210,7 @@ TRAINING_WARNINGS = [
      "adata 0.obs['batch'] is used as a categorical covariate but holds 2 distinct float values that are not all whole "
      "numbers, each used as its own category: if it measures a quantity, pass it in continuous_covariate_keys instead"),
     ('unapplied_hvg_mask', lambda: [with_hvg_mask(make_adata())], {},
-     "Training AnnData 0 has a boolean var['highly_variable'] column with False values, but the Composer trains on all "
+     "Training AnnData 0 has a boolean var['highly_variable'] column with False values, but piano trains on all "
      "5 genes of the AnnDatas it is given: to train on the highly variable genes only, subset first, e.g. adata = "
      "adata[:, adata.var['highly_variable']].copy() (for a backed AnnData, the view "
      "adata[:, adata.var['highly_variable']])"),
@@ -403,7 +402,7 @@ QUERY_ERRORS = [
      "or subset that produced it)"),
     ('missing_genes', lambda: make_adata(n_genes=3), {}, 'CPU',
      "adata query is missing 2 of the 5 selected genes, e.g. ['gene_3', 'gene_4']: a query must have all of the "
-     "model's genes (Composer.var_names)"),
+     "model's genes (model.var_names)"),
     ('missing_categorical_column', lambda: without_column(make_adata(), 'batch'), {}, 'CPU',
      "adata query.obs has no column 'batch', which categorical_covariate_keys names: add the column or remove it from "
      "categorical_covariate_keys"),

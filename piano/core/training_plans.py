@@ -23,7 +23,7 @@ call's TrainingRun. A plan writes its notes with piano.core.training_output.note
 Trainer writes the rest.
 
 The mode's defaults and the checks of setting values alone are piano.core.config's; the checks of the settings against
-the number of training cells (scVI mode's split included) are piano.core.adata_checks'. A Composer pickle holds no
+the number of training cells (scVI mode's split included) are piano.core.adata_checks'. A saved model holds no
 plan: a plan lives for one training call. Inference never calls a plan.
 
 Exact scVI mode differs from fast scVI mode only in two hooks of its plan (ExactScviTrainingPlan: training_context and
@@ -59,11 +59,12 @@ class TrainingSetup:
 @dataclass(frozen=True)
 class EpochSummary:
     """
-    An epoch's end as a plan reports it: the epoch's losses as each form of the epoch line shows them (the Composer's
-    and the model classes', training_output.write_epoch_line) and the plan's metrics of the epoch.
+    Hold an epoch's end as a plan reports it.
+
+    losses_text is the epoch's losses as the epoch line shows them (training_output.write_epoch_line), and metrics are
+    the plan's metrics of the epoch.
     """
-    composer_text: str
-    model_class_text: str
+    losses_text: str
     metrics: dict
 
 
@@ -87,7 +88,6 @@ class TrainingPlan(ABC):
     """
     The hooks of one training call, called by the Trainer in this order:
 
-        check_early_stopping_metric (class method; front ends call it before preparing anything)
         training_context: entered for the whole call
         setup: loaders and optimizer (and the plan's note of the training settings)
         for each epoch:
@@ -117,11 +117,6 @@ class TrainingPlan(ABC):
         self.train_indices = None
         self.validation_indices = None
         self.n_obs = None
-
-    @classmethod
-    @abstractmethod
-    def check_early_stopping_metric(cls, early_stopping_metric):
-        """Raise if this mode cannot monitor early_stopping_metric."""
 
     def training_context(self):
         """The context the whole training call runs in: none by default."""
@@ -216,11 +211,6 @@ class PianoTrainingPlan(TrainingPlan):
         self.n_batches = None
         self.n_cells = None
 
-    @classmethod
-    def check_early_stopping_metric(cls, early_stopping_metric):
-        """Raise unless early_stopping_metric is one of the training losses (in any case)."""
-        canonical_early_stopping_metric(early_stopping_metric)
-
     def setup(self):
         """
         The training loader over all cells (or stratified samples) and AdamW, after reseeding from the settings; also
@@ -237,8 +227,7 @@ class PianoTrainingPlan(TrainingPlan):
 
         note(self.run.config.output,
              f'Training started using device={self.run.device} and memory_mode={data.memory_mode} with up to '
-             f'{training.max_epochs} epochs and random seed {training.random_seed} for run version: '
-             f'{self.run.config.output.run_name}')
+             f'{training.max_epochs} epochs and random seed {training.random_seed}')
         optimizer = self.optimizer()
         self.run.network.train()  # Set to training mode, as opposed to .eval()
         nvtx.range_pop()  # "Initialize training"
@@ -287,10 +276,10 @@ class PianoTrainingPlan(TrainingPlan):
         return sums.losses
 
     def end_epoch(self, epoch_idx, metrics):
-        """The epoch's losses and the last minibatch's weights, the same text in both forms of the epoch line."""
+        """Return the epoch's losses and the last minibatch's weights, as the epoch line shows them."""
         # Formatting the losses waits for the GPU
         losses_text = format_piano_losses(metrics, self._kld_weight, self._adv_weight)
-        return EpochSummary(composer_text=losses_text, model_class_text=losses_text, metrics=metrics)
+        return EpochSummary(losses_text=losses_text, metrics=metrics)
 
     def track_best(self, epoch_idx, summary):
         """Keep the epoch's weights if its early stopping metric is the lowest so far."""
@@ -339,7 +328,7 @@ class PianoTrainingPlan(TrainingPlan):
 
     def describe_final_weights(self, last_epoch_idx):
         # Numbered as the output's epoch lines: in the model classes' output the same number as best_epoch
-        return f'Best model at epoch {epoch_number(self._best_epoch_idx, self.run.config.output)}'
+        return f'Best model at epoch {epoch_number(self._best_epoch_idx)}'
 
     def best_weights(self):
         return self._best_weights
@@ -370,15 +359,6 @@ class ScviTrainingPlan(TrainingPlan):
         self._validation_loader = None
         self.history = {}
 
-    @classmethod
-    def check_early_stopping_metric(cls, early_stopping_metric):
-        """Raise unless early_stopping_metric is the default: scVI's early stopping monitors the validation ELBO."""
-        if early_stopping_metric != 'ref':
-            raise ValueError(
-                "early_stopping_metric cannot be chosen in scVI mode, whose early stopping monitors the validation ELBO, "
-                "as scVI's: leave it at its default"
-            )
-
     def setup(self):
         """
         Split the cells as scVI does (train_indices, validation_indices), build their loaders and the optimizer, and
@@ -394,8 +374,7 @@ class ScviTrainingPlan(TrainingPlan):
         optimizer = self.optimizer()
         note(output, f'Training in scVI mode on {len(self.train_indices)} cells ({len(self.validation_indices)} for '
                      f'validation) using device={self.run.device} and memory_mode={data.memory_mode} with up to '
-                     f'{training.max_epochs} epochs and random seed {training.random_seed} for run version: '
-                     f'{output.run_name}')
+                     f'{training.max_epochs} epochs and random seed {training.random_seed}')
         return TrainingSetup(train_loader, optimizer)
 
     def loaders(self, train_indices, validation_indices):
@@ -452,15 +431,16 @@ class ScviTrainingPlan(TrainingPlan):
         if not all(math.isfinite(v) for v in means.values()):
             # Numbered as the output's epoch lines
             raise RuntimeError(
-                f"Training diverged in epoch {epoch_number(epoch_idx, self.run.config.output)}: the loss is not finite "
+                f"Training diverged in epoch {epoch_number(epoch_idx)}: the loss is not finite "
                 f"({means}). Check that counts are finite, or lower lr"
             )
         return means
 
     def end_epoch(self, epoch_idx, metrics):
         """
-        Score the validation set when it is needed and record the epoch's metrics in the history. The Composer's form
-        of the epoch line shows the 0-based epoch and the losses, the model classes' form adds the training loss first.
+        Score the validation set when it is needed and record the epoch's metrics in the history.
+
+        The epoch line shows the training loss first, then the other losses.
         """
         fields = format_scvi_losses(metrics, self._kld_weight)
         if self._scores_validation():
@@ -473,8 +453,7 @@ class ScviTrainingPlan(TrainingPlan):
                 metrics = metrics | self._validation_metrics_keeping_random_state()
             fields += f", Validation ELBO: {metrics['elbo_validation']:.3f}"
         self._record_history(metrics)
-        return EpochSummary(composer_text=f"{epoch_idx} {fields}",
-                            model_class_text=f"Loss: {metrics['train_loss']:.3f}, {fields}", metrics=metrics)
+        return EpochSummary(losses_text=f"Loss: {metrics['train_loss']:.3f}, {fields}", metrics=metrics)
 
     def _scores_validation(self):
         """
@@ -548,7 +527,7 @@ class ScviTrainingPlan(TrainingPlan):
         return copy.deepcopy(self.run.network.state_dict())
 
     def describe_final_weights(self, last_epoch_idx):
-        return f'Model of the last epoch ({epoch_number(last_epoch_idx, self.run.config.output)})'
+        return f'Model of the last epoch ({epoch_number(last_epoch_idx)})'
 
     def best_weights(self):
         """

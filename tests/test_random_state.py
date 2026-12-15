@@ -20,17 +20,13 @@ import os
 import pickle
 import random
 
-import anndata as ad
 import numpy as np
-import pandas as pd
 import pytest
 import torch
 
-from piano import Composer
 from settings_helpers import config_arguments
 
-# piano.core.random_state is imported inside each test, so a missing module fails each test that needs it; the Composer
-# tests at the end do not need it and check that the Composer keeps today's behavior on top of it
+# piano.core.random_state is imported inside each test, so a missing module fails each test that needs it
 
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA device')
 
@@ -88,7 +84,7 @@ def assert_same_draws(first, second):
 
 
 def test_seed_everything_makes_draws_reproducible():
-    """The same seed gives the same Python, numpy and torch draws, as Composer.set_determinism's seeding."""
+    """The same seed gives the same Python, numpy and torch draws, as training's seeding."""
     from piano.core.random_state import seed_everything
 
     seed_everything(7)
@@ -256,7 +252,7 @@ def test_seeded_cpu_generator_with_seed_leaves_cuda_generators(restore_cuda_rand
 
 
 def test_seeded_cpu_generator_without_seed_uses_global_generator():
-    """Seed None: no fork; draws come from and advance the caller's global generator, as prepare_model today."""
+    """Seed None: no fork; draws come from and advance the caller's global generator, as build_network for seed None."""
     from piano.core.random_state import seeded_cpu_generator
 
     torch.manual_seed(5)
@@ -273,7 +269,7 @@ def test_seeded_cpu_generator_without_seed_uses_global_generator():
 def test_seeded_cpu_generator_reader_returns_state_after_building(seed):
     """
     The yielded function, called inside the block, returns the CPU generator's state then as a numpy uint8 array (as the
-    Composer keeps it): setting it reproduces the next draws.
+    model state keeps it): setting it reproduces the next draws.
     """
     from piano.core.random_state import seeded_cpu_generator
 
@@ -294,7 +290,7 @@ def test_seeded_cpu_generator_reader_returns_state_after_building(seed):
 
 
 def exact_build_state():
-    """A CPU generator state as prepare_model keeps it in exact mode: a numpy copy, after some draws from seed 3."""
+    """A CPU generator state as the model state keeps it: a numpy copy, after some draws from seed 3."""
     generator = torch.Generator().manual_seed(3)
     torch.rand(10, generator=generator)
     return generator.get_state().numpy()
@@ -340,26 +336,7 @@ def test_exact_random_state_seeds_cuda_device(restore_cuda_random_state):
     assert torch.equal(torch.cuda.get_rng_state(), caller_state)
 
 
-# The Composer on top of these functions: set_determinism's return value and the seeded build
-
-
-def make_adata():
-    """200 cells, 30 genes of Poisson counts and a two-value batch column."""
-    rng = np.random.default_rng(0)
-    obs = pd.DataFrame({'batch': pd.Categorical(rng.choice(['a', 'b'], 200))}, index=[str(i) for i in range(200)])
-    adata = ad.AnnData(X=rng.poisson(1.0, size=(200, 30)).astype(np.float32), obs=obs)
-    adata.var_names = [f'gene_{i}' for i in range(30)]
-    return adata
-
-
-def make_composer(tmp_path, deterministic, random_seed, model='ksi-psi'):
-    """A small CPU Composer; model is 'ksi-psi' (PIANO mode) or 'scvi' (scVI mode, batch_key 'batch')."""
-    model_kwargs = (dict(mode='scvi', batch_key='batch') if model == 'scvi'
-                    else dict(categorical_covariate_keys=['batch']))
-    return Composer(
-        make_adata(), memory_mode='CPU', compile_model=False, max_epochs=1, batch_size=64, early_stopping=False,
-        deterministic=deterministic, random_seed=random_seed, outdir=str(tmp_path), **model_kwargs,
-    )
+# The loaders' seeding of a model's training settings, and a worker_init_fn that pickles
 
 
 def training_settings(deterministic, random_seed):
@@ -387,19 +364,6 @@ def test_loader_seeding_of_the_training_settings(deterministic, random_seed):
     assert torch.equal(torch.randperm(50, generator=generator), torch.randperm(50, generator=oracle))
 
 
-@pytest.mark.parametrize('deterministic', [True, False])
-def test_composer_set_determinism_stores_and_seeds(restore_determinism_flags, tmp_path, deterministic):
-    """Given arguments are stored, and the seed reseeds Python, numpy and torch with or without determinism."""
-    pianist = make_composer(tmp_path, deterministic=True, random_seed=None)
-    pianist.set_determinism(deterministic=deterministic, random_seed=4)
-    assert pianist.random_seed == 4
-    assert pianist.deterministic is deterministic
-    draws = draw_python_numpy_torch()
-
-    seed_python_numpy_torch(4)
-    assert_same_draws(draws, draw_python_numpy_torch())
-
-
 def test_worker_init_fn_pickles():
     """
     The DataLoader's worker_init_fn survives a pickle round trip, as DataLoader workers need under the spawn and
@@ -408,30 +372,3 @@ def test_worker_init_fn_pickles():
     from piano.core.trainer import loader_seeding
     worker_init, _ = loader_seeding(training_settings(True, 3))
     assert pickle.loads(pickle.dumps(worker_init)) is worker_init
-
-
-def prepare_data(pianist):
-    pianist.initialize_features()
-    pianist.prepare_data()
-
-
-def built_weights(pianist):
-    """A copy of the weights of the model prepare_model builds."""
-    return {name: value.clone() for (name, value) in pianist.prepare_model().state_dict().items()}
-
-
-@pytest.mark.parametrize('model', ['ksi-psi', 'scvi'])
-def test_composer_seeded_initial_weights_match_seeding_the_cpu_generator(restore_determinism_flags, tmp_path, model):
-    """random_seed=3 builds the same initial weights as no random_seed right after torch.manual_seed(3)."""
-    pianist = make_composer(tmp_path, deterministic=False, random_seed=3, model=model)
-    prepare_data(pianist)
-    seeded = built_weights(pianist)
-
-    pianist = make_composer(tmp_path, deterministic=False, random_seed=None, model=model)
-    prepare_data(pianist)
-    torch.manual_seed(3)
-    unseeded = built_weights(pianist)
-
-    assert seeded.keys() == unseeded.keys()
-    for name in seeded:
-        assert torch.equal(seeded[name], unseeded[name]), f'{name} differs'

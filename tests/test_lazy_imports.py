@@ -16,6 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import importlib
 import json
 import os
 import subprocess
@@ -68,7 +69,7 @@ def loaded_heavy_modules(import_statement):
 # ---------------------------------------------------------------------------
 # Importing piano does not load the slow optional dependencies
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('import_statement', ['import piano', 'from piano import Composer', 'import piano.utils'])
+@pytest.mark.parametrize('import_statement', ['import piano', 'from piano.model import PIANO', 'import piano.utils'])
 def test_import_piano_skips_heavy_modules(import_statement):
     assert loaded_heavy_modules(import_statement) == []
 
@@ -151,3 +152,17 @@ def test_cli_without_scib_metrics_fails_at_startup(load_main):
             print(type(error).__name__)
     ''')
     assert stdout.strip().splitlines()[-1] in ('ImportError', 'ModuleNotFoundError')
+
+
+# ---------------------------------------------------------------------------
+# The Composer is gone: piano.model.PIANO and SCVI replace it
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('module', ['piano', 'piano.utils'])
+def test_composer_is_no_longer_a_name_of_piano(module):
+    with pytest.raises(AttributeError):
+        getattr(importlib.import_module(module), 'Composer')
+
+
+def test_composer_module_is_gone():
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module('piano.utils.composer')

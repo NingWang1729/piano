@@ -16,7 +16,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import contextlib
 import json
 import os
 import re
@@ -33,7 +32,6 @@ import torch._inductor.config
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 
 N_CELLS = 200
 N_GENES = 50
@@ -50,7 +48,7 @@ CLI_ENTRY_POINTS = {
 
 
 # ---------------------------------------------------------------------------
-# Helpers: small count matrix with a batch covariate, and a small Composer on the CPU
+# Helpers: small count matrix with a batch covariate, and a small model on the CPU
 # ---------------------------------------------------------------------------
 def make_adata():
     rng = np.random.default_rng(0)
@@ -58,13 +56,6 @@ def make_adata():
     adata = ad.AnnData(X=csr_matrix(rng.poisson(1.0, size=(N_CELLS, N_GENES)).astype(np.float32)), obs=obs)
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
     return adata
-
-
-def make_composer(tmp_path, mode='piano', **kwargs):
-    # deterministic is left at its default (True), the setting CPU users get
-    mode_kwargs = {'mode': 'scvi', 'batch_key': 'batch'} if mode == 'scvi' else {'categorical_covariate_keys': ['batch']}
-    return Composer(make_adata(), n_hidden=16, n_layers=1, latent_size=4, max_epochs=2,
-                    batch_size=BATCH_SIZE, outdir=str(tmp_path / 'outdir'), **mode_kwargs, **kwargs)
 
 
 def make_model(mode='piano', **kwargs):
@@ -82,7 +73,7 @@ def train(model):
 
 @pytest.fixture
 def no_gpu(monkeypatch):
-    """Pretend that no CUDA GPU is available, so the Composer trains on the CPU also on a GPU node."""
+    """Pretend that no CUDA GPU is available, so the model trains on the CPU also on a GPU node."""
     monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
 
 
@@ -110,7 +101,7 @@ def restore_determinism():
 def no_cpp_compiler():
     """Make torch find no C++ compiler: inductor searches only torch._inductor.config.cpp.cxx."""
     # torch's own config patch, not monkeypatch: torch's config proxy resolves cxx dynamically, so since pytest 9.2.0
-    # monkeypatch's undo deletes the setting instead of restoring it, and every later Composer fails
+    # monkeypatch's undo deletes the setting instead of restoring it, and every later model fails
     with torch._inductor.config.patch({'cpp.cxx': ('no_such_cpp_compiler',)}):
         yield
 
@@ -174,24 +165,8 @@ def test_compile_model_false_does_not_compile_on_cpu(no_gpu, fresh_compiler_stat
 
 
 # ---------------------------------------------------------------------------
-# Compiling on the CPU needs a C++ compiler: without one, the Composer raises when it is created
+# Without a C++ compiler: loading, and the command line's compiler check
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU', 'GPU'])
-def test_missing_cpp_compiler_raises_at_creation(no_gpu, no_cpp_compiler, restore_determinism, tmp_path, memory_mode):
-    # Previously no error at creation (nothing was compiled on the CPU)
-    with pytest.warns(UserWarning, match="using memory_mode='CPU'") if memory_mode == 'GPU' else contextlib.nullcontext():
-        with pytest.raises(RuntimeError, match=r'C\+\+ compiler.*compile_model=False'):
-            make_composer(tmp_path, memory_mode=memory_mode, compile_model=True)
-
-
-def test_missing_cpp_compiler_without_compilation_trains(no_gpu, no_cpp_compiler, fresh_compiler_state, restore_determinism,
-                                                         tmp_path):
-    # Coverage: compile_model=False needs no C++ compiler
-    pianist = make_composer(tmp_path, memory_mode='CPU', compile_model=False)
-    pianist.run_pipeline()
-    assert pianist.get_latent_representation().shape == (N_CELLS, 4)
-
-
 def test_load_without_cpp_compiler_keeps_compile_model_for_inference(no_gpu, restore_determinism, tmp_path):
     # Coverage: load does not check for a C++ compiler, since inference is never compiled. Saved untrained, which
     # compiles nothing, while the compiler is still there (creation with compile_model=True checks for it)
@@ -225,7 +200,7 @@ def test_compiler_is_back_after_the_fixture():
 
 
 def test_no_cpp_compiler_fixture_restores_the_compiler_setting(tmp_path):
-    # Under pytest 9.2.0, monkeypatch's undo deleted torch._inductor.config.cpp.cxx, so every later Composer in the run
+    # Under pytest 9.2.0, monkeypatch's undo deleted torch._inductor.config.cpp.cxx, so every later model in the run
     # failed with "torch._inductor.config.cpp.cxx does not exist"
     test_file = tmp_path / 'test_fixture_teardown.py'
     test_file.write_text(FIXTURE_RESTORES_CPP_COMPILER.format(tests_dir=TESTS_DIR, repo_root=REPO_ROOT))
@@ -244,14 +219,14 @@ def test_no_cpp_compiler_fixture_restores_the_compiler_setting(tmp_path):
 # seconds of imports
 @pytest.mark.parametrize('entry_point, compile_args, expected_error', [
     ('piano', [], 'RuntimeError: compile_model=True compiles the training step on the CPU'),
-    # The Composer gets past the C++ compiler check and stops at the next check, as the batch is larger than the data
+    # The model gets past the C++ compiler check and stops at the next check, as the batch is larger than the data
     ('piano', ['--compile_model', 'False'], 'ValueError: .*batch_size'),
     ('run_piano_integration', ['--compile_model', 'False'], 'ValueError: .*batch_size'),
 ], ids=['piano-default', 'piano-compile_model_false', 'run_piano_integration-compile_model_false'])
 def test_cli_compile_model_on_cpu_without_cpp_compiler(tmp_path, entry_point, compile_args, expected_error):
-    # The default batch size (512) is larger than the 200 cells, so the run stops at Composer creation either way, before
-    # any training: which error it stops on shows whether the Composer was asked to compile. CXX names no compiler, and
-    # CUDA is hidden so the Composer uses the CPU
+    # The default batch size (512) is larger than the 200 cells, so the run stops at model creation either way, before
+    # any training: which error it stops on shows whether the model was asked to compile. CXX names no compiler, and
+    # CUDA is hidden so the model uses the CPU
     adata_path = str(tmp_path / 'adata.h5ad')
     make_adata().write_h5ad(adata_path)
     args = ['--adata_train_list', adata_path, '--adata_valid', adata_path, '--outdir', str(tmp_path / 'outdir'),

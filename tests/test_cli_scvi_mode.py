@@ -29,8 +29,8 @@ import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix
 
-from piano import Composer
 from piano.core.config import PIANO_DEFAULTS, SCVI_DEFAULTS, scvi_max_epochs
+from piano.model import SCVI
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES
 # scVI mode's defaults and epoch rule as piano.core.config holds them (it does before and after scvi_mode moved)
 
@@ -146,8 +146,8 @@ def training_settings(entry_point, args):
 
 
 # ---------------------------------------------------------------------------
-# Defaults: settings not given on the command line take the mode's defaults, as in the Composer. Where compiling is
-# left at its default (on), the Composer checks for a C++ compiler before training, as on any CPU run that compiles
+# Defaults: settings not given on the command line take the mode's defaults. Where compiling is left at its default
+# (on), the model checks for a C++ compiler before training, as on any CPU run that compiles
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_scvi_mode_takes_scvi_defaults(tmp_path, entry_point):
@@ -173,7 +173,7 @@ def test_exact_scvi_mode_takes_exact_defaults(tmp_path):
 
 
 def test_given_settings_override_scvi_defaults(tmp_path):
-    # --mode in another case, which the CLI accepts as the Composer does
+    # --mode in another case, which the CLI accepts
     args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scVI', '--memory_mode', 'CPU', '--n_top_genes', '-1',
                     '--lr', '0.01', '--max_epochs', '7', '--latent_size', '6', '--early_stopping', 'True')
     settings = training_settings('piano', args)
@@ -182,7 +182,7 @@ def test_given_settings_override_scvi_defaults(tmp_path):
 
 
 # Coverage only (passes before scVI mode existed in the CLI): PIANO mode keeps PIANO's defaults now that the CLI leaves
-# them to the Composer
+# them to the model class
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_piano_mode_keeps_piano_defaults(tmp_path, entry_point):
     # batch_size is set, since PIANO's default (512, with drop_last) is larger than these 200 cells
@@ -197,7 +197,7 @@ def test_piano_mode_keeps_piano_defaults(tmp_path, entry_point):
 
 def test_scvi_mode_selects_the_clis_default_number_of_hvgs(tmp_path):
     # Without --n_top_genes the CLI selects its default number of HVGs in scVI mode too, as in PIANO mode (unlike
-    # Composer(mode='scvi'), which keeps all genes): more genes than that number, so all genes would be more
+    # piano.model.SCVI, which keeps all genes): more genes than that number, so all genes would be more
     adata_path = write_adata(tmp_path, n_genes=DEFAULT_N_TOP_GENES + 100)
     settings = training_settings('piano', cli_args(tmp_path, adata_path, '--mode', 'scvi', '--memory_mode', 'CPU'))
     assert settings['n_genes'] == DEFAULT_N_TOP_GENES
@@ -232,8 +232,8 @@ def test_invalid_mode_and_exact_values_fail_when_parsed(tmp_path, extra, expecte
     assert re.search(expected_error, result.stderr), result.stderr[-2000:]
 
 
-def test_composer_refuses_compiling_in_exact_mode(tmp_path):
-    # Checks the Composer makes at creation reach the command line, here exact mode's refusal to compile
+def test_exact_mode_refuses_compiling_from_the_command_line(tmp_path):
+    # Checks the model makes at creation reach the command line, here exact mode's refusal to compile
     args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scvi', '--exact', 'True', '--compile_model', 'True',
                     '--memory_mode', 'CPU', '--n_top_genes', '-1')
     result = run_cli('piano', args)
@@ -255,11 +255,11 @@ def test_scvi_mode_end_to_end(tmp_path, entry_point, exact):
                     '--batch_size', '64', '--max_epochs', '2', *compile_args)
     result = run_cli(entry_point, args, env=without_rapids_env(tmp_path))
     assert result.returncode == 0, result.stderr[-3000:]
-    # The outputs of PIANO mode, at the same paths: the saved Composer and the UMAP of the latent representation
+    # The outputs of PIANO mode, at the same paths: the saved model and the UMAP of the latent representation
     run_dir = tmp_path / 'outdir/piano/piano_v0.0'
-    pianist = Composer.load(str(run_dir / 'pianist.pkl'))
-    assert (pianist.mode, pianist.exact) == ('scvi', exact == 'True')
-    assert len(pianist.history['train_loss']) == 2
+    model = SCVI.load(str(run_dir / 'model'), accelerator='cpu')
+    assert model.settings['exact'] == (exact == 'True')
+    assert len(model.history['train_loss']) == 2
     assert (run_dir / 'figures/X__Original__PIANO__UMAP__batch.png').exists()
 
 
@@ -274,8 +274,8 @@ def test_scvi_mode_without_batch_key_end_to_end(tmp_path, entry_point, exact):
     result = run_cli(entry_point, args, env=without_rapids_env(tmp_path))
     assert result.returncode == 0, result.stderr[-3000:]
     run_dir = tmp_path / 'outdir/piano/piano_v0.0'
-    pianist = Composer.load(str(run_dir / 'pianist.pkl'))
-    assert (pianist.mode, pianist.exact, pianist.batch_key) == ('scvi', exact == 'True', None)
-    assert pianist.model.n_batch == 1 and pianist.input_size == 20
-    assert len(pianist.history['train_loss']) == 2
+    model = SCVI.load(str(run_dir / 'model'), accelerator='cpu')
+    assert (model.settings['exact'], model.settings['batch_key']) == (exact == 'True', None)
+    assert model.module.n_batch == 1 and len(model.var_names) == 20
+    assert len(model.history['train_loss']) == 2
     assert (run_dir / 'figures/X__Original__PIANO__UMAP__batch.png').exists()

@@ -58,7 +58,6 @@ from piano.core.model_state import ModelState, read_weights_only, validate_saved
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
 from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
 from piano.core.training_data import TrainingData, encode_covariates
-from piano.utils.composer import Composer
 
 # The model classes take each setting by its field name; scvi-tools' names stay accepted as aliases, {alias: field
 # name}, in the constructors, in train()'s plan_kwargs and as train()'s trainer keywords
@@ -72,21 +71,14 @@ TRAINER_KWARGS_ALIASES = {'early_stopping_patience': 'patience', 'early_stopping
 TRAINER_KEYWORDS = ('enable_progress_bar', 'early_stopping_monitor', *TRAINER_KWARGS_ALIASES)
 # The settings train()'s plan_kwargs take, by field name (PIANO adds its adversary's)
 PLAN_KWARGS_SETTINGS = ('lr', 'weight_decay', 'max_kld_weight', 'min_kld_weight', 'n_annealing_epochs')
-# The fixed output settings of every model-class call (train() adds print_epoch_lines and show_minibatch_progress from
-# its arguments): epoch lines in the model classes' form, numbered from 1, and training files in checkpoint_dir itself.
-# Whether piano's notes print is not fixed: _model_class_output reads it from the notes switch at each call
-MODEL_CLASS_OUTPUT = {'epoch_line_format': 'model class', 'checkpoint_subfolder': None}
-# The settings with a value (not None) that a model class's constructor does not take, at the Composer's defaults:
+# The settings with a value (not None) that a model class's constructor does not take, at their defaults:
 # the model classes build with these unless a subclass gives its own (e.g. PIANO's parameterization). Settings left
 # out are None (the mode's default, or none) or keep their field's default (e.g. decoder_dropout_rate)
 UNEXPOSED_SETTING_DEFAULTS = {
-    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch',
-    'unlabeled': 'Unknown', 'shuffle': True, 'min_kld_weight': 0.0, 'run_name': 'piano_integration',
-    'save_initial_weights': False,
+    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch', 'shuffle': True, 'min_kld_weight': 0.0,
 }
-# The settings that no model class takes an argument for, which the settings views leave out: the mode is the class,
-# and cells without a label are always 'Unknown'
-SETTINGS_NO_CLASS_TAKES = ('mode', 'unlabeled')
+# The setting that no model class takes an argument for, which the settings views leave out: the mode is the class
+SETTINGS_NO_CLASS_TAKES = ('mode',)
 # Warning of load() on the CPU for a model built with a GPU memory mode, filled in with that memory mode and its CPU
 # fallback
 LOAD_ON_CPU_MEMORY_MODE_WARNING = (
@@ -271,12 +263,13 @@ def _check_arguments_not_none(arguments):
 
 def _model_class_output():
     """
-    Return the output settings of a model-class call: MODEL_CLASS_OUTPUT and print_notes, read from the notes switch.
+    Return the output settings of a model-class call: print_notes, read from the notes switch.
 
     The switch is private and off by default, so the model classes stay quiet; the command-line scripts turn it on to
-    print piano's notes. It is read at each call, so a call follows the switch as it is then.
+    print piano's notes. It is read at each call, so a call follows the switch as it is then. train() also gives
+    print_epoch_lines and show_minibatch_progress, from its arguments.
     """
-    return {**MODEL_CLASS_OUTPUT, 'print_notes': _prints_notes()}
+    return {'print_notes': _prints_notes()}
 
 
 def _chooses_device(accelerator, devices):
@@ -328,10 +321,6 @@ def _reseed_run(training):
     return loader_seeding(training)
 
 
-def _ignore_training_setup(setup):
-    """Ignore a training run's setup, since the model classes do not hold the training loader."""
-
-
 def _check_holds_state_file(path, saved_version):
     """
     Raise a ValueError if the state file path is missing, as in a folder of an earlier save format.
@@ -380,16 +369,6 @@ def _check_weights_fit_network(weights, network, path):
         if weights[name].shape != tensor.shape:
             raise ValueError(f"{path} does not fit this model: its {name} has shape {tuple(weights[name].shape)}, this "
                              f"model's {tuple(tensor.shape)}: {fix}")
-
-
-def save_composer_pickle(model, path):
-    """
-    Save model, a piano.model.SCVI or PIANO, to path as a Composer pickle.
-
-    This writes the command line's pianist.pkl, which Composer.load reads. The Composer holds the model's network,
-    settings, encodings and training results, with the Composer's own output settings.
-    """
-    Composer._from_state(model._model_state).save(path)
 
 
 class _VAEModel:
@@ -450,7 +429,7 @@ class _VAEModel:
                                        else canonical_memory_mode(requested_memory_mode))
         config, notes = self._creation_config(adatas, model_settings)
 
-        # The checks of creation, in the Composer's order: compiling on the CPU needs a C++ compiler (without a GPU
+        # The checks of creation, in order: compiling on the CPU needs a C++ compiler (without a GPU
         # training runs on the CPU), then the AnnDatas; the notes are warned once the AnnDatas passed
         if config.training.compile_model and default_device() == 'cpu':
             check_cpp_compiler()
@@ -759,7 +738,7 @@ class _VAEModel:
             network=state.network, dataset=self._training_data.dataset(config, state.encodings),
             var_names=pd.Index(state.encodings.var_names), config=config, stream=sys.stdout,
             build_rng_state=state.build_rng_state,
-            reseed=lambda: _reseed_run(config.training), on_setup=_ignore_training_setup,
+            reseed=lambda: _reseed_run(config.training),
         )
         metric = self._early_stopping_metric(config.training.early_stopping_monitor)
         return Trainer(run, row.plan, metric).fit()
@@ -768,7 +747,7 @@ class _VAEModel:
         """
         Return the training plan's name of the metric early_stopping_monitor names.
 
-        This is 'ref', the Composer's default, which scVI mode takes: its early stopping monitors the validation ELBO.
+        This is 'ref', the plans' default, which scVI mode takes: its early stopping monitors the validation ELBO.
         PIANO names one of its training losses.
         """
         return 'ref'

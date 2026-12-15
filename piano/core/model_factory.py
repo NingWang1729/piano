@@ -36,7 +36,7 @@ from piano.models.base_models import Etude, EtudeMuTheta
 from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 
-# Cells per minibatch of the Composer's get_latent_representation, unless given (exact scVI mode:
+# Cells per minibatch of inference, unless the call gives its own (exact scVI mode:
 # scvi_mode.SCVI_INFERENCE_BATCH_SIZE, scvi-tools' own)
 DEFAULT_INFERENCE_BATCH_SIZE = 4096
 
@@ -85,7 +85,7 @@ class ModelImplementation:
     # The torch module class, and the function giving its keyword arguments: (model kwargs, Config, Encodings) -> dict
     network: type
     network_arguments: Callable
-    # The training plan class (piano.core.training_plans); a Composer keeps no plan instance, so its pickle holds none
+    # The training plan class (piano.core.training_plans); a model keeps no plan instance, so its save holds none
     plan: type
     # The covariate numbering (piano.utils.covariates), passed to training_data.encode_covariates
     encode_categorical: Callable
@@ -97,7 +97,7 @@ class ModelImplementation:
 
 
 # Each implementation, by its name. A front end stores only the settings and looks its row up when it needs it, so
-# a Composer pickle holds no factory, plan or function. Exact scVI mode's row keeps scvi-tools' random draws and order
+# a saved model holds no factory, plan or function. Exact scVI mode's row keeps scvi-tools' random draws and order
 # of operations (ExactEtudeSCVI, ExactScviTrainingPlan), numbers the categories in pandas' order as scvi-tools does,
 # infers with scvi-tools' batch size and cuDNN settings, and needs one training AnnData with a label in every cell
 MODEL_IMPLEMENTATIONS = {
@@ -129,21 +129,20 @@ def model_implementation(model_config):
     return MODEL_IMPLEMENTATIONS[implementation_name(model_config)]
 
 
-def build_network(config, encodings, seed, model_kwargs=None):
+def build_network(config, encodings, seed):
     """
-    Build the network of config's implementation for the encodings, with model_kwargs (default: config.model_kwargs; the
-    Composer's prepare_model passes its overrides), on the CPU. Returns the network and torch's CPU generator state
-    right after building it (a numpy uint8 array, which a pickle may hold; exact scVI mode trains on from it).
+    Return the network of config's implementation for the encodings, built on the CPU, and the CPU generator state.
+
+    The network takes config.model_kwargs. The state is torch's CPU generator state right after building it (a numpy
+    uint8 array; exact scVI mode trains on from it).
 
     With an integer seed, the initial weights come from a fork of the CPU generator seeded with seed, so they do not
     depend on earlier draws and the caller's generator is unchanged; with seed None, from (and advancing) the caller's
     generator. Only the CPU generator: the caller moves the network to its device afterwards.
     """
     row = model_implementation(config.model)
-    if model_kwargs is None:
-        model_kwargs = config.model_kwargs
     # The arguments are computed before the fork: they draw nothing
-    arguments = row.network_arguments(model_kwargs, config, encodings)
+    arguments = row.network_arguments(config.model_kwargs, config, encodings)
     with seeded_cpu_generator(seed) as cpu_generator_state:
         network = row.network(**arguments)
         state = cpu_generator_state()

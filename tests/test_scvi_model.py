@@ -262,7 +262,7 @@ def test_state_dict_from_scvi_refuses_the_other_dispersion(scvi_dispersion, disp
                                                 ('per-gene', ValueError), ('Gene', ValueError)])
 def test_invalid_dispersion_raises(dispersion, error):
     # scvi-tools' other dispersions could exist later, so NotImplementedError; anything else is a ValueError. The model
-    # takes the canonical lowercase spelling only (the Composer accepts any case)
+    # takes the canonical lowercase spelling only (the settings object accepts any case)
     with pytest.raises(error, match='dispersion'):
         EtudeSCVI(N_GENES, 3, dispersion=dispersion, **ARCH)
     with pytest.raises(error, match='dispersion'):
@@ -360,7 +360,8 @@ def test_continuous_covariates_do_not_change_the_posterior():
 # Likelihood: NB (default) or ZINB, which adds only a dropout head
 # ---------------------------------------------------------------------------
 def test_invalid_distribution_raises():
-    # Another likelihood could exist later, so NotImplementedError, as the Composer raises; also when loading weights
+    # Another likelihood could exist later, so NotImplementedError, as the model classes raise; also when loading
+    # weights
     with pytest.raises(NotImplementedError, match='distribution'):
         EtudeSCVI(N_GENES, 3, distribution='poisson', **ARCH)
     with pytest.raises(NotImplementedError, match='distribution'):
@@ -422,7 +423,8 @@ def test_dispersion_starts_standard_normal():
 
 
 # ---------------------------------------------------------------------------
-# PIANO's augmented matrix: [counts | one-hot batch | one-hot of each other categorical covariate], as Composer builds it
+# PIANO's augmented matrix: [counts | one-hot batch | one-hot of each other categorical covariate], as training
+# builds it
 # ---------------------------------------------------------------------------
 def augmented_matrix(n_batch, n_cats_per_cov, seed=1):
     """The augmented matrix of make_batch's cells, with a column for every category (also of single-category covariates)."""
@@ -455,7 +457,7 @@ def test_training_step_reads_augmented_matrix(n_batch, n_cats_per_cov, n_layers)
 @pytest.mark.parametrize('n_batch, n_cats_per_cov, n_layers, n_continuous_cov', CONTINUOUS_CONFIGS)
 def test_training_step_reads_continuous_covariates_from_augmented_matrix(n_batch, n_cats_per_cov, n_layers,
                                                                          n_continuous_cov):
-    # Composer appends one column per continuous covariate after the categorical blocks
+    # Training appends one column per continuous covariate after the categorical blocks
     torch.manual_seed(0)
     model = EtudeSCVI(N_GENES, n_batch, n_cats_per_cov, n_layers=n_layers, n_continuous_cov=n_continuous_cov, **ARCH)
     _, x, batch_one_hot, covariates = make_batch(n_batch, n_cats_per_cov)
@@ -520,9 +522,9 @@ def test_no_batch_column_needs_one_batch():
 def test_latent_representation_is_posterior_mean(n_batch, n_cats_per_cov, n_layers):
     torch.manual_seed(0)
     model = EtudeSCVI(N_GENES, n_batch, n_cats_per_cov, n_layers=n_layers, **ARCH)
-    model.to(model.device)  # As the Composer does: batches go to model.device, the GPU when one is available
+    model.to(model.device)  # As training does: batches go to model.device, the GPU when one is available
     x_aug = augmented_matrix(n_batch, n_cats_per_cov)
-    batches = list(x_aug.split(16))  # Any iterable of augmented batches, as Composer's DataLoader
+    batches = list(x_aug.split(16))  # Any iterable of augmented batches, as training's DataLoader
     model.train()
     latent = model.get_latent_representation(batches)
     assert model.training  # Restored after inference in eval mode

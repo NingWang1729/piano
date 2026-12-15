@@ -15,5 +15,5 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-The units the front ends (Composer, piano.model's classes) are built on. Package-private: no public names.
+The units piano.model's classes are built on. Package-private: no public names.
 """

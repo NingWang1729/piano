@@ -28,7 +28,6 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano import Composer
 from piano.core.adata_checks import check_settings_fit_cells
 from piano.core.config import build_config, scvi_max_epochs
 from piano.core.scvi_mode import SCVI_DEFAULTS
@@ -102,16 +101,6 @@ def backed_copy(adata, tmp_path):
 def assert_embeds_every_cell(model, n_cells=N_CELLS):
     latent = model.get_latent_representation()
     assert latent.shape == (n_cells, SMALL['n_latent']) and np.isfinite(latent).all()
-
-
-def make_composer(tmp_path, adata=None, **kwargs):
-    """A small scVI-mode Composer, for the Composer's own tests (removed with it)."""
-    kwargs = {
-        'mode': 'scvi', 'batch_key': 'batch', 'categorical_covariate_keys': ['donor'], 'memory_mode': 'CPU',
-        'compile_model': False, 'n_hidden': 16, 'latent_size': 4, 'max_epochs': 2, 'batch_size': 64,
-        'deterministic': False, 'outdir': str(tmp_path), **kwargs,
-    }
-    return Composer(make_adata() if adata is None else adata, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +197,7 @@ OBSERVED_SPLITS = [
     (100, 0.07, 64, False, (8, 92)),
     (100, 0.55, 64, False, (56, 44)),
     (90, 0.7, 64, False, (63, 27)),
-    # np.float32(0.8) as the Composer stores it, a float64 just above 0.8
+    # np.float32(0.8) stored as a float, a float64 just above 0.8
     (200, float(np.float32(0.8)), 64, False, (161, 39)),
     # A last training minibatch of 2 cells stays
     (131, 0.5, 64, False, (66, 65)),
@@ -268,50 +257,12 @@ def test_dispersions_scvi_does_not_have_raise_at_construction(dispersion, error)
         make_model(dispersion=dispersion)
 
 
-@pytest.mark.parametrize('dispersion', ['gene', 'gene-label', 'per-gene'])
-def test_dispersion_other_than_the_default_in_piano_mode_raises(tmp_path, dispersion):
-    # PIANO's model has its own dispersion: the setting is scVI mode's, and any other value (even one scVI mode may
-    # have later) raises PIANO's error at creation, naming the fix
-    with pytest.raises(ValueError, match="dispersion is for mode='scvi'.*'gene-batch'"):
-        Composer(make_adata(), dispersion=dispersion, categorical_covariate_keys=['batch'], memory_mode='CPU',
-                 batch_size=64, outdir=str(tmp_path))
-
-
-@pytest.mark.parametrize('mode, dispersion, expected', [('scvi', 'GENE', 'gene'), ('scvi', 'Gene-Batch', 'gene-batch'),
-                                                        ('piano', 'GENE-BATCH', 'gene-batch')])
-def test_dispersion_accepts_any_case(tmp_path, mode, dispersion, expected):
-    kwargs = {'batch_key': None, 'categorical_covariate_keys': ['batch']} if mode == 'piano' else {}
-    pianist = make_composer(tmp_path, mode=mode, dispersion=dispersion, **kwargs)
-    assert pianist.dispersion == expected
-
-
 def test_early_stopping_without_validation_cells_raises():
     # 5 cells: scVI's 90% split leaves none for validation, which early stopping scores
     model = make_model(adata=make_adata(n_cells=5))
     with pytest.raises(ValueError, match='validation'):
         train(model, early_stopping=True, batch_size=2)
     assert not model.is_trained
-
-
-def test_batch_key_in_piano_mode_warns(tmp_path):
-    with pytest.warns(UserWarning, match='batch_key'):
-        Composer(make_adata(), batch_key='batch', categorical_covariate_keys=['batch'], memory_mode='CPU', batch_size=64,
-                 outdir=str(tmp_path))
-
-
-def test_batch_key_in_piano_mode_warning_points_at_the_composer_call(tmp_path):
-    # Coverage: the warning names the user's Composer(...) line (here, in this file)
-    with pytest.warns(UserWarning, match='batch_key has no effect') as record:
-        Composer(make_adata(), batch_key='batch', categorical_covariate_keys=['batch'], memory_mode='CPU', batch_size=64,
-                 outdir=str(tmp_path))
-    assert [warning.filename for warning in record if 'batch_key has no effect' in str(warning.message)] == [__file__]
-
-
-def test_counterfactuals_not_available_in_scvi_mode(tmp_path):
-    pianist = make_composer(tmp_path)
-    pianist.run_pipeline()
-    with pytest.raises(NotImplementedError, match='scVI mode'):
-        pianist.get_counterfactual()
 
 
 def test_early_stopping_monitor_cannot_be_chosen_in_scvi_mode():
@@ -684,29 +635,8 @@ def test_compiled_gpu_training():
 # ---------------------------------------------------------------------------
 # train_size: scVI's training fraction, None (scVI's default split, the default) or a number in (0, 1]
 # ---------------------------------------------------------------------------
-def make_piano_mode_composer(tmp_path, **kwargs):
-    return Composer(make_adata(), categorical_covariate_keys=['batch'], memory_mode='CPU', batch_size=64,
-                    outdir=str(tmp_path), **kwargs)
-
-
 def test_train_size_is_none_by_default():
     assert make_model().settings['train_size'] is None
-
-
-@pytest.mark.parametrize('train_size, expected', [(0.8, (160, 40)), (np.float32(0.8), (161, 39))])
-def test_trains_on_the_split_of_train_size(tmp_path, train_size, expected):
-    # np.float32(0.8) is stored as the Python float 0.800000011920929, so it trains on 161 cells, as in scvi-tools
-    pianist = make_composer(tmp_path, train_size=train_size, random_seed=3)
-    pianist.run_pipeline()
-    train, validation = pianist.train_indices, pianist.validation_indices
-    assert (len(train), len(validation)) == expected
-    assert sorted(np.concatenate([train, validation]).tolist()) == list(range(N_CELLS))
-
-
-@pytest.mark.parametrize('train_size', [1, np.int64(1), 0.8, np.float32(0.8)])
-def test_train_size_numbers_are_stored_as_floats(tmp_path, train_size):
-    pianist = make_composer(tmp_path, train_size=train_size)
-    assert type(pianist.train_size) is float and pianist.train_size == float(train_size)
 
 
 @pytest.mark.parametrize('train_size', [
@@ -725,27 +655,6 @@ def test_invalid_train_size_raises(train_size):
 def test_invalid_train_size_error_shows_the_value(train_size):
     with pytest.raises(ValueError, match=rf'train_size.*{train_size}'):
         train(make_model(), train_size=train_size)
-
-
-def test_train_size_in_piano_mode_raises(tmp_path):
-    # PIANO mode trains on all cells and holds none out for validation
-    with pytest.raises(ValueError, match=r"train_size.*mode='scvi'"):
-        make_piano_mode_composer(tmp_path, train_size=0.8)
-
-
-@pytest.mark.parametrize('kwargs', [{'early_stopping': True}, {'checkpoint_epochs': [1]}])
-def test_train_size_without_validation_cells_raises(tmp_path, kwargs):
-    # train_size=1.0 leaves no validation cells of 200, which early stopping and checkpoint_epochs score
-    with pytest.raises(ValueError, match='train_size'):
-        make_composer(tmp_path, train_size=1.0, **kwargs)
-
-
-def test_train_size_leaving_a_one_cell_minibatch_raises(tmp_path):
-    # 0.5 of 129 cells gives 65 training cells, minibatches of 64 and 1: scvi-tools 1.4.2 fails in its first training
-    # step on such a split (batch normalization on one cell), so piano raises at creation
-    with pytest.raises(ValueError) as error:
-        make_composer(tmp_path, adata=make_adata(n_cells=129), train_size=0.5, batch_size=64, drop_last=False)
-    assert 'train_size' in str(error.value) and 'batch_size' in str(error.value)
 
 
 def test_train_size_one_cell_check_lets_drop_last_drop_it():
@@ -773,13 +682,6 @@ def test_no_batches_error_in_scvi_mode_names_train_size():
 # ---------------------------------------------------------------------------
 # Where scVI mode's rules and the training plans are imported from
 # ---------------------------------------------------------------------------
-def test_scvi_defaults_stay_importable_from_the_composer_module():
-    # The Composer's signature comment cites this path for scVI mode's defaults
-    from piano.core.config import SCVI_DEFAULTS as config_defaults
-    from piano.utils.composer import SCVI_DEFAULTS
-    assert SCVI_DEFAULTS == config_defaults
-
-
 @pytest.mark.parametrize('module', ['piano.utils.scvi_mode', 'piano.utils.training_plans'])
 def test_old_training_module_paths_are_gone(module):
     with pytest.raises(ModuleNotFoundError):

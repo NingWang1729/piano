@@ -225,7 +225,7 @@ SCVI_ONLY = ('exact', 'dispersion', 'train_size')
 # scvi-tools' names, which the view never shows (it shows the field names), and the settings no class takes
 SCVI_TOOLS_NAMES = ('n_latent', 'gene_likelihood', 'max_kl_weight', 'min_kl_weight', 'n_epochs_kl_warmup',
                     'early_stopping_patience', 'early_stopping_min_delta')
-NOT_TAKEN = ('mode', 'unlabeled', 'run_name', 'outdir')
+NOT_TAKEN = ('mode', 'outdir')
 
 
 def constructor_part(model_class, settings):

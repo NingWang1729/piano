@@ -42,7 +42,6 @@ from scipy.sparse import csr_matrix, hstack
 
 import piano
 import piano.model
-from piano import Composer
 from piano.core import model_state, trainer
 
 # Above 512, PIANO's default batch size, in case construction checks the epoch against train()'s default batch size
@@ -502,7 +501,7 @@ def add_a_setting(values):
 
 def drop_a_setting(values):
     """Drop a setting this version needs, as a save of a version without it would lack it."""
-    del values['config']['data']['unlabeled']
+    del values['config']['data']['copy_adata']
 
 
 @pytest.mark.parametrize('edit', [add_a_setting, drop_a_setting])
@@ -777,7 +776,7 @@ def training_result_with_split(train_indices, validation_indices, n_obs):
     """Return a TrainingResult of one epoch with the given split, as a training call would leave it."""
     return trainer.TrainingResult(
         best_epoch=1, history=None, train_indices=np.asarray(train_indices),
-        validation_indices=np.asarray(validation_indices), n_obs=n_obs, checkpoint_path=None,
+        validation_indices=np.asarray(validation_indices), n_obs=n_obs,
     )
 
 
@@ -1251,7 +1250,7 @@ def test_load_leaves_the_anndata_unchanged(tmp_path, class_name):
 
 @pytest.mark.parametrize('class_name, kwargs', MODELS)
 def test_load_without_an_anndata_needs_one_for_latents(tmp_path, class_name, kwargs):
-    # Without save_anndata the folder holds no cells, so latents need an AnnData, as for a loaded Composer; the model
+    # Without save_anndata the folder holds no cells, so latents need an AnnData; the model
     # itself loads, with its trained state
     adata = make_adata()
     model = make_trained_model(class_name, adata, **kwargs)
@@ -1578,26 +1577,3 @@ def test_model_trained_on_a_gpu_loads_without_one(tmp_path, class_name, kwargs):
 
     assert 'DEVICE cpu' in stdout
     np.testing.assert_allclose(np.load(tmp_path / 'latent.npy'), latent, rtol=1e-4, atol=1e-4)
-
-
-# ---------------------------------------------------------------------------
-# Composer pickles stay supported next to the model folders (coverage: these pass before the model classes exist)
-# ---------------------------------------------------------------------------
-def train_composer(tmp_path, adata):
-    """A Composer trained for one epoch on the CPU, its checkpoints under tmp_path."""
-    pianist = Composer(adata, memory_mode='CPU', compile_model=False, categorical_covariate_keys=['batch'],
-                       max_epochs=1, batch_size=64, early_stopping=False, deterministic=False,
-                       outdir=str(tmp_path / 'results'))
-    pianist.run_pipeline()
-    return pianist
-
-
-def test_composer_pickle_round_trip_still_works(tmp_path):
-    adata = make_adata()
-    pianist = train_composer(tmp_path, adata)
-    pianist.save(tmp_path / 'pianist.pkl')
-
-    loaded = Composer.load(tmp_path / 'pianist.pkl')
-
-    np.testing.assert_allclose(loaded.get_latent_representation(adata), pianist.get_latent_representation(adata),
-                               rtol=1e-5, atol=1e-5)
