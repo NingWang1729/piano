@@ -343,3 +343,63 @@ def test_covariate_keys_as_an_index_or_array_must_be_columns(make_model, make_ke
     # Converted keys are checked as given ones: a missing column raises naming it
     with pytest.raises(ValueError, match='no_such_column'):
         make_model(categorical_covariate_keys=make_keys(['cell_type', 'no_such_column']))
+
+
+# ---------------------------------------------------------------------------
+# True/false arguments must be True or False (numpy's bools are taken)
+# ---------------------------------------------------------------------------
+# Values that are no bool: a str that reads as false but is true, and the integers 0 and 1
+NOT_BOOLS = ['False', 0, 1]
+
+
+@pytest.mark.parametrize('value', NOT_BOOLS)
+@pytest.mark.parametrize('make_model, name', [
+    (make_scvi_model, 'exact'), (make_scvi_model, 'compile_model'), (make_scvi_model, 'deterministic'),
+    (make_scvi_model, 'use_observed_lib_size'), (make_piano_model, 'adversarial'),
+    (make_piano_model, 'compile_model'), (make_piano_model, 'deterministic'),
+])
+def test_model_class_argument_that_is_no_bool_raises(make_model, name, value):
+    # Before, 'False' for exact trained exactly, and the str or integer was read by its truth value elsewhere
+    with pytest.raises(ValueError, match=f'{name} must be True or False'):
+        make_model(**{name: value})
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_deterministic_none_is_still_taken_as_false(make_model):
+    assert make_model(deterministic=None).settings['deterministic'] is False
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('value', NOT_BOOLS)
+def test_early_stopping_that_is_no_bool_raises_before_training(make_model, value):
+    assert_train_raises_before_training(make_model(), 'early_stopping must be True or False', early_stopping=value)
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_numpy_bools_are_taken_as_bools(make_model):
+    # Before, copy_adata, shuffle, drop_last and show_minibatch_progress refused numpy's bools
+    model = make_model(deterministic=np.False_, compile_model=np.False_, copy_adata=np.False_)
+    assert model.settings['deterministic'] is False
+    assert model.settings['compile_model'] is False
+    assert model.settings['copy_adata'] is False
+    model.train(**SMALL_TRAINING, early_stopping=np.False_, shuffle=np.True_, drop_last=np.False_,
+                show_minibatch_progress=np.False_)
+    assert model.is_trained
+    assert model.settings['early_stopping'] is False
+    assert model.settings['shuffle'] is True
+    assert model.settings['drop_last'] is False
+
+
+@pytest.mark.parametrize('value', NOT_BOOLS)
+@pytest.mark.parametrize('name', ['give_mean', 'return_dist'])
+def test_latent_argument_that_is_no_bool_raises(name, value):
+    with pytest.raises(ValueError, match=f'{name} must be True or False'):
+        make_scvi_model().get_latent_representation(**{name: value})
+
+
+@pytest.mark.parametrize('value', NOT_BOOLS)
+@pytest.mark.parametrize('name', ['overwrite', 'save_anndata'])
+def test_save_argument_that_is_no_bool_raises_and_writes_nothing(name, value, tmp_path):
+    with pytest.raises(ValueError, match=f'{name} must be True or False'):
+        make_scvi_model().save(tmp_path / 'model', **{name: value})
+    assert not (tmp_path / 'model').exists()

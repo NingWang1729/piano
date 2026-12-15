@@ -33,6 +33,7 @@ the same code, with the same messages. Checks that need the AnnDatas (columns, c
 """
 
 import dataclasses
+import functools
 import numbers
 import os
 import warnings
@@ -309,9 +310,16 @@ def _check_checkpoint_epochs(checkpoint_epochs, max_epochs):
         raise ValueError(f"checkpoint_epochs must not repeat an epoch: {shown!r}")
 
 
-def check_is_bool(name, value):
-    """Raise if the setting name is not a bool (e.g. the string 'False', which would count as true)."""
-    if not isinstance(value, bool):
+def validate_bool(name, value, allow_none=False):
+    """
+    Raise a ValueError naming name unless value is True or False.
+
+    numpy's bools are taken. Other values are refused, such as the str 'False', which would count as true, or 0 and 1.
+    With allow_none, None is taken too, as the setting's default.
+    """
+    if value is None and allow_none:
+        return
+    if not isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} must be True or False, not {value!r}")
 
 
@@ -459,10 +467,24 @@ def check_covariate_kinds(batch_key, categorical_keys, continuous_keys, sparse_p
 # (_validate_values); the model classes check the arguments a user types against the same rules, under the typed names
 # (validate_setting)
 # ---------------------------------------------------------------------------
-MODEL_VALUE_RULES = {}
-DATA_VALUE_RULES = {'batch_key': validate_column_name}
-TRAINING_VALUE_RULES = {'max_epochs': _check_max_epochs, 'n_annealing_epochs': _check_annealing_epochs}
-OUTPUT_VALUE_RULES = {}
+MODEL_VALUE_RULES = {
+    'exact': validate_bool,
+    # None until build_config fills in the mode's default
+    'adversarial': functools.partial(validate_bool, allow_none=True),
+}
+DATA_VALUE_RULES = {
+    'batch_key': validate_column_name,
+    'copy_adata': validate_bool, 'shuffle': validate_bool, 'drop_last': validate_bool,
+}
+TRAINING_VALUE_RULES = {
+    'max_epochs': _check_max_epochs, 'n_annealing_epochs': _check_annealing_epochs, 'early_stopping': validate_bool,
+    # None: the mode's default (compile_model) or False (deterministic)
+    'compile_model': functools.partial(validate_bool, allow_none=True),
+    'deterministic': functools.partial(validate_bool, allow_none=True),
+}
+OUTPUT_VALUE_RULES = {
+    'print_epoch_lines': validate_bool, 'show_minibatch_progress': validate_bool, 'print_notes': validate_bool,
+}
 # The rules that also give a setting's canonical value, which the group stores (_store_canonical_group_values)
 DATA_CANONICAL_RULES = {
     'categorical_covariate_keys': canonical_covariate_keys, 'continuous_covariate_keys': canonical_covariate_keys,
@@ -635,10 +657,10 @@ class TrainingConfig:
     early_stopping_monitor: str | None = None
 
     def __post_init__(self):
+        _validate_values(self, TRAINING_VALUE_RULES)
         # None means not requested, the same as False, and is stored as False
         if self.deterministic is None:
             object.__setattr__(self, 'deterministic', False)
-        _validate_values(self, TRAINING_VALUE_RULES)
         object.__setattr__(self, 'matmul_precision', canonical_matmul_precision(self.matmul_precision))
         _store_builtins(self)
 
@@ -665,8 +687,6 @@ class OutputConfig:
 
     def __post_init__(self):
         _validate_values(self, OUTPUT_VALUE_RULES)
-        for name in ('print_epoch_lines', 'show_minibatch_progress', 'print_notes'):
-            check_is_bool(name, getattr(self, name))
         if self.outdir is not None:
             object.__setattr__(self, 'outdir', os.fspath(self.outdir))
         _store_builtins(self)

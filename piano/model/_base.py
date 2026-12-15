@@ -43,7 +43,7 @@ from piano.core.adata_checks import (
 )
 from piano.core.config import (
     DATA_CANONICAL_RULES, DEFAULTS_BY_IMPLEMENTATION, GROUPS, Config, build_config, canonical_memory_mode,
-    check_is_bool, implementation_name, validate_setting, warn_creation_notes,
+    implementation_name, validate_bool, validate_setting, warn_creation_notes,
 )
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, check_cpp_compiler, check_cuda_device_exists,
@@ -471,7 +471,6 @@ class _VAEModel:
         """
         # The settings both classes take that no core check covers, before any data are read
         _check_network_constants(model_settings)
-        check_is_bool('copy_adata', model_settings['copy_adata'])
         adatas = checked_adata_list(adata)
         self._adata = adata
         self._init_args = init_args
@@ -659,7 +658,7 @@ class _VAEModel:
         _check_datasplitter_kwargs(datasplitter_kwargs)
         _check_plan_kwargs_is_dict(plan_kwargs)
         show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
-        check_is_bool('show_minibatch_progress', show_minibatch_progress)
+        validate_bool('show_minibatch_progress', show_minibatch_progress)
         self._check_loader_arguments(shuffle, drop_last)
         self._check_shuffle_fits_sampling(shuffle)
         self._check_progress_settings_agree(show_minibatch_progress, show_training_output)
@@ -718,10 +717,9 @@ class _VAEModel:
 
     @staticmethod
     def _check_loader_arguments(shuffle, drop_last):
-        """Raise a ValueError unless shuffle is a bool and drop_last is a bool or None."""
-        check_is_bool('shuffle', shuffle)
-        if drop_last is not None:
-            check_is_bool('drop_last', drop_last)
+        """Raise a ValueError unless shuffle is a bool and drop_last is a bool or None (the mode's default)."""
+        validate_bool('shuffle', shuffle)
+        validate_bool('drop_last', drop_last, allow_none=True)
 
     def _check_shuffle_fits_sampling(self, shuffle):
         """Raise a ValueError if shuffle=False comes with stratified sampling, which then repeats the same cells."""
@@ -957,6 +955,8 @@ class _VAEModel:
             for adata=None), and a model with sparse continuous covariates reads only in 'SparseCPU'. A PIANO
             extension.
         """
+        validate_bool('give_mean', give_mean)
+        validate_bool('return_dist', return_dist)
         if return_dist:
             raise NotImplementedError("return_dist=True is not supported yet: leave return_dist=False")
         check_mc_samples(mc_samples)
@@ -1088,6 +1088,8 @@ class _VAEModel:
         :raises ValueError: if the model holds a value that load() could not read back, such as a pandas Timestamp among
             a sparse continuous covariate's categories. Nothing is written then.
         """
+        validate_bool('overwrite', overwrite)
+        validate_bool('save_anndata', save_anndata)
         prefix = prefix or ''
         _files.check_prefix(prefix)
         if save_anndata:

@@ -191,6 +191,29 @@ def test_sparse_pair_category_column_may_be_a_categorical_covariate():
     small_config(memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('batch', 'score')])
 
 
+# The settings each value rule covers, and the values it takes besides its own kind, by kind of rule. Each table's rows
+# are checked the same way: a wrong value raises naming the setting, and the boundary values (None included where the
+# setting takes it) build
+BOOL_SETTINGS = {
+    'exact': (), 'adversarial': (None,), 'early_stopping': (), 'compile_model': (None,), 'deterministic': (None,),
+    'print_epoch_lines': (), 'show_minibatch_progress': (), 'print_notes': (), 'copy_adata': (), 'shuffle': (),
+    'drop_last': (),
+}
+
+
+@pytest.mark.parametrize('value', ['False', 0, 1])
+@pytest.mark.parametrize('name', BOOL_SETTINGS)
+def test_bool_setting_that_is_no_bool_raises_naming_the_setting(name, value):
+    with pytest.raises(ValueError, match=f'{name} must be True or False'):
+        small_config(**{name: value})
+
+
+@pytest.mark.parametrize('name', BOOL_SETTINGS)
+def test_bool_setting_takes_bools_and_its_none(name):
+    for value in (False, np.False_, *BOOL_SETTINGS[name]):
+        small_config(**{name: value})
+
+
 def test_sparse_covariate_pairs_read_back_from_json_lists_as_tuples():
     from piano.core.config import Config
 

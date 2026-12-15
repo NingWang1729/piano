@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from piano._warnings import warn
+from piano.core.config import validate_bool
 from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
 from piano.model._base import (
     _VAEModel, _settings_from_constructor_arguments, _validate_constructor_arguments, _with_canonical_covariate_keys,
@@ -155,6 +156,7 @@ class SCVI(_VAEModel):
         if size_factor_key is not None:
             raise NotImplementedError("size_factor_key is not supported yet: the library size is each cell's total "
                                       "count")
+        validate_bool('use_observed_lib_size', use_observed_lib_size)
         if not use_observed_lib_size:
             raise NotImplementedError("use_observed_lib_size=False is not supported yet: leave it True")
         if latent_distribution == 'ln':
