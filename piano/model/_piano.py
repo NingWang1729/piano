@@ -65,7 +65,7 @@ class PIANO(_VAEModel):
     accepted:
 
         piano.settings.seed = 0
-        model = piano.model.PIANO(adata, layer='counts', batch_key='batch', categorical_covariate_keys=['donor'])
+        model = piano.model.PIANO(adata, layer='counts', categorical_covariate_keys=['batch', 'donor'])
         model.train()
         adata.obsm['X_PIANO'] = model.get_latent_representation()
 
@@ -75,11 +75,11 @@ class PIANO(_VAEModel):
     epochs, its learning rate and KL schedule, no early stopping). For larger datasets such as whole-brain integrations,
     n_layers=4, n_hidden=512 is recommended.
 
-    batch_key is the first categorical covariate, before categorical_covariate_keys; PIANO treats every categorical
-    covariate alike (each goes to the decoder, and the adversary predicts each). Seeding, side effects and the shared
-    PIANO extensions (memory_mode, num_workers, compile_model, matmul_precision, deterministic, random_seed) are as in
-    piano.model.SCVI: nothing is written into the AnnData and no files are written. history is None: PIANO's training
-    keeps no per-epoch metrics.
+    batch_key, accepted for scripts written for scVI, becomes the first categorical covariate, before
+    categorical_covariate_keys; PIANO treats every categorical covariate alike (each goes to the decoder, and the
+    adversary predicts each). Seeding, side effects and the shared PIANO extensions (memory_mode, num_workers,
+    compile_model, matmul_precision, deterministic, random_seed) are as in piano.model.SCVI: nothing is written into the
+    AnnData and no files are written. history is None: PIANO's training keeps no per-epoch metrics.
 
     A cell whose value of batch_key or of a categorical covariate is 'Unknown' (this exact string, case-sensitive) has
     no label for that covariate: the covariate is all zeros for it. A missing value (NaN, None, pd.NA) is encoded the
@@ -87,8 +87,9 @@ class PIANO(_VAEModel):
 
     :param adata: An AnnData with raw counts, or a list of AnnDatas with the same genes.
     :param layer: The layer holding the raw counts; None: X.
-    :param batch_key: The batch column of obs, used as the first categorical covariate; None: none. Also listed in
-        categorical_covariate_keys, it is used once, first, with a warning.
+    :param batch_key: Accepted for scripts written for scVI: the batch column of obs, which becomes the first
+        categorical covariate; None: none. Also listed in categorical_covariate_keys, it is used once, first, with a
+        warning.
     :param categorical_covariate_keys: Other categorical covariates (obs columns). 'Unknown' and missing values: no
         label, see above.
     :param continuous_covariate_keys: Continuous covariates (obs columns).

@@ -356,15 +356,15 @@ def test_unlabeled_python_blocks_parse():
         ast.parse(block)
 
 
-def test_piano_example_drops_only_what_piano_does_not_take():
-    # The PIANO swap-in is the SCVI one with the arguments piano.model.PIANO does not have left out: every keyword it
-    # keeps has the SCVI example's value, and every one it drops is not a PIANO parameter
+def test_piano_example_takes_the_batch_as_a_categorical_covariate():
+    # PIANO treats every categorical covariate alike, so its swap-in passes scVI's batch_key as the first categorical
+    # covariate, not as batch_key; every other keyword has the SCVI example's value
     scvi_keywords = keywords_of(example('# piano.model.SCVI'), 'piano.model.SCVI')
     piano_keywords = keywords_of(example('# piano.model.PIANO'), 'piano.model.PIANO')
-    assert piano_keywords == {key: scvi_keywords[key] for key in piano_keywords if key in scvi_keywords}
-    assert set(piano_keywords) <= set(scvi_keywords)
-    piano_parameters = inspect.signature(model_class('PIANO')).parameters
-    assert not [key for key in set(scvi_keywords) - set(piano_keywords) if key in piano_parameters]
+    covariates = [scvi_keywords.pop('batch_key'), *scvi_keywords.pop('categorical_covariate_keys', [])]
+
+    assert piano_keywords.pop('categorical_covariate_keys') == covariates
+    assert piano_keywords == scvi_keywords
 
 
 def test_piano_example_trains_with_the_same_call():
