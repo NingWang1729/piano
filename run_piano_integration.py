@@ -3,7 +3,8 @@ Integrate single-cell datasets with PIANO: an example script to copy and edit.
 
 It reads raw counts from .h5ad files, selects highly variable genes, trains piano.model.PIANO (--mode piano) or
 piano.model.SCVI (--mode scvi), and writes into --outdir: the trained model (model/), its checkpoints (checkpoints/),
-the latent representation of every cell (latents.h5ad, obs and latents without counts) and UMAP plots (figures/).
+the latent representation of every cell (latents.h5ad, obs and latents without counts), UMAP plots (figures/) and,
+with --counterfactual in PIANO mode, every cell's batch-corrected expected counts (counterfactuals.h5ad).
 Only the essentials are flags; every other setting is a keyword argument below, to edit in your copy. For every
 setting as a flag, and piano's full pipeline (validation data, counterfactual plots, benchmarking), use
 `python -m piano --help`.
@@ -24,12 +25,64 @@ import scanpy as sc
 import piano
 
 
+# The script's steps; the helpers they call follow below, in the order main() calls them
+def main():
+    args = parse_args()
+    # The seed of every model created afterwards; 0 is already the default
+    piano.settings.seed = 0
+
+    # Read the data. For data larger than memory, read with backed='r' and pass memory_mode='backed' to the model.
+    # .zarr files are read with anndata.read_zarr
+    adatas = [ad.read_h5ad(path) for path in args.adata_train_list]
+    # Each column once, so a missing one is named once
+    columns = list(dict.fromkeys(given_columns(args.batch_key, args.hvg_batch_key) + args.categorical_covariate_keys
+                                 + args.umap_labels))
+    check_obs_columns(adatas, args.adata_train_list, columns)
+
+    # The script chooses the genes here, before training: the model trains on all genes it is given. Select 4096 highly
+    # variable genes jointly across the files, without concatenating them, ranked within the batches of
+    # --hvg_batch_key (None: across all cells), and keep only those. Backed files cannot be subset in place: pass
+    # subset=False, then give the model the views adata[:, adata.var['highly_variable']]. For a curated gene list, pass
+    # genes=piano.read_gene_set_genes(...). For a targeted panel of a few hundred genes, skip this step
+    piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key=args.hvg_batch_key, subset=True)
+
+    # Train, and save the model: load it with piano.model.PIANO.load or piano.model.SCVI.load
+    os.makedirs(args.outdir, exist_ok=True)
+    if args.mode == 'piano':
+        model = train_piano(adatas, args.categorical_covariate_keys, args.max_epochs, args.outdir)
+    else:
+        model = train_scvi(adatas, args.batch_key, args.categorical_covariate_keys, args.max_epochs, args.outdir)
+    model.save(f'{args.outdir}/model', overwrite=True)
+
+    # The latent representation of every training cell, in the order of the files
+    obsm_key = 'X_PIANO' if args.mode == 'piano' else 'X_scVI'
+    latent_adata = build_latents(adatas, model.get_latent_representation(), obsm_key)
+    # Latents of other cells with the same genes and obs columns:
+    # query_latents = model.get_latent_representation(query_adata)
+
+    # --counterfactual (PIANO mode): every training cell's batch-corrected expected counts, by the model's genes.
+    # Opt-in, as they are a dense cells x genes array: about 16 GB for 1M cells x 4096 genes, freed before the UMAP
+    if args.counterfactual:
+        write_counterfactuals(model, latent_adata.obs, adatas[0].var.loc[model.var_names], args.outdir)
+
+    # UMAP of the latents. rapids_singlecell computes the neighbors and UMAP on a GPU, faster:
+    # import rapids_singlecell as rsc
+    # rsc.pp.neighbors(latent_adata, use_rep=obsm_key)
+    # rsc.tl.umap(latent_adata)
+    sc.pp.neighbors(latent_adata, use_rep=obsm_key)
+    sc.tl.umap(latent_adata)
+    # plot_umaps draws the cells in a random order from numpy's global generator: seeded, the plots are reproducible
+    np.random.seed(0)
+    piano.plot_umaps(latent_adata, umap_labels=args.umap_labels, outdir=f'{args.outdir}/figures', umap_key='X_umap')
+    latent_adata.write_h5ad(f'{args.outdir}/latents.h5ad')
+
+
 def parse_args():
     """
     Return the command line's essentials, with the UMAP labels filled in.
 
-    Stop with a usage error for --batch_key in PIANO mode or also listed as a covariate in scVI mode, or when there is
-    nothing to color the UMAPs by.
+    Stop with a usage error for --batch_key in PIANO mode or also listed as a covariate in scVI mode, for
+    --counterfactual in scVI mode, or when there is nothing to color the UMAPs by.
     """
     parser = argparse.ArgumentParser(description="Integrate .h5ad files of raw counts with PIANO or scVI")
     parser.add_argument('--adata_train_list', nargs='+', required=True,
@@ -52,6 +105,11 @@ def parse_args():
     parser.add_argument('--umap_labels', nargs='+', default=None,
                         help="The obs columns to color the UMAPs by. Default: --batch_key and "
                              "--categorical_covariate_keys")
+    parser.add_argument('--counterfactual', action='store_true',
+                        help="PIANO mode only: also write every cell's batch-corrected expected counts "
+                             "(covariates='marginal') to counterfactuals.h5ad, a dense cells x genes array: about "
+                             "16 GB for 1M cells x 4096 genes. Continuous covariates are used as given: normalize "
+                             "them beforehand")
     args = parser.parse_args()
     if args.mode == 'piano' and args.batch_key is not None:
         parser.error("--batch_key is scVI's batch, for --mode scvi only: in PIANO mode, list the batch in "
@@ -59,6 +117,8 @@ def parse_args():
     if args.mode == 'scvi' and args.batch_key in args.categorical_covariate_keys:
         parser.error(f"--batch_key {args.batch_key} is scVI's batch already: leave it out of "
                      "--categorical_covariate_keys")
+    if args.mode == 'scvi' and args.counterfactual:
+        parser.error("--counterfactual needs --mode piano")
     if args.umap_labels is None:
         # dict.fromkeys drops a column listed twice, keeping the order, so each is plotted once
         args.umap_labels = list(dict.fromkeys(given_columns(args.batch_key) + args.categorical_covariate_keys))
@@ -171,52 +231,15 @@ def build_latents(adatas, latents, obsm_key):
     return latent_adata
 
 
-def main():
-    args = parse_args()
-    # The seed of every model created afterwards; 0 is already the default
-    piano.settings.seed = 0
-
-    # Read the data. For data larger than memory, read with backed='r' and pass memory_mode='backed' to the model.
-    # .zarr files are read with anndata.read_zarr
-    adatas = [ad.read_h5ad(path) for path in args.adata_train_list]
-    # Each column once, so a missing one is named once
-    columns = list(dict.fromkeys(given_columns(args.batch_key, args.hvg_batch_key) + args.categorical_covariate_keys
-                                 + args.umap_labels))
-    check_obs_columns(adatas, args.adata_train_list, columns)
-
-    # The script chooses the genes here, before training: the model trains on all genes it is given. Select 4096 highly
-    # variable genes jointly across the files, without concatenating them, ranked within the batches of
-    # --hvg_batch_key (None: across all cells), and keep only those. Backed files cannot be subset in place: pass
-    # subset=False, then give the model the views adata[:, adata.var['highly_variable']]. For a curated gene list, pass
-    # genes=piano.read_gene_set_genes(...). For a targeted panel of a few hundred genes, skip this step
-    piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key=args.hvg_batch_key, subset=True)
-
-    # Train, and save the model: load it with piano.model.PIANO.load or piano.model.SCVI.load
-    os.makedirs(args.outdir, exist_ok=True)
-    if args.mode == 'piano':
-        model = train_piano(adatas, args.categorical_covariate_keys, args.max_epochs, args.outdir)
-    else:
-        model = train_scvi(adatas, args.batch_key, args.categorical_covariate_keys, args.max_epochs, args.outdir)
-    model.save(f'{args.outdir}/model', overwrite=True)
-
-    # The latent representation of every training cell, in the order of the files
-    obsm_key = 'X_PIANO' if args.mode == 'piano' else 'X_scVI'
-    latent_adata = build_latents(adatas, model.get_latent_representation(), obsm_key)
-    # Latents of other cells with the same genes and obs columns:
-    # query_latents = model.get_latent_representation(query_adata)
-    # PIANO mode's batch-corrected expected counts of the training cells (cells x genes):
-    # corrected_counts = model.get_counterfactual()
-
-    # UMAP of the latents. rapids_singlecell computes the neighbors and UMAP on a GPU, faster:
-    # import rapids_singlecell as rsc
-    # rsc.pp.neighbors(latent_adata, use_rep=obsm_key)
-    # rsc.tl.umap(latent_adata)
-    sc.pp.neighbors(latent_adata, use_rep=obsm_key)
-    sc.tl.umap(latent_adata)
-    # plot_umaps draws the cells in a random order from numpy's global generator: seeded, the plots are reproducible
-    np.random.seed(0)
-    piano.plot_umaps(latent_adata, umap_labels=args.umap_labels, outdir=f'{args.outdir}/figures', umap_key='X_umap')
-    latent_adata.write_h5ad(f'{args.outdir}/latents.h5ad')
+def write_counterfactuals(model, obs, var, outdir):
+    """Write every training cell's batch-corrected expected counts to counterfactuals.h5ad, in its layer 'marginal'."""
+    # Each cell's expected counts, in the order of the files, decoded from its latents with covariates='marginal', which
+    # averages each categorical covariate over its labels. Continuous covariates are used as given: normalize them
+    # beforehand. A dict sets the covariates it names for every cell and keeps each cell's own others (name its layer
+    # yourself: a label such as 'L2/3 IT' cannot name an h5ad layer):
+    # counts = model.get_counterfactual(covariates={'batch': 'a'})
+    counterfactuals = ad.AnnData(obs=obs, var=var, layers={'marginal': model.get_counterfactual(covariates='marginal')})
+    counterfactuals.write_h5ad(f'{outdir}/counterfactuals.h5ad')
 
 
 if __name__ == '__main__':

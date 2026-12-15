@@ -18,9 +18,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Tests of the example script run_piano_integration.py, which users copy and edit: it uses only piano's public API
 # (import piano, then names from piano.__all__ and piano.model.__all__), importing it runs nothing, and it runs end to
-# end in both modes, writing the model, checkpoints, latents and plots into --outdir. The end-to-end runs use a copy of
-# the script with its size keywords shrunk (as the README examples' tests do), in a subprocess on the CPU; each takes
-# tens of seconds, most of it importing scanpy, UMAP and numba. Files go to pytest's tmp_path.
+# end in both modes, writing the model, checkpoints, latents and plots (and with --counterfactual in PIANO mode the
+# counterfactual counts) into --outdir. The end-to-end runs use a copy of the script with its size keywords shrunk (as
+# the README examples' tests do), in a subprocess on the CPU; each takes tens of seconds, most of it importing scanpy,
+# UMAP and numba. Files go to pytest's tmp_path.
 
 import ast
 import collections
@@ -67,9 +68,11 @@ FORBIDDEN_NAMES = {'getattr', 'vars', 'importlib', '__import__', 'exec', 'eval',
 MODEL_CLASSES = {'piano': piano.model.PIANO, 'scvi': piano.model.SCVI}
 OBSM_KEYS = {'piano': 'X_PIANO', 'scvi': 'X_scVI'}
 # The covariates of each mode's run. In PIANO mode the batch is a categorical covariate like any other, and the UMAP
-# labels are left out, so they default to the covariates; in scVI mode the batch is scVI's batch, and the labels given
+# labels are left out, so they default to the covariates; in scVI mode the batch is scVI's batch, and the labels given;
+# the PIANO run also writes the counterfactual counts (--counterfactual, PIANO mode only)
+PIANO_ARGS = ['--categorical_covariate_keys', 'batch', 'cell_type', '--hvg_batch_key', 'batch']
 MODE_ARGS = {
-    'piano': ['--categorical_covariate_keys', 'batch', 'cell_type', '--hvg_batch_key', 'batch'],
+    'piano': [*PIANO_ARGS, '--counterfactual'],
     'scvi': ['--batch_key', 'batch', '--categorical_covariate_keys', 'cell_type', '--umap_labels', 'batch'],
 }
 # The model settings these arguments must reach, by the settings view's names (PIANO has no batch_key setting)
@@ -314,8 +317,20 @@ def test_batch_key_also_a_covariate_in_scvi_mode_is_a_usage_error(tmp_path):
     assert not (tmp_path / 'out').exists()
 
 
+def test_counterfactual_in_scvi_mode_is_a_usage_error(tmp_path):
+    # The counterfactual counts are PIANO's: the error comes before the (missing) file is read
+    args = ['--adata_train_list', str(tmp_path / 'missing.h5ad'), '--outdir', str(tmp_path / 'out'), '--mode', 'scvi',
+            '--batch_key', 'batch', '--counterfactual']
+    result = run_script(SCRIPT, args, timeout=600)
+
+    assert result.returncode == 2, result.stderr[-2000:]
+    assert 'usage:' in result.stderr
+    assert '--counterfactual needs --mode piano' in result.stderr
+    assert not (tmp_path / 'out').exists()
+
+
 def test_a_flag_the_script_does_not_take_is_a_usage_error(tmp_path):
-    # Settings beyond the seven flags are keywords to edit in the script; python -m piano takes them as flags
+    # Settings beyond the nine flags are keywords to edit in the script; python -m piano takes them as flags
     args = ['--adata_train_list', str(tmp_path / 'missing.h5ad'), '--outdir', str(tmp_path / 'out'),
             '--categorical_covariate_keys', 'batch', '--adata_valid', str(tmp_path / 'valid.h5ad')]
     result = run_script(SCRIPT, args, timeout=600)
@@ -484,3 +499,48 @@ def test_script_plots_each_label(script_run):
     figures = finished_outdir(script_run) / 'figures'
 
     assert sorted(path.name for path in figures.iterdir()) == EXPECTED_FIGURES[mode]
+
+
+def test_counterfactual_writes_every_cells_marginal_counts(script_run):
+    # PIANO mode with --counterfactual: every training cell, in the order and with the names of latents.h5ad, by the
+    # model's genes, with the batch-corrected counts (covariates='marginal') in one layer; no file in scVI mode
+    mode = script_run[0]
+    outdir = finished_outdir(script_run)
+    path = outdir / 'counterfactuals.h5ad'
+
+    assert path.is_file() == (mode == 'piano')
+    if mode == 'piano':
+        counterfactuals = ad.read_h5ad(path)
+        latents = ad.read_h5ad(outdir / 'latents.h5ad')
+        model = piano.model.PIANO.load(str(outdir / 'model'), accelerator='cpu')
+        assert counterfactuals.shape == (N_FILES * N_CELLS, TINY_SETTINGS['n_top_genes'])
+        assert list(counterfactuals.obs_names) == list(latents.obs_names)
+        assert {'batch', 'cell_type'} <= set(counterfactuals.obs)
+        assert list(counterfactuals.var_names) == list(model.var_names)
+        assert set(counterfactuals.layers) == {'marginal'}
+        assert np.all(counterfactuals.layers['marginal'] >= 0)
+
+
+def test_without_counterfactual_piano_mode_computes_no_counterfactuals(tmp_path, data_paths):
+    # The default: a fresh interpreter runs the shrunk script in PIANO mode with get_counterfactual replaced by a
+    # stand-in that stops the run, so the script finishes only if it never asks for counterfactual counts
+    outdir = tmp_path / 'outdir'
+    args = ['run_piano_integration.py', '--adata_train_list', *data_paths, '--outdir', str(outdir), '--max_epochs', '1',
+            *PIANO_ARGS]
+    code = f'''
+        import runpy, sys
+        import piano.model
+
+        def stop(*args, **kwargs):
+            raise RuntimeError('get_counterfactual was called')
+
+        piano.model.PIANO.get_counterfactual = stop
+        sys.argv = {args!r}
+        runpy.run_path({write_tiny_script(tmp_path)!r}, run_name='__main__')
+    '''
+    result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True,
+                            text=True, timeout=900, env=CPU_ENV)
+
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert (outdir / 'latents.h5ad').is_file()
+    assert not (outdir / 'counterfactuals.h5ad').exists()

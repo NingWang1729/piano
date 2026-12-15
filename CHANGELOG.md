@@ -194,6 +194,9 @@ leads with the model classes. In short (the detailed entries follow):
   epoch's minibatches, labeled with the epoch lines' `Epoch n/N`.
 - `notes=False` in `to_stored_csr`, `to_stored_dense` and the in-memory dataset classes of `piano.utils.data` leaves
   out their notes on how the counts are stored (warnings are still given); piano's model classes use it.
+- `run_piano_integration.py --counterfactual` (PIANO mode only, off by default) writes every cell's batch-corrected
+  expected counts (`get_counterfactual(covariates='marginal')`), a dense cells x genes array, to `counterfactuals.h5ad`
+  in `--outdir`.
 
 ### Changed
 
