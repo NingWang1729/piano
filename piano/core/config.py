@@ -515,6 +515,23 @@ def check_covariate_kinds(batch_key, categorical_keys, continuous_keys, sparse_p
                              "as one kind of covariate only, categorical or continuous")
 
 
+def canonical_output_folder(name, folder):
+    """
+    Return the folder for training files as a str, with a leading '~' expanded to the home folder, and None for None.
+
+    folder is a str or an os.PathLike, such as a pathlib.Path; None writes no files. The empty str and other values
+    raise a ValueError naming name.
+    """
+    if folder is None:
+        return None
+    if not isinstance(folder, (str, os.PathLike)):
+        raise ValueError(f"{name} must be a folder (a str or a path) or None, not {folder!r}")
+    folder = os.fspath(folder)
+    if folder == '':
+        raise ValueError(f"{name} must be a folder or None, not '': give a folder for the files, or None to write none")
+    return os.path.expanduser(folder)
+
+
 # ---------------------------------------------------------------------------
 # The value rules of each group's settings, by field name. Each rule takes the name its message shows and the value,
 # and raises for a value the setting cannot take. A group checks its own values first, before any rule that reads them
@@ -578,12 +595,13 @@ DATA_CANONICAL_RULES = {
     'categorical_covariate_keys': canonical_covariate_keys, 'continuous_covariate_keys': canonical_covariate_keys,
     'sparse_continuous_covariate_keys': canonical_sparse_covariate_pairs,
 }
+OUTPUT_CANONICAL_RULES = {'outdir': canonical_output_folder}
 # The settings whose rule is validate_number, which hold a float
 NUMBER_SETTINGS = tuple(name for rules in (MODEL_VALUE_RULES, TRAINING_VALUE_RULES) for name, rule in rules.items()
                         if getattr(rule, 'func', None) is validate_number)
 VALUE_RULES = {
     **MODEL_VALUE_RULES, **MODEL_CANONICAL_RULES, **DATA_VALUE_RULES, **DATA_CANONICAL_RULES, **TRAINING_VALUE_RULES,
-    **OUTPUT_VALUE_RULES,
+    **OUTPUT_VALUE_RULES, **OUTPUT_CANONICAL_RULES,
 }
 
 
@@ -817,8 +835,7 @@ class OutputConfig:
 
     def __post_init__(self):
         _validate_values(self, OUTPUT_VALUE_RULES)
-        if self.outdir is not None:
-            object.__setattr__(self, 'outdir', os.fspath(self.outdir))
+        _store_canonical_group_values(self, OUTPUT_CANONICAL_RULES)
         _store_builtins(self)
 
 

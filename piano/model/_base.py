@@ -587,8 +587,9 @@ class _VAEModel:
             keys NotImplementedError. None (default) gives none; another value that is no dict raises a ValueError.
         :param checkpoint_dir: PIANO extension: a folder for the weights of the last epoch (model_last.pt), the final
             model (model_checkpoint.pt), the genes (var_names.csv) and those of checkpoint_epochs (model_epochs=N.pt and
-            model_best.pt). None (default): no files at all. load_weights() reads each of these weights files back into
-            a model built with the same settings on the same genes.
+            model_best.pt). None (default): no files at all. A leading '~' is the home folder, and '' raises a
+            ValueError. load_weights() reads each of these weights files back into a model built with the same settings
+            on the same genes.
         :param checkpoint_epochs: PIANO extension: numbers of trained epochs after which to save the weights; needs
             checkpoint_dir.
         :param show_minibatch_progress: PIANO extension: True shows a progress bar over each epoch's minibatches, on

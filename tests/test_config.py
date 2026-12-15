@@ -318,6 +318,18 @@ def test_unknown_distribution_raises_naming_the_distributions(value, error):
         small_config(distribution=value)
 
 
+@pytest.mark.parametrize('value', ['', 5])
+def test_outdir_that_is_no_folder_raises_naming_outdir(value):
+    with pytest.raises(ValueError, match='outdir must be a folder'):
+        small_config(outdir=value)
+
+
+def test_outdir_under_home_is_expanded(monkeypatch, tmp_path):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    config, _ = small_config(outdir='~/results')
+    assert config.output.outdir == str(tmp_path / 'results')
+
+
 def test_sparse_covariate_pairs_read_back_from_json_lists_as_tuples():
     from piano.core.config import Config
 

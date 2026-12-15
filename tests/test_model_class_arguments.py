@@ -861,3 +861,32 @@ def test_load_takes_the_accelerator_in_any_case(tmp_path):
     loaded = piano.model.SCVI.load(tmp_path / 'model', adata=make_adata(), accelerator='CPU')
     assert loaded.device.type == 'cpu'
     np.testing.assert_array_equal(loaded.get_latent_representation(), model.get_latent_representation())
+
+
+# ---------------------------------------------------------------------------
+# checkpoint_dir: '~' is the home folder; the empty str raises naming None
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_empty_checkpoint_dir_raises_before_training_naming_none(make_model):
+    # Before, '' wrote the files into the working folder
+    assert_train_raises_before_training(make_model(), r'checkpoint_dir must be a folder or None', checkpoint_dir='')
+    model = make_model()
+    assert_error_names(lambda: model.train(**SMALL_TRAINING, checkpoint_dir=''), ValueError, 'checkpoint_dir must be',
+                       'outdir')
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_checkpoint_dir_that_is_no_folder_raises_before_training(make_model):
+    assert_train_raises_before_training(make_model(), r'checkpoint_dir must be a folder', checkpoint_dir=5)
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_checkpoint_dir_under_home_is_expanded(make_model, tmp_path, monkeypatch):
+    home, work = tmp_path / 'home', tmp_path / 'work'
+    home.mkdir()
+    work.mkdir()
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.chdir(work)
+    make_model().train(**SMALL_TRAINING, checkpoint_dir='~/results')
+    assert (home / 'results' / 'model_last.pt').is_file()
+    assert not (work / '~').exists()
