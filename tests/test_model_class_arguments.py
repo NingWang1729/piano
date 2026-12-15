@@ -575,6 +575,34 @@ def test_script_with_a_negative_learning_rate_stops_before_training(tmp_path, en
     assert_script_stops_before_training(tmp_path, entry_point, ['--lr', '-1'], 'lr must be a finite number above 0')
 
 
+@pytest.mark.parametrize('entry_point', ['piano'])
+@pytest.mark.parametrize('flags, message', [
+    (['--decoder_dropout_rate', '1'], r'--decoder_dropout_rate must be a number in \[0, 1\), not 1\.0'),
+    (['--min_kld_weight', '-1'], '--min_kld_weight must be a finite number of at least 0'),
+    (['--min_kl_weight', '-1'], '--min_kl_weight must be a finite number of at least 0'),
+    (['--n_latent', '0'], '--n_latent must be at least 1'),
+    (['--lr', 'nan'], '--lr must be a finite number above 0'),
+])
+def test_script_with_a_number_flag_out_of_range_stops_before_reading_data(tmp_path, entry_point, flags, message):
+    # The data file does not exist: the flag's usage error (exit code 2) comes before any data are read
+    from test_cli_scvi_mode import cli_args, run_cli
+
+    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
+    assert result.returncode == 2
+    assert re.search(message, result.stderr), result.stderr[-2000:]
+
+
+@pytest.mark.parametrize('entry_point', ['piano'])
+def test_script_with_an_unknown_early_stopping_monitor_stops_before_reading_data(tmp_path, entry_point):
+    # Coverage: argparse's choices already refuse it before any data are read
+    from test_cli_scvi_mode import cli_args, run_cli
+
+    flags = ['--early_stopping_monitor', 'bogus']
+    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
+    assert result.returncode == 2
+    assert re.search(r"--early_stopping_monitor\b.*'bogus'", result.stderr), result.stderr[-2000:]
+
+
 # ---------------------------------------------------------------------------
 # Number arguments must be finite numbers within their bounds (ints and numpy's numbers are taken, stored as floats)
 # ---------------------------------------------------------------------------

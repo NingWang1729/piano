@@ -16,9 +16,11 @@ from piano.model import PIANO, SCVI
 from piano.utils.io import read_adata
 from piano.core.config import (
     EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_covariate_kinds, check_exact_needs_scvi_mode,
-    validate_setting,
+    is_number, validate_setting,
 )
 from piano.core.devices import cpu_fallback, has_cpu_fallback
+# Private: the alias names
+from piano.model._base import CONSTRUCTOR_ALIASES, PLAN_KWARGS_ALIASES, TRAINER_KWARGS_ALIASES
 from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
 from piano.utils.scanpy_umap import scanpy_umap
@@ -41,6 +43,9 @@ sc.settings.n_jobs = -1
 # Flags that only piano.model.PIANO takes (PIANO mode); piano.model.SCVI has no such keywords, so scVI mode refuses them
 PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
                     'stratify_column', 'samples_per_class', 'decoder_dropout_rate', 'early_stopping_monitor']
+
+# The flags named after scvi-tools' arguments, by the setting each sets, as the model classes take them
+FLAG_ALIASES = {**CONSTRUCTOR_ALIASES, **PLAN_KWARGS_ALIASES, **TRAINER_KWARGS_ALIASES}
 
 
 def optional_bool(value):
@@ -66,6 +71,23 @@ def check_mode_arguments(parser, args):
     if piano_only_flags:
         parser.error(f"{', '.join('--' + flag for flag in piano_only_flags)}: PIANO mode only, which "
                      "piano.model.SCVI does not take: leave them out, or use --mode piano")
+
+
+def check_number_flags(parser, args):
+    """
+    Stop with a usage error for a number flag outside its setting's range, before any data is read.
+
+    argparse reads these flags as ints or floats; the model classes would check their ranges only when created, after
+    the data are loaded and the genes selected. The message names the flag (an alias flag by the alias).
+    """
+    for flag, value in vars(args).items():
+        # Flags not given (None), the True/False strings and the other flags are checked elsewhere
+        if not is_number(value):
+            continue
+        try:
+            validate_setting(FLAG_ALIASES.get(flag, flag), value, '--' + flag)
+        except ValueError as err:
+            parser.error(str(err))
 
 
 def get_piano_only_flags_given(parser, args):
@@ -488,6 +510,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     check_mode_arguments(parser, args)
     check_covariate_key_flags(parser, args)
+    check_number_flags(parser, args)
     check_benchmarking_arguments(parser, args)
 
     if args.rach2:

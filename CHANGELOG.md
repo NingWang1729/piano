@@ -95,7 +95,8 @@ leads with the model classes. In short (the detailed entries follow):
   type or out of range raise a `ValueError`.
 - `piano.model.PIANO(decoder_dropout_rate=0.0)` sets the dropout of the decoder's hidden layers, as `dropout_rate`
   does for the encoder: a number in [0, 1) (others, None included, raise a `ValueError`); the default 0.0 trains as
-  before. The command-line scripts take it as `--decoder_dropout_rate` (PIANO mode only).
+  before. The command-line scripts take it as `--decoder_dropout_rate` (PIANO mode only), and stop with a usage error
+  for a value outside [0, 1) before reading any data.
 - `piano.highly_variable_genes` takes scanpy's `layer`, `flavor` ('seurat_v3' or 'seurat_v3_paper', in any case) and
   `check_values`, and returns and writes the same columns and `uns['hvg']` as `scanpy.pp.highly_variable_genes`, so it
   can replace it on raw counts, for one AnnData or several. 'seurat_v3_paper' orders genes by the number of batches in
@@ -267,9 +268,10 @@ leads with the model classes. In short (the detailed entries follow):
   means `python -m piano`.
 - `python -m piano` refuses a covariate key listed twice, or a column given as both kinds of covariate, with a usage
   error before reading any data (0.2.3 took either).
-- The command-line scripts stop before training, with an error naming the setting, for numbers out of their range that
-  0.2.3 trained on or failed on during training, such as `--batch_size 0`, `--n_hidden 0`, a negative
-  `--n_annealing_epochs`, `--lr 0` or a negative `--lr`, `--weight_decay` or `--max_kld_weight`.
+- `python -m piano` stops before reading any data, with a usage error naming the flag (an alias flag by the alias), for
+  numbers out of their range that 0.2.3 trained on or failed on during training, such as `--batch_size 0`,
+  `--n_hidden 0`, a negative `--n_annealing_epochs`, `--lr 0` or a negative `--lr`, `--weight_decay` or
+  `--max_kld_weight`.
 - The command-line scripts' scVI mode (`--mode scvi`) now defaults to the ZINB likelihood, as `piano.model.SCVI` and
   scvi-tools do (previously 'nb'); pass `--distribution nb` for the old default. The scripts pass each setting by
   piano's name, and accept scvi-tools' names as alias flags (`--n_latent`, `--gene_likelihood`, `--max_kl_weight`,
