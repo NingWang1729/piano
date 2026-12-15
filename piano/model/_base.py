@@ -43,8 +43,8 @@ from piano.core.adata_checks import (
 )
 from piano.core.config import (
     DATA_CANONICAL_RULES, DEFAULTS_BY_IMPLEMENTATION, GROUPS, WARMED_UP_WEIGHTS, Config, build_config,
-    canonical_memory_mode, falling_weight_texts, implementation_name, shown_weight, validate_bool, validate_setting,
-    warn_creation_notes,
+    canonical_memory_mode, falling_weight_texts, implementation_name, shown_weight, validate_bool, validate_integer,
+    validate_setting, warn_creation_notes,
 )
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, canonical_accelerator, check_cpp_compiler,
@@ -940,8 +940,8 @@ class _VAEModel:
             posterior, as PIANO's get_counterfactual does (not scvi-tools' mc_samples, which estimates the mean of a
             log-normal latent); it needs give_mean=False, else a ValueError. The draws of a minibatch are held at once,
             about mc_samples x batch_size x n_latent x 4 bytes, so lower batch_size for many draws.
-        :param batch_size: Cells per minibatch; None: the mode's default (SCVI: 128 with exact=True, as scvi-tools,
-            else 4096).
+        :param batch_size: Cells per minibatch, an integer of at least 1; None: the mode's default (SCVI: 128 with
+            exact=True, as scvi-tools, else 4096).
         :param return_dist: Only False (the posterior's parameters are not returned yet).
         :param dataloader: Only None.
         :param memory_mode: Where this call reads its cells from (see piano.core.devices), case-insensitive; None
@@ -950,6 +950,7 @@ class _VAEModel:
             for adata=None), and a model with sparse continuous covariates reads only in 'SparseCPU'. A PIANO
             extension.
         """
+        validate_integer('batch_size', batch_size, 1, allow_none=True)
         validate_bool('give_mean', give_mean)
         validate_bool('return_dist', return_dist)
         if return_dist:
@@ -1002,7 +1003,8 @@ class _VAEModel:
             dataset = self._training_data.inference_dataset(memory_mode, config, encodings)
         else:
             dataset = query_dataset(adata, memory_mode, config, encodings)
-        return inference_loader(dataset, batch_size, memory_mode, config.data.num_workers)
+        # A numpy integer becomes a Python int: torch's split refuses a numpy integer
+        return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers)
 
     def load_weights(self, path):
         """

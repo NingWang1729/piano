@@ -890,3 +890,38 @@ def test_checkpoint_dir_under_home_is_expanded(make_model, tmp_path, monkeypatch
     make_model().train(**SMALL_TRAINING, checkpoint_dir='~/results')
     assert (home / 'results' / 'model_last.pt').is_file()
     assert not (work / '~').exists()
+
+
+# ---------------------------------------------------------------------------
+# Inference minibatches: an integer of at least 1, or None for the mode's default
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('batch_size, message', [
+    (0, 'batch_size must be at least 1'), (-1, 'batch_size must be at least 1'),
+    (2.0, 'batch_size must be an integer'), ('64', 'batch_size must be an integer'),
+])
+def test_latent_batch_size_that_is_no_positive_integer_raises(make_model, batch_size, message):
+    # 0 looped or failed deep in torch before
+    with pytest.raises(ValueError, match=message):
+        make_model().get_latent_representation(batch_size=batch_size)
+
+
+# np.int64: a numpy integer, which torch's split refused before
+@pytest.mark.parametrize('batch_size', [None, 1, np.int64(50)])
+def test_latent_batch_size_takes_none_and_positive_integers(batch_size):
+    latent = make_scvi_model().get_latent_representation(batch_size=batch_size)
+    assert latent.shape == (N_CELLS, LATENT_SIZE)
+
+
+@pytest.mark.parametrize('batch_size, message', [
+    (0, 'batch_size must be at least 1'), (2.0, 'batch_size must be an integer'),
+])
+def test_counterfactual_batch_size_that_is_no_positive_integer_raises(batch_size, message):
+    with pytest.raises(ValueError, match=message):
+        make_piano_model().get_counterfactual(batch_size=batch_size)
+
+
+def test_counterfactual_batch_size_none_gives_the_default_counts():
+    # None means the mode's default inference minibatch size, as in get_latent_representation
+    model = make_piano_model()
+    np.testing.assert_array_equal(model.get_counterfactual(batch_size=None), model.get_counterfactual())

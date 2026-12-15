@@ -17,10 +17,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 from piano._warnings import warn
-from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS, check_covariate_kinds
+from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS, check_covariate_kinds, validate_integer
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
-    counterfactual_mask_and_values, inference_memory_mode, validate_counterfactual_query,
+    counterfactual_mask_and_values, inference_batch_size, inference_memory_mode, validate_counterfactual_query,
 )
 from piano.model._base import (
     PLAN_KWARGS_SETTINGS, _VAEModel, _settings_from_constructor_arguments,
@@ -273,12 +273,14 @@ class PIANO(_VAEModel):
             A sparse continuous covariate takes a dict {category: value}, e.g. {'A': 0.05, 'B': 0.5}, and sets its other
             categories to 0; an empty dict or None sets all of them to 0. Query cells whose category was not seen in
             training must have that covariate replaced this way.
-        :param batch_size: Cells per minibatch.
+        :param batch_size: Cells per minibatch, an integer of at least 1; None: the mode's default (4096), as in
+            get_latent_representation.
         :param mc_samples: 0: decode each cell's posterior mean; a positive number averages that many draws from each
             cell's posterior (from torch's global generator, so they differ from call to call).
         :param memory_mode: Where this call reads its cells from, as in get_latent_representation; None (default): the
             model's memory mode.
         """
+        validate_integer('batch_size', batch_size, 1, allow_none=True)
         if adata is None:
             self._check_has_adata('get the counterfactuals of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')
@@ -294,7 +296,7 @@ class PIANO(_VAEModel):
         if adata is not None:
             validate_counterfactual_query(adata, covariates, memory_mode, config, encodings)
 
-        loader = self._inference_loader(adata, batch_size, memory_mode)
+        loader = self._inference_loader(adata, inference_batch_size(batch_size, config), memory_mode)
         # covariates=None decodes the cells' own covariates (a reconstruction): no mask and values
         mask, values = None, None
         if covariates is not None:

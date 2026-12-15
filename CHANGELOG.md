@@ -228,6 +228,8 @@ leads with the model classes. In short (the detailed entries follow):
     value as typed.
   - `train(checkpoint_dir=...)` expands a leading '~' to the home folder, and '' or a value that is no str or path
     raises a `ValueError` (None writes no files).
+  - The minibatch size of `get_latent_representation(batch_size=...)` and `PIANO.get_counterfactual(batch_size=...)`
+    must be an integer of at least 1, or None for the mode's default.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
