@@ -24,6 +24,55 @@ import scanpy as sc
 import piano
 
 
+# The script's steps; the helpers they call follow below, in the order main() calls them
+def main():
+    args = parse_args()
+    # The seed of every model created afterwards; 0 is already the default
+    piano.settings.seed = 0
+
+    # Read the data. For data larger than memory, read with backed='r' and pass memory_mode='backed' to the model.
+    # .zarr files are read with anndata.read_zarr
+    adatas = [ad.read_h5ad(path) for path in args.adata_train_list]
+    # Each column once, so a missing one is named once
+    columns = list(dict.fromkeys(given_columns(args.batch_key, args.hvg_batch_key) + args.categorical_covariate_keys
+                                 + args.umap_labels))
+    check_obs_columns(adatas, args.adata_train_list, columns)
+
+    # The script chooses the genes here, before training: the model trains on all genes it is given. Select 4096 highly
+    # variable genes jointly across the files, without concatenating them, ranked within the batches of
+    # --hvg_batch_key (None: across all cells), and keep only those. Backed files cannot be subset in place: pass
+    # subset=False, then give the model the views adata[:, adata.var['highly_variable']]. For a curated gene list, pass
+    # genes=piano.read_gene_set_genes(...). For a targeted panel of a few hundred genes, skip this step
+    piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key=args.hvg_batch_key, subset=True)
+
+    # Train, and save the model: load it with piano.model.PIANO.load or piano.model.SCVI.load
+    os.makedirs(args.outdir, exist_ok=True)
+    if args.mode == 'piano':
+        model = train_piano(adatas, args.categorical_covariate_keys, args.max_epochs, args.outdir)
+    else:
+        model = train_scvi(adatas, args.batch_key, args.categorical_covariate_keys, args.max_epochs, args.outdir)
+    model.save(f'{args.outdir}/model', overwrite=True)
+
+    # The latent representation of every training cell, in the order of the files
+    obsm_key = 'X_PIANO' if args.mode == 'piano' else 'X_scVI'
+    latent_adata = build_latents(adatas, model.get_latent_representation(), obsm_key)
+    # Latents of other cells with the same genes and obs columns:
+    # query_latents = model.get_latent_representation(query_adata)
+    # PIANO mode's batch-corrected expected counts of the training cells (cells x genes):
+    # corrected_counts = model.get_counterfactual()
+
+    # UMAP of the latents. rapids_singlecell computes the neighbors and UMAP on a GPU, faster:
+    # import rapids_singlecell as rsc
+    # rsc.pp.neighbors(latent_adata, use_rep=obsm_key)
+    # rsc.tl.umap(latent_adata)
+    sc.pp.neighbors(latent_adata, use_rep=obsm_key)
+    sc.tl.umap(latent_adata)
+    # plot_umaps draws the cells in a random order from numpy's global generator: seeded, the plots are reproducible
+    np.random.seed(0)
+    piano.plot_umaps(latent_adata, umap_labels=args.umap_labels, outdir=f'{args.outdir}/figures', umap_key='X_umap')
+    latent_adata.write_h5ad(f'{args.outdir}/latents.h5ad')
+
+
 def parse_args():
     """
     Return the command line's essentials, with the UMAP labels filled in.
@@ -169,54 +218,6 @@ def build_latents(adatas, latents, obsm_key):
     latent_adata.obs_names_make_unique()
     latent_adata.obsm[obsm_key] = latents
     return latent_adata
-
-
-def main():
-    args = parse_args()
-    # The seed of every model created afterwards; 0 is already the default
-    piano.settings.seed = 0
-
-    # Read the data. For data larger than memory, read with backed='r' and pass memory_mode='backed' to the model.
-    # .zarr files are read with anndata.read_zarr
-    adatas = [ad.read_h5ad(path) for path in args.adata_train_list]
-    # Each column once, so a missing one is named once
-    columns = list(dict.fromkeys(given_columns(args.batch_key, args.hvg_batch_key) + args.categorical_covariate_keys
-                                 + args.umap_labels))
-    check_obs_columns(adatas, args.adata_train_list, columns)
-
-    # The script chooses the genes here, before training: the model trains on all genes it is given. Select 4096 highly
-    # variable genes jointly across the files, without concatenating them, ranked within the batches of
-    # --hvg_batch_key (None: across all cells), and keep only those. Backed files cannot be subset in place: pass
-    # subset=False, then give the model the views adata[:, adata.var['highly_variable']]. For a curated gene list, pass
-    # genes=piano.read_gene_set_genes(...). For a targeted panel of a few hundred genes, skip this step
-    piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key=args.hvg_batch_key, subset=True)
-
-    # Train, and save the model: load it with piano.model.PIANO.load or piano.model.SCVI.load
-    os.makedirs(args.outdir, exist_ok=True)
-    if args.mode == 'piano':
-        model = train_piano(adatas, args.categorical_covariate_keys, args.max_epochs, args.outdir)
-    else:
-        model = train_scvi(adatas, args.batch_key, args.categorical_covariate_keys, args.max_epochs, args.outdir)
-    model.save(f'{args.outdir}/model', overwrite=True)
-
-    # The latent representation of every training cell, in the order of the files
-    obsm_key = 'X_PIANO' if args.mode == 'piano' else 'X_scVI'
-    latent_adata = build_latents(adatas, model.get_latent_representation(), obsm_key)
-    # Latents of other cells with the same genes and obs columns:
-    # query_latents = model.get_latent_representation(query_adata)
-    # PIANO mode's batch-corrected expected counts of the training cells (cells x genes):
-    # corrected_counts = model.get_counterfactual()
-
-    # UMAP of the latents. rapids_singlecell computes the neighbors and UMAP on a GPU, faster:
-    # import rapids_singlecell as rsc
-    # rsc.pp.neighbors(latent_adata, use_rep=obsm_key)
-    # rsc.tl.umap(latent_adata)
-    sc.pp.neighbors(latent_adata, use_rep=obsm_key)
-    sc.tl.umap(latent_adata)
-    # plot_umaps draws the cells in a random order from numpy's global generator: seeded, the plots are reproducible
-    np.random.seed(0)
-    piano.plot_umaps(latent_adata, umap_labels=args.umap_labels, outdir=f'{args.outdir}/figures', umap_key='X_umap')
-    latent_adata.write_h5ad(f'{args.outdir}/latents.h5ad')
 
 
 if __name__ == '__main__':
