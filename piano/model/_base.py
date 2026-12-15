@@ -619,11 +619,11 @@ class _VAEModel:
             trainer keyword early_stopping_min_delta, its alias); None (default) by either name: the class's default.
         :param trainer_kwargs: enable_progress_bar (default True: training output, one line per epoch on stdout, e.g.
             "Epoch 3/400: Loss: ..., Reconstruction: ..., KL: ..., KLD weight: ..., Time: 0.4 s"; False: no training
-            output at all), early_stopping_monitor, and the aliases early_stopping_patience and early_stopping_min_delta
-            (with patience or min_delta as well, a TypeError); others raise NotImplementedError. scvi-tools' train_size,
-            validation_size, shuffle_set_split, load_sparse_tensor, plan_config, datamodule and trainer_config raise
-            NotImplementedError unless left at their defaults (train_size: see above); datasplitter_kwargs takes None
-            (its default) or {}.
+            output at all; other values, None included, raise a ValueError), early_stopping_monitor, and the aliases
+            early_stopping_patience and early_stopping_min_delta (with patience or min_delta as well, a TypeError);
+            others raise NotImplementedError. scvi-tools' train_size, validation_size, shuffle_set_split,
+            load_sparse_tensor, plan_config, datamodule and trainer_config raise NotImplementedError unless left at
+            their defaults (train_size: see above); datasplitter_kwargs takes None (its default) or {}.
 
         Each call trains the model for more epochs, starting from the current weights (also those load_weights() gave
         it), which carry over, but with a fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted
@@ -658,6 +658,7 @@ class _VAEModel:
         _check_datasplitter_kwargs(datasplitter_kwargs)
         _check_plan_kwargs_is_dict(plan_kwargs)
         show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
+        validate_bool('enable_progress_bar', show_training_output)
         validate_bool('show_minibatch_progress', show_minibatch_progress)
         self._check_loader_arguments(shuffle, drop_last)
         self._check_shuffle_fits_sampling(shuffle)
@@ -760,10 +761,9 @@ class _VAEModel:
         memory mode as the training memory mode (see piano.core.devices). They are checked as at creation, all changes
         at once, so no half-changed settings are checked.
         """
-        # enable_progress_bar (show_training_output) is taken by its truth value (it is not checked to be a bool)
         return self._model_state.config.replace(
             **changes, memory_mode=memory_mode, outdir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs,
-            **_model_class_output(), print_epoch_lines=bool(show_training_output),
+            **_model_class_output(), print_epoch_lines=show_training_output,
             show_minibatch_progress=show_minibatch_progress,
         )
 

@@ -202,6 +202,8 @@ leads with the model classes. In short (the detailed entries follow):
     `train(shuffle=..., drop_last=...)` (`drop_last=None` still means the mode's default),
     `get_latent_representation(give_mean=..., return_dist=...)` and `save(overwrite=..., save_anndata=...)`. A str
     such as 'False', or 0 and 1, raise a `ValueError`.
+  - `train(enable_progress_bar=...)` must be True or False too; None raises a `ValueError` rather than turning the
+    training output off.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;

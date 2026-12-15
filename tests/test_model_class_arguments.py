@@ -403,3 +403,18 @@ def test_save_argument_that_is_no_bool_raises_and_writes_nothing(name, value, tm
     with pytest.raises(ValueError, match=f'{name} must be True or False'):
         make_scvi_model().save(tmp_path / 'model', **{name: value})
     assert not (tmp_path / 'model').exists()
+
+
+@pytest.mark.parametrize('value', [*NOT_BOOLS, None])
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_enable_progress_bar_that_is_no_bool_raises_before_training(make_model, value):
+    # Read by its truth value before, so 'False' showed the training output and None hid it
+    assert_train_raises_before_training(make_model(), 'enable_progress_bar must be True or False',
+                                        enable_progress_bar=value)
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_enable_progress_bar_takes_numpy_bools(make_model, capsys):
+    model = make_model()
+    model.train(**SMALL_TRAINING, enable_progress_bar=np.True_)
+    assert 'Epoch 1/1' in capsys.readouterr().out
