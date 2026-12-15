@@ -979,12 +979,16 @@ class Config:
         return Config(**{group: cls(**values[group]) for group, cls in GROUPS.items()})
 
 
+def is_setting(name):
+    """Return True if a settings group holds the setting name."""
+    return any(name in cls.__dataclass_fields__ for cls in GROUPS.values())
+
+
 def _group_of(name):
     """The group (Config's field name) that holds the setting name, raising TypeError for an unknown name."""
-    for group, cls in GROUPS.items():
-        if name in cls.__dataclass_fields__:
-            return group
-    raise TypeError(f"Config.replace() got an unexpected setting {name!r}")
+    if not is_setting(name):
+        raise TypeError(f"Config.replace() got an unexpected setting {name!r}")
+    return next(group for group, cls in GROUPS.items() if name in cls.__dataclass_fields__)
 
 
 # ---------------------------------------------------------------------------
@@ -1000,6 +1004,17 @@ def implementation_name(model_config):
 def _group_arguments(cls, arguments):
     """The arguments that are fields of the settings group cls."""
     return {name: value for name, value in arguments.items() if name in cls.__dataclass_fields__}
+
+
+def _check_known_settings(arguments):
+    """
+    Raise a TypeError for the first name in arguments that no settings group holds, as Config.replace does.
+
+    build_config would otherwise drop it, and build the model without it.
+    """
+    for name in arguments:
+        if not is_setting(name):
+            raise TypeError(f"build_config() got an unexpected setting {name!r}")
 
 
 def _scvi_default_max_epochs(n_cells):
@@ -1021,8 +1036,10 @@ def build_config(n_cells, **arguments):
     from n_cells (scvi_max_epochs). adversarial is turned off without categorical covariates, where it has no effect.
     The notes are the warnings that must be given once, at creation (the caller warns them after its AnnData checks):
     batch_key unused in PIANO mode, scVI's 1-epoch default, adversarial turned off, stratify_column without
-    samples_per_class, and a weight that falls over its warm-up (falling_weight_texts).
+    samples_per_class, and a weight that falls over its warm-up (falling_weight_texts). A name that no settings group
+    holds raises a TypeError, as in Config.replace.
     """
+    _check_known_settings(arguments)
     # The network's settings first: they name the implementation, whose defaults fill in the others
     model = ModelConfig(**_group_arguments(ModelConfig, arguments))
     defaults = DEFAULTS_BY_IMPLEMENTATION[implementation_name(model)]

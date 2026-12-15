@@ -495,6 +495,14 @@ def test_build_config_takes_scvi_epochs_from_the_number_of_cells(n_cells, max_ep
     assert config.training.max_epochs == 7
 
 
+def test_build_config_raises_for_an_unknown_setting():
+    # As Config.replace: a name no group holds would otherwise be dropped, and the model built without it
+    from piano.core.config import build_config
+
+    with pytest.raises(TypeError, match="'no_such_setting'"):
+        build_config(N_CELLS, **config_arguments(no_such_setting=1))
+
+
 # Creation notes: (settings, the word each note names, or None for no note)
 NOTES = {
     'adversarial without covariates': ({'categorical_covariate_keys': None}, 'adversarial'),
