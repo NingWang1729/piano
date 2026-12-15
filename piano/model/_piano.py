@@ -103,7 +103,8 @@ class PIANO(_VAEModel):
         average (torch's momentum=None) is not available.
     :param epsilon: The floor of the latent posterior's standard deviation, a number above 0; None (default): 1e-5.
         piano.model.SCVI instead adds its epsilon to the posterior variance (default 1e-4, scvi-tools' var_eps).
-    :param distribution: The count distribution, 'nb' or 'zinb' (alias gene_likelihood); None: 'nb'.
+    :param distribution: The count distribution, 'nb' or 'zinb' in any case (alias gene_likelihood); None: 'nb'.
+        'poisson' and 'normal' raise NotImplementedError.
     :param parameterization: 'ksi-psi' or 'mu-theta', the parameterization of the likelihood.
     :param adversarial: Train the adversary on the categorical covariates (without batch_key or
         categorical_covariate_keys it has nothing to predict, so it is turned off, with a warning). The adversary's

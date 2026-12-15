@@ -770,3 +770,38 @@ def test_minimum_weight_above_its_maximum_does_not_warn_on_a_call_that_raises():
         warnings.filterwarnings('error', message='.*min_kl_weight')
         with pytest.raises(ValueError, match='batch_size must be at least 1'):
             model.train(**{**SMALL_TRAINING, 'batch_size': 0}, plan_kwargs={'min_kl_weight': 0.8, 'max_kl_weight': 0.2})
+
+
+# ---------------------------------------------------------------------------
+# gene_likelihood: 'nb' or 'zinb' in any case; other values raise naming gene_likelihood and both distributions
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('make_model, gene_likelihood', [(make_piano_model, 'NB'), (make_scvi_model, 'Zinb')])
+def test_gene_likelihood_in_any_case_trains_and_reads_back_in_lowercase(make_model, gene_likelihood):
+    model = make_model(gene_likelihood=gene_likelihood)
+    # The settings view shows it by its field name
+    assert model.settings['distribution'] == gene_likelihood.lower()
+    model.train(**SMALL_TRAINING)
+    assert model.is_trained
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('gene_likelihood', ['Poisson', 'NORMAL'])
+def test_other_gene_likelihoods_raise_not_implemented_naming_the_distributions(make_model, gene_likelihood):
+    # scvi-tools' other likelihoods, which piano may support later
+    with pytest.raises(NotImplementedError, match=r"gene_likelihood.*'nb'.*'zinb'"):
+        make_model(gene_likelihood=gene_likelihood)
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('gene_likelihood', ['bogus', 5])
+def test_unknown_gene_likelihood_errors_name_gene_likelihood(make_model, gene_likelihood):
+    # Before: a NotImplementedError naming no fix (PIANO), or an AttributeError for a value that is no str. None is
+    # the class's default
+    assert_error_names(lambda: make_model(gene_likelihood=gene_likelihood), ValueError,
+                       r"gene_likelihood must be 'nb' or 'zinb'", 'distribution')
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_unknown_distribution_error_names_distribution(make_model):
+    with pytest.raises(ValueError, match=r"distribution\b.*'bogus'"):
+        make_model(distribution='bogus')

@@ -218,6 +218,9 @@ leads with the model classes. In short (the detailed entries follow):
     warns, naming both and which of them is the default, once every check has passed, and then trains with the falling
     weight. It warns once per call that sets the weight: `train()` or a command-line run, and `build_config` (as a
     creation note) or `Config.replace`.
+  - `distribution` (or its alias `gene_likelihood`) takes 'nb' and 'zinb' in any case in both classes; other values
+    raise a `ValueError`, and scvi-tools' 'poisson' and 'normal' a `NotImplementedError`, each naming the argument as
+    typed, 'nb' and 'zinb'.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;

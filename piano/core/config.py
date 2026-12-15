@@ -58,6 +58,9 @@ MATMUL_PRECISIONS = ('highest', 'high')
 MAX_SEED = 2**32 - 1
 # PIANO mode's NB parameterizations
 PARAMETERIZATIONS = ('ksi-psi', 'mu-theta')
+# The count distributions (likelihoods) of the models, and scvi-tools' others, which piano could have later
+DISTRIBUTIONS = ('nb', 'zinb')
+SCVI_ONLY_DISTRIBUTIONS = ('poisson', 'normal')
 # scVI mode's inverse dispersions, and scvi-tools' others, which scVI mode could have later
 DISPERSIONS = ('gene-batch', 'gene')
 SCVI_ONLY_DISPERSIONS = ('gene-label', 'gene-cell')
@@ -166,12 +169,18 @@ def canonical_parameterization(parameterization):
     return parameterization.lower()
 
 
-def canonical_distribution(distribution):
-    """Return the canonical (lowercase) spelling of a count distribution, raising for one the models do not have."""
-    distribution = distribution.lower()
-    if distribution not in ('nb', 'zinb'):
-        raise NotImplementedError('ERROR: Only NB and ZINB distributions are currently supported')
-    return distribution
+def canonical_distribution(name, value):
+    """
+    Return the canonical (lowercase) spelling of a count distribution given in any case ('NB' gives 'nb').
+
+    scvi-tools' other likelihoods ('poisson', 'normal') raise NotImplementedError, and any other value a ValueError.
+    Both errors show name (the argument as typed) and the distributions piano has.
+    """
+    if isinstance(value, str) and value.lower() in SCVI_ONLY_DISTRIBUTIONS:
+        raise NotImplementedError(f"{name}={value!r} is not supported yet: use 'nb' or 'zinb'")
+    if not isinstance(value, str) or value.lower() not in DISTRIBUTIONS:
+        raise ValueError(f"{name} must be 'nb' or 'zinb' (in any case), not {value!r}")
+    return value.lower()
 
 
 def canonical_matmul_precision(matmul_precision):
@@ -564,6 +573,7 @@ OUTPUT_VALUE_RULES = {
     'print_epoch_lines': validate_bool, 'show_minibatch_progress': validate_bool, 'print_notes': validate_bool,
 }
 # The rules that also give a setting's canonical value, which the group stores (_store_canonical_group_values)
+MODEL_CANONICAL_RULES = {'distribution': canonical_distribution}
 DATA_CANONICAL_RULES = {
     'categorical_covariate_keys': canonical_covariate_keys, 'continuous_covariate_keys': canonical_covariate_keys,
     'sparse_continuous_covariate_keys': canonical_sparse_covariate_pairs,
@@ -572,7 +582,8 @@ DATA_CANONICAL_RULES = {
 NUMBER_SETTINGS = tuple(name for rules in (MODEL_VALUE_RULES, TRAINING_VALUE_RULES) for name, rule in rules.items()
                         if getattr(rule, 'func', None) is validate_number)
 VALUE_RULES = {
-    **MODEL_VALUE_RULES, **DATA_VALUE_RULES, **DATA_CANONICAL_RULES, **TRAINING_VALUE_RULES, **OUTPUT_VALUE_RULES,
+    **MODEL_VALUE_RULES, **MODEL_CANONICAL_RULES, **DATA_VALUE_RULES, **DATA_CANONICAL_RULES, **TRAINING_VALUE_RULES,
+    **OUTPUT_VALUE_RULES,
 }
 
 
@@ -687,13 +698,13 @@ class ModelConfig:
     def __post_init__(self):
         object.__setattr__(self, 'mode', canonical_mode(self.mode))
         _validate_values(self, MODEL_VALUE_RULES)
+        _store_canonical_group_values(self, MODEL_CANONICAL_RULES)
         check_exact_needs_scvi_mode(self.mode, self.exact)
         # The mode's rules first, as they name the mode: a value another mode takes gets the mode's message
         if self.mode == 'piano':
             self._check_piano_settings()
         else:
             self._check_scvi_settings()
-        object.__setattr__(self, 'distribution', canonical_distribution(self.distribution))
         object.__setattr__(self, 'parameterization', canonical_parameterization(self.parameterization))
         object.__setattr__(self, 'dispersion', canonical_dispersion(self.dispersion))
         _store_builtins(self)

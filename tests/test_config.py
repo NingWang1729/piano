@@ -107,6 +107,7 @@ SPELLINGS = {
     'dispersion': ('scvi', 'GENE', 'gene'),
     'parameterization': ('piano', 'Mu-Theta', 'mu-theta'),
     'matmul_precision': ('piano', 'HIGHEST', 'highest'),
+    'distribution': ('scvi', 'ZINB', 'zinb'),
 }
 
 
@@ -307,6 +308,14 @@ def test_number_setting_takes_its_bounds_as_floats_and_its_none(name):
         # None takes the mode's default
         expected = PIANO_DEFAULTS[name] if value is None else float(value)
         assert type(stored) is float and stored == expected
+
+
+@pytest.mark.parametrize('value, error', [
+    ('bogus', ValueError), (5, ValueError), (None, ValueError), ('Poisson', NotImplementedError),
+])
+def test_unknown_distribution_raises_naming_the_distributions(value, error):
+    with pytest.raises(error, match=r"distribution.*'nb'.*'zinb'"):
+        small_config(distribution=value)
 
 
 def test_sparse_covariate_pairs_read_back_from_json_lists_as_tuples():

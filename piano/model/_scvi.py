@@ -87,8 +87,8 @@ class SCVI(_VAEModel):
         but no longer match scvi-tools.
     :param dispersion: 'gene' (one inverse dispersion per gene) or 'gene-batch' (per gene and batch); scvi-tools'
         'gene-label' and 'gene-cell' raise NotImplementedError.
-    :param distribution: The count distribution, 'zinb' or 'nb' (alias gene_likelihood); None: 'zinb'. 'poisson' and
-        'normal' raise NotImplementedError.
+    :param distribution: The count distribution, 'zinb' or 'nb' in any case (alias gene_likelihood); None: 'zinb'.
+        'poisson' and 'normal' raise NotImplementedError.
     :param use_observed_lib_size: Only True. latent_distribution: only 'normal'.
     :param exact: Train bit-identically to scvi-tools 1.4.2 (slower: uncompiled, FP32); see README, "Exact scVI mode".
     :param copy_adata: False (default): training shares the counts of adata in memory, so they must not change while
@@ -132,15 +132,14 @@ class SCVI(_VAEModel):
         init_args = self._get_init_args(locals())
         # Every value first, before any rule or warning reads one
         _validate_constructor_arguments(init_args)
-        # Every argument but scvi-tools' options checked below, which have no setting
+        self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution)
+        if labels_key is not None:
+            warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion")
+        # Every argument but scvi-tools' options checked above, which have no setting
         arguments = _with_canonical_covariate_keys(init_args)
         model_settings = _settings_from_constructor_arguments(
             {name: value for name, value in arguments.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS},
             self._setting_defaults)
-        self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution,
-                                              model_settings['distribution'])
-        if labels_key is not None:
-            warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion")
         super().__init__(adata, init_args, model_settings)
         # The KL weights that scvi-tools logs into history's kl_weight entry, over all train() calls: (epoch, weight)
         # pairs, one for each epoch that holds a logged training step (scvi-tools logs the weight once every 10 steps,
@@ -149,7 +148,7 @@ class SCVI(_VAEModel):
         self._kl_weight_history_rows = []
 
     @staticmethod
-    def _check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution, distribution):
+    def _check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution):
         """
         Raise NotImplementedError for scvi-tools' model options that piano does not have, ValueError for unknown ones.
         """
@@ -163,11 +162,6 @@ class SCVI(_VAEModel):
             raise NotImplementedError("latent_distribution='ln' is not supported yet: use 'normal'")
         if latent_distribution != 'normal':
             raise ValueError(f"latent_distribution must be 'normal', not {latent_distribution!r}")
-        if distribution in ('poisson', 'normal'):
-            raise NotImplementedError(f"distribution (or gene_likelihood)={distribution!r} is not supported yet: use "
-                                      "'zinb' or 'nb'")
-        if distribution not in ('zinb', 'nb'):
-            raise ValueError(f"distribution (or gene_likelihood) must be 'zinb' or 'nb', not {distribution!r}")
 
     @staticmethod
     def _default_max_epochs(n_cells):
