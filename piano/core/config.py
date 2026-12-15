@@ -586,6 +586,39 @@ def validate_setting(setting, value, shown_name):
         VALUE_RULES[setting](shown_name, value)
 
 
+# The weights that warm up from a minimum to a maximum, as the settings (minimum, maximum)
+WARMED_UP_WEIGHTS = (('min_kld_weight', 'max_kld_weight'), ('min_adv_weight', 'max_adv_weight'))
+
+
+def falling_weight_texts(training, settings, shown_weight):
+    """
+    Return the warning texts for the warmed-up weights of training that settings set to fall over their warm-up.
+
+    settings are the settings that a call (build_config, Config.replace, train()) sets: it warns only about the weights
+    it sets. A weight falls when its minimum is above its maximum, which is taken but rarely meant.
+    shown_weight(setting, value) is how a text shows each setting, by the name the caller takes it under.
+    """
+    texts = []
+    for minimum, maximum in WARMED_UP_WEIGHTS:
+        low, high = getattr(training, minimum), getattr(training, maximum)
+        if (minimum in settings or maximum in settings) and low > high:
+            texts.append(f"{shown_weight(minimum, low)} is above {shown_weight(maximum, high)}: the weight falls from "
+                         "the first to the second over its warm-up; give a minimum at most the maximum for a weight "
+                         "that rises or stays the same")
+    return texts
+
+
+def shown_weight(setting, value, marked, mark, shown_names=MappingProxyType({})):
+    """
+    Return 'name=value' for a weight setting in falling_weight_texts, followed by ' (mark)' if setting is in marked.
+
+    The name is shown_names' for the setting, or the setting's own. marked are the settings the call did not give, such
+    as those left at their defaults.
+    """
+    name = shown_names.get(setting, setting)
+    return f"{name}={value!r}{f' ({mark})' if setting in marked else ''}"
+
+
 def _validate_values(group, rules):
     """Raise for the first field of the settings group whose value breaks its rule in rules, naming the field."""
     for name, rule in rules.items():
@@ -899,6 +932,22 @@ class Config:
         """
         A new Config with the settings named by changes (any field of any group) changed, checked as at creation.
         Raises TypeError for an unknown name; a check that raises leaves this Config as it was (it is frozen).
+
+        Once every check has passed, it warns for a weight that changes sets to fall over its warm-up (a minimum above
+        its maximum; falling_weight_texts), marking the one it leaves unchanged.
+        """
+        config = self.replace_quietly(**changes)
+        unchanged = {setting for pair in WARMED_UP_WEIGHTS for setting in pair if setting not in changes}
+        for text in falling_weight_texts(config.training, changes,
+                                         functools.partial(shown_weight, marked=unchanged, mark='unchanged')):
+            warn(text)
+        return config
+
+    def replace_quietly(self, **changes):
+        """
+        A new Config as replace() gives, without its warning about falling weights.
+
+        For a caller that warns once its own later checks have passed, such as train(), so that it warns once.
         """
         changes_by_group = {group: {} for group in GROUPS}
         for name, value in changes.items():
@@ -960,8 +1009,8 @@ def build_config(n_cells, **arguments):
     Settings left as None take the implementation's defaults (DEFAULTS_BY_IMPLEMENTATION); in scVI mode max_epochs comes
     from n_cells (scvi_max_epochs). adversarial is turned off without categorical covariates, where it has no effect.
     The notes are the warnings that must be given once, at creation (the caller warns them after its AnnData checks):
-    batch_key unused in PIANO mode, scVI's 1-epoch default, adversarial turned off, and stratify_column without
-    samples_per_class.
+    batch_key unused in PIANO mode, scVI's 1-epoch default, adversarial turned off, stratify_column without
+    samples_per_class, and a weight that falls over its warm-up (falling_weight_texts).
     """
     # The network's settings first: they name the implementation, whose defaults fill in the others
     model = ModelConfig(**_group_arguments(ModelConfig, arguments))
@@ -986,6 +1035,10 @@ def build_config(n_cells, **arguments):
     if config.data.stratify_column is not None and config.data.samples_per_class is None:
         notes.append(f"stratify_column '{config.data.stratify_column}' is set but samples_per_class is None, so training "
                      "uses all cells without stratification")
+    # The weights not given, or given as None, took the mode's defaults or their fields' defaults
+    defaulted = {name for pair in WARMED_UP_WEIGHTS for name in pair if arguments.get(name) is None}
+    notes.extend(falling_weight_texts(config.training, arguments,
+                                      functools.partial(shown_weight, marked=defaulted, mark='the default')))
     return config, tuple(notes)
 
 

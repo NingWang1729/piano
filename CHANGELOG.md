@@ -214,6 +214,10 @@ leads with the model classes. In short (the detailed entries follow):
     including, 1 (`dropout_rate=1` is no longer taken), `batchnorm_eps` and `epsilon` above 0, `batchnorm_momentum`
     from 0 to 1, and in `train()` `lr` above 0, and `weight_decay`, `min_kld_weight`, `max_kld_weight`, `min_delta`
     (or their aliases) and PIANO's `min_adv_weight` and `max_adv_weight` at least 0.
+  - A minimum weight (`min_kld_weight` or its alias `min_kl_weight`, PIANO's `min_adv_weight`) above its maximum
+    warns, naming both and which of them is the default, once every check has passed, and then trains with the falling
+    weight. It warns once per call that sets the weight: `train()` or a command-line run, and `build_config` (as a
+    creation note) or `Config.replace`.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;

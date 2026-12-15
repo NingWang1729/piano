@@ -689,3 +689,84 @@ def test_constructor_errors_name_the_name_typed(name, value, message):
     small = {key: setting for key, setting in SMALL_MODEL.items() if key != 'n_latent'}
     with pytest.raises(ValueError, match=message):
         piano.model.SCVI(make_adata(), batch_key='batch', **small, **{name: value})
+
+
+# ---------------------------------------------------------------------------
+# A minimum weight above its maximum warns once per call, naming both, and trains (the warm-up then lowers the weight)
+# ---------------------------------------------------------------------------
+def falling_weight_messages(record):
+    """The texts among the warnings record that are about a minimum weight above its maximum."""
+    return [str(warning.message) for warning in record if ' is above max_' in str(warning.message)]
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_minimum_kl_weight_above_its_maximum_warns_once_naming_its_keys_and_trains(make_model):
+    model = make_model()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        model.train(**SMALL_TRAINING, plan_kwargs={'min_kl_weight': 0.8, 'max_kl_weight': 0.2})
+    # One warning, though train() also changes the model's settings
+    messages = falling_weight_messages(record)
+    assert len(messages) == 1 and re.search(r'min_kl_weight=0\.8\b.*max_kl_weight=0\.2\b', messages[0]), messages
+    assert model.is_trained
+
+
+@pytest.mark.parametrize('plan_kwargs, shown', [
+    ({'min_adv_weight': 0.8, 'max_adv_weight': 0.2}, r'min_adv_weight=0\.8\b.*max_adv_weight=0\.2\b'),
+    # One key given meets the other's default (PIANO's adversary weight is 0.5 throughout)
+    ({'max_adv_weight': 0.2}, r'min_adv_weight=0\.5 \(the default\).*max_adv_weight=0\.2\b'),
+])
+def test_minimum_adversary_weight_above_its_maximum_warns_once_and_trains(plan_kwargs, shown):
+    model = make_piano_model()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        model.train(**SMALL_TRAINING, plan_kwargs=plan_kwargs)
+    messages = falling_weight_messages(record)
+    assert len(messages) == 1 and re.search(shown, messages[0]), messages
+    assert model.is_trained
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_minimum_weight_above_the_default_maximum_warns_naming_the_default(make_model):
+    # Each call starts from the class's defaults, so one key given meets the other's default (1.0 for the KL weight)
+    model = make_model()
+    # The key given is named as typed; the default by its field name
+    with pytest.warns(UserWarning, match=r'min_kl_weight=1\.5\b.*max_kld_weight=1\.0 \(the default\)'):
+        model.train(**SMALL_TRAINING, plan_kwargs={'min_kl_weight': 1.5})
+    assert model.is_trained
+
+
+def test_minimum_weight_warning_names_each_key_as_typed():
+    model = make_scvi_model()
+    with pytest.warns(UserWarning, match=r'min_kld_weight=0\.8\b.*max_kl_weight=0\.2\b'):
+        model.train(**SMALL_TRAINING, plan_kwargs={'min_kld_weight': 0.8, 'max_kl_weight': 0.2})
+
+
+def test_minimum_weight_at_its_maximum_does_not_warn():
+    model = make_scvi_model()
+    with warnings.catch_warnings():
+        warnings.filterwarnings('error', message='.*min_kl_weight')
+        model.train(**SMALL_TRAINING, plan_kwargs={'min_kl_weight': 0.5, 'max_kl_weight': 0.5})
+    assert model.is_trained
+
+
+def test_script_with_a_minimum_weight_above_its_maximum_warns_once_and_trains(tmp_path):
+    from test_cli_scvi_mode import cli_args, run_cli, without_rapids_env, write_adata
+
+    args = cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU', '--n_top_genes', '-1',
+                    '--compile_model', 'False', '--max_epochs', '1', '--batch_size', '64', '--min_adv_weight', '0.9',
+                    '--max_adv_weight', '0.1')
+    # Without rapids_singlecell, whose neighbors need a GPU, the script runs to the end on the CPU
+    result = run_cli('piano', args, env=without_rapids_env(tmp_path))
+    assert result.returncode == 0, result.stderr[-2000:]
+    # Counted once, matching the names and values rather than the wording
+    shown = re.findall(r'min_adv_weight=0\.9\b.*max_adv_weight=0\.1\b', result.stderr)
+    assert len(shown) == 1, result.stderr[-2000:]
+
+
+def test_minimum_weight_above_its_maximum_does_not_warn_on_a_call_that_raises():
+    model = make_scvi_model()
+    with warnings.catch_warnings():
+        warnings.filterwarnings('error', message='.*min_kl_weight')
+        with pytest.raises(ValueError, match='batch_size must be at least 1'):
+            model.train(**{**SMALL_TRAINING, 'batch_size': 0}, plan_kwargs={'min_kl_weight': 0.8, 'max_kl_weight': 0.2})

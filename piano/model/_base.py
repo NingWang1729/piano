@@ -22,6 +22,7 @@ scvi-tools' train(), get_latent_representation(), save() and load() onto the uni
 """
 
 import dataclasses
+import functools
 import numbers
 import os
 import sys
@@ -41,8 +42,9 @@ from piano.core.adata_checks import (
     check_training_adatas, check_training_labels,
 )
 from piano.core.config import (
-    DATA_CANONICAL_RULES, DEFAULTS_BY_IMPLEMENTATION, GROUPS, Config, build_config, canonical_memory_mode,
-    implementation_name, validate_bool, validate_setting, warn_creation_notes,
+    DATA_CANONICAL_RULES, DEFAULTS_BY_IMPLEMENTATION, GROUPS, WARMED_UP_WEIGHTS, Config, build_config,
+    canonical_memory_mode, falling_weight_texts, implementation_name, shown_weight, validate_bool, validate_setting,
+    warn_creation_notes,
 )
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, check_cpp_compiler, check_cuda_device_exists,
@@ -163,6 +165,23 @@ def _with_canonical_covariate_keys(arguments):
     """
     return {name: DATA_CANONICAL_RULES[name](name, value) if name in DATA_CANONICAL_RULES else value
             for name, value in arguments.items()}
+
+
+def _warn_minimum_weights_above_maximum(training, plan_kwargs, aliases):
+    """
+    Warn for each warmed-up weight that a train() call's plan_kwargs set to fall over its warm-up
+    (falling_weight_texts).
+
+    training holds the call's settings, and aliases are plan_kwargs' aliases, {alias: field name}. The warning names a
+    weight plan_kwargs gives by the key typed (its field name or its alias), and one left at its default by its field
+    name, marked as the default.
+    """
+    # {setting: the key typed}; plan_kwargs is None or a dict (train() has checked it)
+    typed = {aliases.get(key, key): key for key in ({} if plan_kwargs is None else plan_kwargs)}
+    defaulted = {setting for pair in WARMED_UP_WEIGHTS for setting in pair if setting not in typed}
+    shown = functools.partial(shown_weight, marked=defaulted, mark='the default', shown_names=typed)
+    for text in falling_weight_texts(training, typed, shown):
+        warn(text)
 
 
 def _settings_for_build_config(model_settings):
@@ -666,11 +685,13 @@ class _VAEModel:
         self._check_training_data_fit(config)
         self._check_training_device(device, config)
 
-        # Every check has passed, so the call changes things only from here on: the warning of 'auto' without a GPU,
-        # then torch's determinism flags, in every mode (also exact scVI mode, whose training never reseeds and runs
-        # under scvi-tools' own flags), before any GPU matrix product: deterministic=True sets CUBLAS_WORKSPACE_CONFIG,
-        # which torch reads only at the first GPU matrix product of the process
+        # Every check has passed, so the call changes things only from here on: the warnings ('auto' without a GPU, a
+        # minimum weight above its maximum), then torch's determinism flags, in every mode (also exact scVI mode, whose
+        # training never reseeds and runs under scvi-tools' own flags), before any GPU matrix product:
+        # deterministic=True sets CUBLAS_WORKSPACE_CONFIG, which torch reads only at the first GPU matrix product of the
+        # process
         warn_cpu_without_gpu(accelerator)
+        _warn_minimum_weights_above_maximum(config.training, plan_kwargs, self._plan_kwargs_aliases)
         set_determinism_flags(config.training, config.output)
 
         # The network moves to the training device (and stays there); the data are built once, in the training memory
@@ -731,7 +752,8 @@ class _VAEModel:
         memory mode as the training memory mode (see piano.core.devices). They are checked as at creation, all changes
         at once, so no half-changed settings are checked.
         """
-        return self._model_state.config.replace(
+        # Quietly: train() warns about falling weights itself, once every check of the call has passed
+        return self._model_state.config.replace_quietly(
             **changes, memory_mode=memory_mode, outdir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs,
             **_model_class_output(), print_epoch_lines=show_training_output,
             show_minibatch_progress=show_minibatch_progress,

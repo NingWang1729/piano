@@ -385,6 +385,75 @@ def test_replace_raises_and_keeps_the_config(mode, changes, expected, tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# A minimum weight above its maximum: a creation note of build_config, a warning of Config.replace
+# ---------------------------------------------------------------------------
+def falling_weight_messages(record):
+    """The texts among the warnings record that are about a minimum weight above its maximum."""
+    return [str(warning.message) for warning in record if ' is above max_' in str(warning.message)]
+
+
+def matches_one_to_one(texts, patterns):
+    """Whether there is one text per pattern, each matching its pattern (names, values and markers, not wording)."""
+    return len(texts) == len(patterns) and all(re.search(pattern, text) for pattern, text in zip(patterns, texts))
+
+
+def test_build_config_notes_a_minimum_weight_above_its_maximum_naming_the_default():
+    # max_kld_weight=None takes PIANO mode's 1.0
+    _, notes = small_config(min_kld_weight=1.5, max_kld_weight=None)
+    falling = [note for note in notes if 'is above' in note]
+    assert matches_one_to_one(falling, [r'min_kld_weight=1\.5\b.*max_kld_weight=1\.0 \(the default\)']), falling
+
+
+def test_build_config_marks_a_maximum_weight_left_out_as_the_default():
+    # max_adv_weight not given at all takes its field's default, 0.5
+    from piano.core.config import build_config
+    arguments = config_arguments(**{**MODES['piano'], **SMALL, 'min_adv_weight': 0.8})
+    del arguments['max_adv_weight']
+    _, notes = build_config(N_CELLS, **arguments)
+    falling = [note for note in notes if 'is above' in note]
+    assert matches_one_to_one(falling, [r'min_adv_weight=0\.8\b.*max_adv_weight=0\.5 \(the default\)']), falling
+
+
+def test_build_config_notes_each_falling_weight():
+    _, notes = small_config(min_kld_weight=0.8, max_kld_weight=0.2, min_adv_weight=0.9, max_adv_weight=0.1)
+    falling = [note for note in notes if 'is above' in note]
+    assert matches_one_to_one(falling, [r'min_kld_weight=0\.8\b.*max_kld_weight=0\.2\b',
+                                        r'min_adv_weight=0\.9\b.*max_adv_weight=0\.1\b']), falling
+
+
+def test_build_config_does_not_note_a_minimum_weight_at_its_maximum():
+    _, notes = small_config(min_kld_weight=0.5, max_kld_weight=0.5, min_adv_weight=0.2, max_adv_weight=0.7)
+    assert not [note for note in notes if 'is above' in note]
+
+
+def test_replace_warns_once_for_a_minimum_weight_above_its_maximum_naming_the_unchanged_one():
+    config, _ = small_config(min_kld_weight=0.5)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        changed = config.replace(max_kld_weight=0.2)
+    messages = falling_weight_messages(record)
+    assert matches_one_to_one(messages, [r'min_kld_weight=0\.5 \(unchanged\).*max_kld_weight=0\.2\b']), messages
+    assert changed.training.max_kld_weight == 0.2
+
+
+def test_replace_warns_only_for_the_weights_it_changes():
+    # The falling KL weight was noted at creation; a change of another setting checks no weight
+    config, _ = small_config(min_kld_weight=0.8, max_kld_weight=0.2)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        config.replace(lr=0.01, min_adv_weight=0.3)
+    assert falling_weight_messages(record) == []
+
+
+def test_replace_does_not_warn_for_a_minimum_weight_at_its_maximum():
+    config, _ = small_config()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        config.replace(min_kld_weight=0.5, max_kld_weight=0.5)
+    assert falling_weight_messages(record) == []
+
+
+# ---------------------------------------------------------------------------
 # build_config: the mode's defaults, scVI's epochs and the creation notes
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('implementation', ['piano', 'scvi', 'exact'])
