@@ -230,7 +230,7 @@ def _check_categorical_covariates(adata, index, config):
     Raise an error if a categorical covariate column of config is missing from adata.obs or mixes kinds of values, and
     warn about columns that mix int and float values or whose float values are not whole numbers.
 
-    Without this check a missing column fails only later: training data in the encoding with a bare AssertionError,
+    Without this check a missing column fails only later: training data in the encoding with a ValueError,
     query data with a bare KeyError from pandas. A column must hold one kind of value (number, str, bool, or one other
     Python type such as bytes); missing values (NaN, None, pd.NA, NaT) and the unlabeled value (compared by str(), as
     the encoding drops it) do not count as a kind, so [1, 2, 'Unknown'] is accepted.
@@ -250,7 +250,7 @@ def _check_categorical_covariates_have_labels(adatas, config):
     values (NaN, None, pd.NA) or the unlabeled value (compared by str(), as the encoding drops it).
 
     Such a column has no categories to encode (missing values are encoded as unlabeled). Without this check, it
-    would fail in the encoding with a bare AssertionError from encode_categorical_covariates. Query data needs no
+    would fail in the encoding with a ValueError from encode_categorical_covariates. Query data needs no
     such check: its labels are those of the training data.
     """
     for column in config.categorical_covariate_keys:

@@ -268,6 +268,9 @@ leads with the model classes. In short (the detailed entries follow):
   means `python -m piano`.
 - `python -m piano` refuses a covariate key listed twice, or a column given as both kinds of covariate, with a usage
   error before reading any data (0.2.3 took either).
+- `piano.encode_categorical_covariates` and `piano.encode_continuous_covariates` raise a `ValueError` naming the fix
+  for a covariate that is no column of an obs, or a categorical covariate without labeled values (previously an
+  `AssertionError`, which `python -O` skipped).
 - `python -m piano` stops before reading any data, with a usage error naming the flag (an alias flag by the alias), for
   numbers out of their range that 0.2.3 trained on or failed on during training, such as `--batch_size 0`,
   `--n_hidden 0`, a negative `--n_annealing_epochs`, `--lr 0` or a negative `--lr`, `--weight_decay` or
