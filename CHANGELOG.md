@@ -3,19 +3,21 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-16
 
 ### Summary
 
-PIANO 0.3.0 can stand in for scvi-tools and scanpy: see docs/scvi_tools_migration.md, "Moving from scvi-tools and
-scanpy"; the README now leads with the model classes. In short (the detailed entries follow):
+PIANO 0.3.0 makes the model classes `piano.model.PIANO` and `piano.model.SCVI` piano's model API and removes the
+Composer. The classes follow scvi-tools' `scvi.model`, so PIANO can stand in for scvi-tools and scanpy: see the guide
+[Moving from scvi-tools and scanpy](https://github.com/NingWang1729/piano/blob/master/docs/scvi_tools_migration.md).
+In short (the detailed entries follow):
 
 - Added: `piano.model.SCVI` and `piano.model.PIANO`, model classes with the API of scvi-tools' `scvi.model`
-  (`setup_anndata`'s arguments in the constructor, `train()`, `get_latent_representation()`, `history`, `save` and
-  `load`), where `piano.model.SCVI(exact=True)` is bit-identical to scvi-tools 1.4.2; `piano.settings.seed`;
-  `piano.highly_variable_genes` with scanpy's API; `layer`, `dispersion='gene'` and training without `batch_key` in
-  `piano.model.SCVI`; `n_adv_annealing_epochs`; scvi-tools' `train_size` in `piano.model.SCVI.train()`. The model
-  classes also have:
+  (`setup_anndata`'s arguments in the constructor, `train()`, `get_latent_representation()`, `history`, `save`,
+  and `load`), where `piano.model.SCVI(exact=True)` with scvi-tools' network is bit-identical to scvi-tools;
+  `piano.settings.seed`; scanpy's `layer`, `flavor`, and `check_values` in `piano.highly_variable_genes`; `layer` in
+  both classes; `dispersion='gene'` and training without `batch_key` in `piano.model.SCVI`; `n_adv_annealing_epochs`;
+  scvi-tools' `train_size` in `piano.model.SCVI.train()`. The model classes also have:
   - PIANO's `decoder_dropout_rate`, the dropout of the decoder's hidden layers
   - `PIANO.train(early_stopping_monitor=...)`, which picks one of five of PIANO's training losses
   - `var_names`, the model's genes in order
@@ -28,16 +30,55 @@ scanpy"; the README now leads with the model classes. In short (the detailed ent
   - `copy_adata`, `batchnorm_eps`, `batchnorm_momentum`, `epsilon`, and `train(shuffle=..., drop_last=...)`
   - piano's setting names (`latent_size`, `distribution`, `max_kld_weight`, `min_kld_weight`, `n_annealing_epochs`,
     `patience`, `min_delta`), with scvi-tools' names as aliases, also as the command line's flags
+  - one line of losses per epoch from `train()`, and `train(show_minibatch_progress=True)` (command line:
+    `--show_minibatch_progress True`) for a progress bar over each epoch's minibatches
+  - a device chosen in `train()` or `load()` that later calls keep
+  - creating a model leaves torch's determinism flags as they are (`train()` sets them from `deterministic`), and
+    nothing printed during the classes' calls is hidden
+- Added: a new save format. `save()` writes a folder with `piano_model.json` (the piano version, the class, and its
+  arguments) and `model_state.pt` (the settings, weights, and training results), which `load()` reads with
+  `torch.load(weights_only=True)`, so loading a model runs no pickled code. The command line saves its model there
+  too, in `model/`.
+- Added: input checks. The model classes check every argument when it is given, before anything else happens (its
+  type and range, covariate keys listed twice or given as both kinds of covariate, and true/false and string options),
+  and each error names the argument as typed.
+- Added: `run_piano_integration.py --counterfactual` (PIANO mode), which writes every cell's batch-corrected expected
+  counts; `notes=False` in `piano.utils.data`'s count storage helpers and in-memory datasets; `EtudeSCVI`'s
+  `dispersion` and `has_batch_column`.
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
-  datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
-  200 epochs; the command line (`python -m piano`) trains through the model classes, prints one line of losses per
-  epoch and also saves `model/`, and its scVI mode now defaults to the ZINB likelihood; `run_piano_integration.py` is
-  now a short example script to copy and edit; several printed warnings are now `warnings.warn` warnings; models saved
-  by earlier versions (piano 0.2 included) no longer load (see Changed for how to keep a trained model).
+  datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI; `n_annealing_epochs` no longer sets the
+  adversary's warm-up, which has its own `n_adv_annealing_epochs` (200).
+- Changed: the command line (`python -m piano`) trains through the model classes and prints one line of losses per
+  epoch; its scVI mode defaults to the ZINB likelihood, and in PIANO mode `--batch_key` is the model's first
+  categorical covariate. It requires `--adata_train_list`, `--outdir`, and `--umap_labels`, and validates on the first
+  training file when `--adata_valid` is left out. It stops with a usage error before reading any data for a missing
+  required flag, a number out of its range, a covariate key listed twice or given as both kinds, PIANO-only flags in
+  scVI mode, and `--scib_benchmarking` without `--batch_key`. Each training file is subset to the selected genes in
+  the same order, var keeps only the `highly_variable` column, and the UMAP plots shuffle their points in another
+  order.
+- Changed: `run_piano_integration.py` is now a short, commented tutorial script to copy and edit, built on piano's
+  public API with a few flags; `python -m piano` keeps every flag.
+- Changed: `piano.highly_variable_genes` takes `adata` and keyword-only arguments as in scanpy, checks its arguments
+  before reading any counts, warns on non-integer counts, annotates backed AnnDatas in place, and takes `genes` with
+  `inplace` and `subset`; backed mode takes views of backed AnnDatas that keep every cell in order.
+- Changed: `piano.encode_categorical_covariates` and `piano.encode_continuous_covariates` raise a `ValueError` naming
+  the fix instead of an `AssertionError`; printed warnings are now `warnings.warn` warnings, which point at the line of
+  your code that led to them; the PyTorch modules' `device` is the `torch.device` of their parameters;
+  `piano.utils.scvi_mode` moved into the package-private `piano.core`.
+- Changed: models saved by earlier versions (piano 0.2 included) no longer load (the detailed Changed entry says how to
+  keep a trained model).
+- Changed: the README is shorter, and new documentation pages in docs/ cover installation, usage, the command line,
+  the classes, and the scvi-tools migration guide.
 - Deprecated: nothing.
-- Removed: the Composer (`piano.Composer`, the module `piano.utils.composer`), files saved by `Composer.save` and the
+- Removed: the Composer (`piano.Composer`, the module `piano.utils.composer`), files saved by `Composer.save`, and the
   command line's `pianist.pkl`: use `piano.model.PIANO` or `piano.model.SCVI`; `piano.streaming_hvg_indices`: select
-  genes first with `piano.highly_variable_genes`.
+  genes first with `piano.highly_variable_genes` (statsmodels is no longer a dependency); the `unlabeled` keyword of
+  `encode_categorical_covariates` and the dataset classes ('Unknown' is the fixed label); the example notebook
+  `run_piano_integration.ipynb`; `EtudeSCVI`'s `exact` argument (exact scVI mode's model is `ExactEtudeSCVI`).
+- Fixed: compiled GPU training in scVI mode with a single-category `batch_key`; `deterministic=True` with
+  `num_workers > 0` under the spawn and forkserver start methods; `get_counterfactual` with labels given as an array, a
+  generator, or an empty list, and its error for an unknown sparse continuous category; the `memory_mode` and
+  `parameterization` errors now show the value as passed.
 
 ### Added
 
@@ -145,7 +186,7 @@ scanpy"; the README now leads with the model classes. In short (the detailed ent
   replaces an earlier save's own files, its saved AnnData included. Files a save would write that no earlier save wrote
   are never changed: the model goes to a new folder beside them. `train()` on a loaded model raises a `ValueError` for
   categorical labels the model was not trained on, and `train()` without `max_epochs` takes scvi-tools' number of epochs
-  for the cells given to `load`. The no-GPU warning of `accelerator='auto'` now says "using the CPU" (it is also given
+  for the cells given to `load`. The no-GPU warning of `accelerator='auto'` says "using the CPU" (it is also given
   by `load`), and `train(devices=[i])` with `accelerator='cpu'` says the accelerator is the CPU. The folder holds
   `piano_model.json` (the piano version, the class and its arguments), `model_state.pt` (the model's settings, weights
   and training results, written with `torch.save` and read by `load` with `torch.load(weights_only=True)`; the
@@ -224,9 +265,8 @@ scanpy"; the README now leads with the model classes. In short (the detailed ent
     typed, 'nb' and 'zinb'.
   - `train(accelerator=...)` and `load(accelerator=...)` take the accelerator in any case ('CPU' is 'cpu', also in
     refusing a GPU memory mode, and 'AUTO' chooses no device). An accelerator piano does not know, such as 'Banana',
-    now raises a `ValueError` listing 'auto', 'gpu', 'cuda' and 'cpu' (previously a `NotImplementedError`); only
-    scvi-tools' other accelerators ('tpu', 'mps', 'hpu') still raise `NotImplementedError`. Both errors show the
-    value as typed.
+    raises a `ValueError` listing 'auto', 'gpu', 'cuda' and 'cpu'; scvi-tools' other accelerators ('tpu', 'mps',
+    'hpu') raise `NotImplementedError`. Both errors show the value as typed.
   - `train(checkpoint_dir=...)` expands a leading '~' to the home folder, and '' or a value that is no str or path
     raises a `ValueError` (None writes no files).
   - The minibatch size of `get_latent_representation(batch_size=...)` and `PIANO.get_counterfactual(batch_size=...)`
@@ -254,18 +294,18 @@ scanpy"; the README now leads with the model classes. In short (the detailed ent
 
 ### Changed
 
-- `run_piano_integration.py` is now a short, commented example script to copy and edit, built on piano's public API. It
+- `run_piano_integration.py` is now a short, commented tutorial script to copy and edit, built on piano's public API. It
   takes only `--adata_train_list`, `--outdir`, `--categorical_covariate_keys`, `--batch_key`, `--hvg_batch_key`,
-  `--mode`, `--max_epochs` and `--umap_labels`; runs that pass any other flag (e.g. `--adata_valid` or `--version`) stop
-  with a usage error, and `python -m piano` takes every flag as before. In the script's PIANO mode the batch is one of
-  `--categorical_covariate_keys`, and its `--batch_key` (scVI's batch, scVI mode only) is a usage error. It selects
-  highly variable genes before training, within the batches of `--hvg_batch_key` (by default across all cells). It
-  writes the model, the checkpoints, the latents (`latents.h5ad`, without counts) and the UMAP plots directly into
-  `--outdir` (not `<outdir>/piano/piano_v<version>/`), reads .h5ad files only and prints no notes. Its scVI mode trains
-  `piano.model.SCVI`'s defaults (one inverse dispersion per gene, minibatches of 128 cells, FP32 matmuls) with the same
-  3 x 256 network and 32 latent dimensions, not the command line's scVI mode. Both modes pick the device's memory mode
-  (`memory_mode=None`) and load data without workers. In the other entries of this release, "the command-line scripts"
-  means `python -m piano`.
+  `--mode`, `--max_epochs`, `--umap_labels` and `--counterfactual` (see Added); runs that pass any other flag (e.g.
+  `--adata_valid` or `--version`) stop with a usage error, and `python -m piano` takes every flag as before. In the
+  script's PIANO mode the batch is one of `--categorical_covariate_keys`, and its `--batch_key` (scVI's batch, scVI mode
+  only) is a usage error. It selects highly variable genes before training, within the batches of `--hvg_batch_key` (by
+  default across all cells). It writes the model, the checkpoints, the latents (`latents.h5ad`, without counts) and the
+  UMAP plots directly into `--outdir` (not `<outdir>/piano/piano_v<version>/`), reads .h5ad files only and prints no
+  notes. Its scVI mode trains `piano.model.SCVI`'s defaults (one inverse dispersion per gene, minibatches of 128 cells,
+  FP32 matmuls) with the same 3 x 256 network and 32 latent dimensions, not the command line's scVI mode. Both modes
+  pick the device's memory mode (`memory_mode=None`) and load data without workers. In the other entries of this
+  release, "the command-line scripts" means `python -m piano`.
 - `python -m piano` requires `--adata_train_list`, `--outdir` and `--umap_labels`: a run without one is a usage error
   before reading any data. `--adata_valid` defaults to the first training file (previously a run without it failed
   after reading the training data).
@@ -325,8 +365,8 @@ scanpy"; the README now leads with the model classes. In short (the detailed ent
   `--show_minibatch_progress True` shows it.
 - The UMAP plots made after training (of the latent and counterfactual representations) shuffle their points in
   another order than in 0.2.3, reproducible for a `--random_seed`.
-- Without a GPU, the command-line scripts' GPU `--memory_mode` (the default 'GPU', or 'SparseGPU') falls back to its
-  CPU counterpart with one warning naming the `--memory_mode` to pass.
+- Without a GPU, the warning of the command-line scripts' fallback from a GPU `--memory_mode` (the default 'GPU', or
+  'SparseGPU') to its CPU counterpart now names the `--memory_mode` flag to pass.
 - Counts above 65535 in an in-memory AnnData, a query AnnData with other genes or another gene order, and
   deterministic training with CUDA already in use now warn with `warnings.warn` (a `UserWarning`) instead of printing a
   "Warning:" line.
