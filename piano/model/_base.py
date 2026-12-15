@@ -265,9 +265,9 @@ def _model_class_output():
     """
     Return the output settings of a model-class call: print_notes, read from the notes switch.
 
-    The switch is private and off by default, so the model classes stay quiet; the command-line scripts turn it on to
-    print piano's notes. It is read at each call, so a call follows the switch as it is then. train() also gives
-    print_epoch_lines and show_minibatch_progress, from its arguments.
+    The switch is private and off by default, so the model classes stay quiet; the command line (python -m piano) turns
+    it on to print piano's notes. It is read at each call, so a call follows the switch as it is then. train() also
+    gives print_epoch_lines and show_minibatch_progress, from its arguments.
     """
     return {'print_notes': _prints_notes()}
 

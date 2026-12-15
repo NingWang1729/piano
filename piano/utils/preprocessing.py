@@ -492,8 +492,8 @@ def highly_variable_genes(
 def read_gene_set_genes(var_names: pd.Index, geneset_path: str) -> pd.Index:
     """Return the genes of var_names that are listed in the gene set file at geneset_path.
 
-    Used by both command-line entry points, so they select the same genes and report the same problems; subset the
-    AnnDatas to these genes (adata[:, genes].copy()) before creating the model, which trains on all genes given.
+    The command line (python -m piano) reads its --geneset_path with it. Subset the AnnDatas to these genes
+    (adata[:, genes].copy()) before creating the model, which trains on all genes given.
 
     Parameters
     ----------
@@ -561,7 +561,7 @@ def _select_hvgs_within_gene_set(
 ) -> pd.Index:
     """Return the n_top_genes Seurat v3 highly variable genes ranked within a gene set, in var_names order.
 
-    Used by the command-line entry points (_get_cli_genes) when a gene set is given and
+    Used by the command line (_get_cli_genes) when a gene set is given and
     _is_whole_gene_set(n_top_genes, len(gene_set_genes)) is False. gene_set_genes are the genes of the gene set
     found in the data (read_gene_set_genes). The genes are ranked among gene_set_genes only (highly_variable_genes
     with genes=), so the mean-variance trend is fitted on those genes; this can select different genes than ranking
@@ -580,7 +580,7 @@ def _uses_hvg_selection(n_top_genes: int | None, n_gene_set_genes: int | None = 
     """
     Whether n_top_genes selects highly variable genes, which needs the counts, rather than the whole gene set of
     n_gene_set_genes genes (with a gene set) or all genes (without one, n_gene_set_genes=None). Without a gene set,
-    n_top_genes must already be an integer, and > 0 selects HVGs: the command-line scripts (_get_cli_genes) resolve
+    n_top_genes must already be an integer, and > 0 selects HVGs: the command line (_get_cli_genes) resolves
     None to DEFAULT_N_TOP_GENES.
     """
     if n_gene_set_genes is not None:
@@ -603,7 +603,7 @@ def _get_cli_genes(
     batch_key: str | None,
     gene_set_genes: pd.Index | None,
 ) -> pd.Index:
-    """Return the genes both command-line scripts train on, by their --n_top_genes and --geneset_path rules.
+    """Return the genes the command line (python -m piano) trains on, by its --n_top_genes and --geneset_path rules.
 
     Without a gene set (gene_set_genes None): n_top_genes highly variable genes (None: DEFAULT_N_TOP_GENES), or all
     genes of the first AnnData for n_top_genes <= 0. With one (read_gene_set_genes): the whole set, unless
@@ -627,7 +627,7 @@ def _get_cli_genes(
 
 def _check_cli_files_have_genes(adata_list: List[ad.AnnData], genes: pd.Index):
     """
-    Raise a ValueError if a training file of the command-line scripts lacks some of the genes they selected
+    Raise a ValueError if a training file of the command line (python -m piano) lacks some of the genes it selected
     (_get_cli_genes, from the first file's genes), since every file is subset to these genes before training.
     """
     for index, adata in enumerate(adata_list):
@@ -641,7 +641,7 @@ def _check_cli_files_have_genes(adata_list: List[ad.AnnData], genes: pd.Index):
 
 
 def _print_cli_gene_selection(n_top_genes: int | None, gene_set_genes: pd.Index | None):
-    """Print the step _get_cli_genes takes with these arguments, as both command-line scripts report it."""
+    """Print the step _get_cli_genes takes with these arguments, as the command line (python -m piano) reports it."""
     # The same rule as _get_cli_genes: change both together
     if gene_set_genes is None:
         n_top_genes = DEFAULT_N_TOP_GENES if n_top_genes is None else n_top_genes

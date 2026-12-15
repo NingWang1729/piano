@@ -37,7 +37,7 @@ N_CELLS = 200
 N_GENES = 30
 MODES = ['piano', 'scvi']
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a GPU')
-# Repository root, so the subprocesses import this checkout of piano and find run_piano_integration.py
+# Repository root, so the subprocesses import this checkout of piano
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The training settings of every train() call here, unless a test changes them. The KL warm-up is set (and short), so
 # the KL weight changes from epoch to epoch and does not depend on max_epochs
@@ -373,15 +373,11 @@ def test_end_to_end_with_checkpoint_epochs(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Command-line flag: --checkpoint_epochs reaches the model's train() in both entry points
+# Command-line flag: --checkpoint_epochs reaches the model's train() in python -m piano
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('run_entry_point', [
-    "runpy.run_module('piano.__main__', run_name='__main__')",
-    f"runpy.run_path({os.path.join(REPO_ROOT, 'run_piano_integration.py')!r}, run_name='__main__')",
-], ids=['piano', 'run_piano_integration'])
 @pytest.mark.parametrize('flag, expected', [(['--checkpoint_epochs', '20', '50'], [20, 50]), ([], None)],
                          ids=['given', 'default'])
-def test_cli_passes_checkpoint_epochs_to_the_model(tmp_path, run_entry_point, flag, expected):
+def test_cli_passes_checkpoint_epochs_to_the_model(tmp_path, flag, expected):
     # A fresh interpreter in which piano.model.PIANO.train records its arguments and stops the script, so nothing is
     # trained
     path = tmp_path / 'adata.h5ad'
@@ -405,7 +401,7 @@ def test_cli_passes_checkpoint_epochs_to_the_model(tmp_path, run_entry_point, fl
         piano.model.PIANO.train = record_train
         sys.argv = {argv!r}
         try:
-            {run_entry_point}
+            runpy.run_module('piano.__main__', run_name='__main__')
         except TrainCalled:
             pass
     '''

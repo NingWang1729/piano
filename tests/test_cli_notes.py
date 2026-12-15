@@ -16,8 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of piano's notes in the model classes and the command-line scripts: the classes print only their epoch lines
-# unless piano's private notes switch is on, which the scripts turn on; the notes, and the error of a training run that
+# Tests of piano's notes in the model classes and the command line: the classes print only their epoch lines unless
+# piano's private notes switch is on, which python -m piano turns on; the notes, and the error of a training run that
 # diverged, count epochs from 1, as best_epoch does.
 
 import subprocess
@@ -170,7 +170,7 @@ def test_notes_on_change_no_result(capsys, tmp_path, class_name, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# The command-line scripts
+# The command line (python -m piano)
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('run', list(OUTPUT_RUNS))
 def test_scripts_turn_the_notes_on(tmp_path, data_paths, script_env, run):

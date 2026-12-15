@@ -411,8 +411,8 @@ def test_exact_end_to_end(tmp_path, memory_mode):
 
 
 # ---------------------------------------------------------------------------
-# Data loading workers, which the command-line scripts use in every memory mode not on the GPU (CPU, SparseCPU and
-# backed), do not change exact training
+# Data loading workers, which the command line (python -m piano) uses in every memory mode not on the GPU (CPU,
+# SparseCPU and backed), do not change exact training
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU', 'backed'])
 def test_exact_training_with_workers_is_bit_identical_to_without(tmp_path, memory_mode):

@@ -54,7 +54,7 @@ settings = Settings()
 
 # Whether the model classes print piano's notes to stdout, such as compilation, training start, early stopping and saved
 # files. It is read at each train() and inference call, and the epoch lines do not depend on it.
-# Private, not a piano.settings field: the command-line scripts turn it on with _set_print_notes
+# Private, not a piano.settings field: the command line (python -m piano) turns it on with _set_print_notes
 _print_notes = False
 
 

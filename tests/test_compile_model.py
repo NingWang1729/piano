@@ -38,13 +38,10 @@ N_GENES = 50
 # 200 cells in batches of 20: every training batch is full in PIANO mode (200 cells) and in scVI mode (its 90% split,
 # 180 cells), so each mode compiles one graph only, which keeps these tests fast
 BATCH_SIZE = 20
-# Repository root, so the subprocesses import this checkout of piano and find run_piano_integration.py
+# Repository root, so the subprocesses import this checkout of piano
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
-CLI_ENTRY_POINTS = {
-    'piano': [sys.executable, '-m', 'piano'],
-    'run_piano_integration': [sys.executable, os.path.join(REPO_ROOT, 'run_piano_integration.py')],
-}
+CLI_ENTRY_POINTS = {'piano': [sys.executable, '-m', 'piano']}
 
 
 # ---------------------------------------------------------------------------
@@ -213,16 +210,13 @@ def test_no_cpp_compiler_fixture_restores_the_compiler_setting(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Both command-line scripts: --compile_model False trains without a C++ compiler on the CPU
+# The command line: --compile_model False trains without a C++ compiler on the CPU
 # ---------------------------------------------------------------------------
-# --compile_model False in both scripts; the default in one only, as both pass the flag the same way and each run costs
-# seconds of imports
 @pytest.mark.parametrize('entry_point, compile_args, expected_error', [
     ('piano', [], 'RuntimeError: compile_model=True compiles the training step on the CPU'),
     # The model gets past the C++ compiler check and stops at the next check, as the batch is larger than the data
     ('piano', ['--compile_model', 'False'], 'ValueError: .*batch_size'),
-    ('run_piano_integration', ['--compile_model', 'False'], 'ValueError: .*batch_size'),
-], ids=['piano-default', 'piano-compile_model_false', 'run_piano_integration-compile_model_false'])
+], ids=['piano-default', 'piano-compile_model_false'])
 def test_cli_compile_model_on_cpu_without_cpp_compiler(tmp_path, entry_point, compile_args, expected_error):
     # The default batch size (512) is larger than the 200 cells, so the run stops at model creation either way, before
     # any training: which error it stops on shows whether the model was asked to compile. CXX names no compiler, and

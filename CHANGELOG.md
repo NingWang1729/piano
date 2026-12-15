@@ -30,10 +30,10 @@ leads with the model classes. In short (the detailed entries follow):
     `patience`, `min_delta`), with scvi-tools' names as aliases, also as the command line's flags
 - Changed: the default network is 3 x 256 with 32 latent dimensions everywhere (4 x 512 is recommended for large
   datasets); PIANO mode's KL weight rises to 1.0 over 400 epochs, as in scVI, and the adversary warms up over its own
-  200 epochs; the command-line scripts train through the model classes, print one line of losses per epoch and also save
-  `model/`, and their scVI mode now defaults to the ZINB likelihood; several printed warnings are now `warnings.warn`
-  warnings; models saved by earlier versions (piano 0.2 included) no longer load (see Changed for how to keep a trained
-  model).
+  200 epochs; the command line (`python -m piano`) trains through the model classes, prints one line of losses per
+  epoch and also saves `model/`, and its scVI mode now defaults to the ZINB likelihood; `run_piano_integration.py` is
+  now a short example script to copy and edit; several printed warnings are now `warnings.warn` warnings; models saved
+  by earlier versions (piano 0.2 included) no longer load (see Changed for how to keep a trained model).
 - Deprecated: nothing.
 - Removed: the Composer (`piano.Composer`, the module `piano.utils.composer`), files saved by `Composer.save` and the
   command line's `pianist.pkl`: use `piano.model.PIANO` or `piano.model.SCVI`; `piano.streaming_hvg_indices`: select
@@ -186,10 +186,10 @@ leads with the model classes. In short (the detailed entries follow):
   all training output. The progress bar over each epoch's minibatches is off by default and shown, on stderr with the
   same `Epoch n/N` label, with the new `train(show_minibatch_progress=True)`, which raises a `ValueError` with
   `enable_progress_bar=False` or for a value that is not a bool.
-- The command-line scripts (`python -m piano` and `run_piano_integration.py`) train through `piano.model.PIANO`
-  (`--mode piano`) or `piano.model.SCVI` (`--mode scvi`), with the same settings as before, apart from `--batch_key` in
-  PIANO mode (below), and also save the trained model to `model/` in the run folder (load it with the mode's class's
-  `load`). The checkpoint files, latents, plots and benchmarking outputs are written as before.
+- The command line (`python -m piano`) trains through `piano.model.PIANO` (`--mode piano`) or `piano.model.SCVI`
+  (`--mode scvi`), with the same settings as before, apart from `--batch_key` in PIANO mode (below), and also saves the
+  trained model to `model/` in the run folder (load it with the mode's class's `load`). The checkpoint files, latents,
+  plots and benchmarking outputs are written as before.
 - `--show_minibatch_progress True/False` in the command-line scripts (default False) shows the progress bar over each
   epoch's minibatches, labeled with the epoch lines' `Epoch n/N`.
 - `notes=False` in `to_stored_csr`, `to_stored_dense` and the in-memory dataset classes of `piano.utils.data` leaves
@@ -197,6 +197,18 @@ leads with the model classes. In short (the detailed entries follow):
 
 ### Changed
 
+- `run_piano_integration.py` is now a short, commented example script to copy and edit, built on piano's public API. It
+  takes only `--adata_train_list`, `--outdir`, `--categorical_covariate_keys`, `--batch_key`, `--hvg_batch_key`,
+  `--mode`, `--max_epochs` and `--umap_labels`; runs that pass any other flag (e.g. `--adata_valid` or `--version`) stop
+  with a usage error, and `python -m piano` takes every flag as before. In the script's PIANO mode the batch is one of
+  `--categorical_covariate_keys`, and its `--batch_key` (scVI's batch, scVI mode only) is a usage error. It selects
+  highly variable genes before training, within the batches of `--hvg_batch_key` (by default across all cells). It
+  writes the model, the checkpoints, the latents (`latents.h5ad`, without counts) and the UMAP plots directly into
+  `--outdir` (not `<outdir>/piano/piano_v<version>/`), reads .h5ad files only and prints no notes. Its scVI mode trains
+  `piano.model.SCVI`'s defaults (one inverse dispersion per gene, minibatches of 128 cells, FP32 matmuls) with the same
+  3 x 256 network and 32 latent dimensions, not the command line's scVI mode. Both modes pick the device's memory mode
+  (`memory_mode=None`) and load data without workers. In the other entries of this release, "the command-line scripts"
+  means `python -m piano`.
 - The command-line scripts' scVI mode (`--mode scvi`) now defaults to the ZINB likelihood, as `piano.model.SCVI` and
   scvi-tools do (previously 'nb'); pass `--distribution nb` for the old default. The scripts pass each setting by
   piano's name, and accept scvi-tools' names as alias flags (`--n_latent`, `--gene_likelihood`, `--max_kl_weight`,

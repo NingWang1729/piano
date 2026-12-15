@@ -16,10 +16,10 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of both command-line scripts (python -m piano and run_piano_integration.py) training through the model classes,
-# piano.model.PIANO for --mode piano and piano.model.SCVI for --mode scvi. Only the route changes: a script run trains
-# the same model as the class built with the same settings (each flag goes to the class's keyword of the same name),
-# and writes the same outputs as before, plus the model folder {outdir}/model (model.save), and no pianist.pkl.
+# Tests of the command line (python -m piano) training through the model classes, piano.model.PIANO for --mode piano
+# and piano.model.SCVI for --mode scvi. Only the route changes: a script run trains the same model as the class built
+# with the same settings (each flag goes to the class's keyword of the same name), and writes the same outputs as
+# before, plus the model folder {outdir}/model (model.save), and no pianist.pkl.
 #
 # API assumed, as in the model classes' own tests: constructor keywords layer, batch_key, categorical_covariate_keys,
 # continuous_covariate_keys, n_hidden, n_layers, latent_size, distribution, memory_mode, num_workers, compile_model,
@@ -35,7 +35,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # class's folder).
 #
 # Each script run is shared by the tests that read it (one run per configuration and module), and all runs train small
-# models for a few epochs on the CPU, uncompiled, on one CPU thread (the scripts through script_env, the class runs in
+# models for a few epochs on the CPU, uncompiled, on one CPU thread (the CLI through script_env, the class runs in
 # this process through one_cpu_thread): same-seed CPU training on one thread is bit-identical, so the latents are
 # compared with a tight tolerance (with several threads, the order of summations, and so the last bits, can differ
 # between processes, which training amplifies). Tests marked as coverage pass before the change too; the others fail
@@ -76,7 +76,7 @@ RTOL, ATOL = 1e-5, 1e-6
 COMMON_FLAGS = ['--n_top_genes', '-1', '--save_adata', '--compile_model', 'False', '--n_pcs_pca', '10']
 SMALL_NETWORK_FLAGS = ['--n_hidden', '16', '--n_layers', '1', '--latent_size', '4']
 SMALL_NETWORK = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 4}
-# Every class run, as the scripts pass them: uncompiled, deterministic=False (the scripts' default)
+# Every class run, as the command line passes them: uncompiled, deterministic=False (its default)
 COMMON_MODEL = {'compile_model': False, 'deterministic': False}
 # The files every script run writes under its run folder (outdir/piano/piano_v<version>), in both modes
 COMMON_OUTPUTS = ['integration_results/adata_integrated.h5ad', 'checkpoints/model_last.pt',
@@ -85,7 +85,7 @@ COMMON_OUTPUTS = ['integration_results/adata_integrated.h5ad', 'checkpoints/mode
 DUPLICATE_BATCH_KEY_WARNING = 'is also in categorical_covariate_keys: it is used once'
 # The default network of every mode and class from 0.3.0 on: 3 hidden layers of 256 units, 32 latent dimensions
 DEFAULT_NETWORK = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32}
-# The field name of each scvi-tools alias the scripts pass, as the model's settings view shows it. Written out rather
+# The field name of each scvi-tools alias the CLI passes, as the model's settings view shows it. Written out rather
 # than read from the model classes' alias tables, so a wrong entry there fails these tests instead of being mirrored
 FIELD_NAMES = {
     'n_latent': 'latent_size', 'gene_likelihood': 'distribution',
@@ -96,8 +96,9 @@ FIELD_NAMES = {
 
 def cli_num_workers(memory_mode):
     """
-    The scripts' data loading workers: none with a GPU memory mode, 11 with a CPU one. The class runs use the same,
-    since in the fast modes the number of workers changes the trained model (a check on the scripts showed it).
+    The command line's data loading workers: none with a GPU memory mode, 11 with a CPU one. The class runs use the
+    same, since in the fast modes the number of workers changes the trained model (a check on the command line showed
+    it).
     """
     return 0 if 'gpu' in memory_mode.lower() else 11
 
@@ -276,22 +277,17 @@ CONFIGURATIONS = {
     'scvi_flags': scvi_flags_run(exact=False),
     'exact_scvi_flags': scvi_flags_run(exact=True),
 }
-# The script runs: every configuration through python -m piano, and some through run_piano_integration.py too, so
-# that a mapping changed in one script only is caught
+# The script runs: every configuration through python -m piano
 RUNS = {
     'piano-piano_defaults': ('piano', 'piano_defaults'),
     'piano-scvi_defaults': ('piano', 'scvi_defaults'),
-    'run_piano_integration-scvi_defaults': ('run_piano_integration', 'scvi_defaults'),
     'piano-piano_flags': ('piano', 'piano_flags'),
-    'run_piano_integration-piano_flags': ('run_piano_integration', 'piano_flags'),
     'piano-piano_adversary_warmup': ('piano', 'piano_adversary_warmup'),
-    'run_piano_integration-piano_adversary_warmup': ('run_piano_integration', 'piano_adversary_warmup'),
     'piano-piano_files': ('piano', 'piano_files'),
     'piano-scvi_flags': ('piano', 'scvi_flags'),
     'piano-exact_scvi_flags': ('piano', 'exact_scvi_flags'),
-    'run_piano_integration-exact_scvi_flags': ('run_piano_integration', 'exact_scvi_flags'),
 }
-DEFAULTS_RUNS = ['piano-piano_defaults', 'piano-scvi_defaults', 'run_piano_integration-scvi_defaults']
+DEFAULTS_RUNS = ['piano-piano_defaults', 'piano-scvi_defaults']
 COUNTERFACTUAL_RUNS = [name for name in RUNS if '--plot_counterfactual' in CONFIGURATIONS[RUNS[name][1]].flags]
 
 
@@ -407,8 +403,8 @@ def script_args(configuration, data_paths, outdir):
 @pytest.fixture(scope='module')
 def script_env(tmp_path_factory):
     """
-    CPU_ENV without rapids_singlecell, so the scripts use scanpy's neighbors and UMAP, and with one CPU thread, so that
-    their training is bit-identical to the class runs of this module (see one_cpu_thread).
+    CPU_ENV without rapids_singlecell, so the command line uses scanpy's neighbors and UMAP, and with one CPU thread, so
+    that its training is bit-identical to the class runs of this module (see one_cpu_thread).
     """
     one_thread = {'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1', 'MKL_DYNAMIC': 'FALSE'}
     return {**without_rapids_env(tmp_path_factory.mktemp('env')), **one_thread}
@@ -417,8 +413,8 @@ def script_env(tmp_path_factory):
 @pytest.fixture(scope='module', autouse=True)
 def one_cpu_thread():
     """
-    torch on one CPU thread for this module's class runs (training, latents, counterfactuals), as the scripts
-    (script_env); the previous number of threads is restored afterwards.
+    torch on one CPU thread for this module's class runs (training, latents, counterfactuals), as the command
+    line (script_env); the previous number of threads is restored afterwards.
     """
     n_threads = torch.get_num_threads()
     torch.set_num_threads(1)
@@ -667,7 +663,7 @@ def test_default_gpu_memory_mode_without_gpu_warns_once_with_the_flag(script_run
 # Outputs: the same files as before and the new model folder, without the old pickle
 # ---------------------------------------------------------------------------
 # Checkpoints under the run folder's checkpoints/, the integrated AnnData with its representations and the UMAP plots
-# (coverage), and no pianist.pkl, which the scripts no longer write
+# (coverage), and no pianist.pkl, which the command line no longer writes
 @pytest.mark.parametrize('name', list(RUNS))
 def test_script_writes_its_outputs(name, script_run):
     configuration = CONFIGURATIONS[RUNS[name][1]]
@@ -710,9 +706,9 @@ MODE_NETWORK_CONSTANTS = {
 }
 
 
-@pytest.mark.parametrize('name', DEFAULTS_RUNS + ['piano-exact_scvi_flags', 'run_piano_integration-exact_scvi_flags'])
+@pytest.mark.parametrize('name', DEFAULTS_RUNS + ['piano-exact_scvi_flags'])
 def test_model_folder_holds_the_modes_network_constants(name, script_run):
-    # The scripts leave the network's constants to the class, so each mode keeps its own
+    # The command line leaves the network's constants to the class, so each mode keeps its own
     configuration = CONFIGURATIONS[RUNS[name][1]]
     model = model_class(configuration.model_class).load(str(run_folder(script_run, name) / 'model'), accelerator='cpu')
     expected = MODE_NETWORK_CONSTANTS[configuration.mode]
@@ -747,12 +743,10 @@ FIRST_EPOCH_FIELD = {'scvi': 'Loss', 'piano': 'Total'}
 PROGRESS_BAR = re.compile(r'\d+/\d+ \[')
 # The epochs trained by the runs with early stopping (SHARED_FLAGS: patience 1 and an unreachable min_delta)
 EARLY_STOPPING_EPOCHS = 2
-# One script run per mode through python -m piano, and scVI mode through run_piano_integration.py too, for the runs of
-# their own
+# One python -m piano run per mode, for the tests of their outputs
 OUTPUT_RUNS = {
     'piano-piano': ('piano', PIANO_DEFAULTS_RUN),
     'piano-scvi': ('piano', SCVI_DEFAULTS_RUN),
-    'run_piano_integration-scvi': ('run_piano_integration', SCVI_DEFAULTS_RUN),
 }
 
 

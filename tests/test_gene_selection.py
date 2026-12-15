@@ -226,10 +226,10 @@ def test_editing_callers_obs_after_training_leaves_training_data_unchanged():
 
 
 # ---------------------------------------------------------------------------
-# Gene selection helpers of the command-line scripts, also for users who select genes before creating a model
+# Gene selection helpers of the command line (python -m piano), also for users who select genes before creating a model
 # ---------------------------------------------------------------------------
 def test_read_gene_set_genes(tmp_path):
-    # Coverage of the public helper both CLIs use, also to subset AnnDatas to a gene set before creating a model
+    # Coverage of the public helper python -m piano uses, also to subset AnnDatas to a gene set before creating a model
     import piano
     import piano.utils
     from piano import read_gene_set_genes
@@ -247,6 +247,6 @@ def test_read_gene_set_genes(tmp_path):
     (10, 30, True), (29, 30, True), (None, 30, False), (0, 30, False), (-1, 30, False), (30, 30, False), (31, 30, False),
 ])
 def test_uses_hvg_selection(n_top_genes, n_gene_set_genes, expected):
-    # Coverage of the rule of both CLIs (_get_cli_genes): with a gene set, only 0 < n_top_genes < its size ranks HVGs
+    # Coverage of python -m piano's rule (_get_cli_genes): with a gene set, only 0 < n_top_genes < its size ranks HVGs
     from piano.utils.preprocessing import _uses_hvg_selection
     assert _uses_hvg_selection(n_top_genes, n_gene_set_genes) is expected
