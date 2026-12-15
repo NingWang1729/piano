@@ -22,7 +22,6 @@ scvi-tools' train(), get_latent_representation(), save() and load() onto the uni
 """
 
 import dataclasses
-import math
 import numbers
 import os
 import sys
@@ -281,33 +280,6 @@ def _check_unsupported_arguments_at_default(arguments):
             raise NotImplementedError(f"{name} is not supported by piano's model classes yet: leave it at {default!r}")
 
 
-def _is_real_number(value):
-    """Return True if value is a real number, numpy's included, and not a bool."""
-    # bool is a subclass of int, but True is no number of a setting
-    return isinstance(value, numbers.Real) and not isinstance(value, bool)
-
-
-def _check_positive_number_or_none(name, value):
-    """Raise a ValueError unless value, the value of setting name, is None or a finite number above 0."""
-    # NaN fails the comparisons
-    if value is not None and not (_is_real_number(value) and 0 < value < math.inf):
-        raise ValueError(f"{name} must be None (the mode's default) or a finite number above 0, not {value!r}")
-
-
-def _check_batchnorm_momentum(batchnorm_momentum):
-    """Raise a ValueError unless batchnorm_momentum is None or a number in [0, 1], the weight of each new minibatch."""
-    if batchnorm_momentum is not None and not (_is_real_number(batchnorm_momentum) and 0 <= batchnorm_momentum <= 1):
-        raise ValueError(f"batchnorm_momentum must be None (the mode's default) or a number in [0, 1], not "
-                         f"{batchnorm_momentum!r}")
-
-
-def _check_network_constants(model_settings):
-    """Raise a ValueError unless the network's constants in model_settings are None or in their ranges."""
-    _check_positive_number_or_none('batchnorm_eps', model_settings['batchnorm_eps'])
-    _check_batchnorm_momentum(model_settings['batchnorm_momentum'])
-    _check_positive_number_or_none('epsilon', model_settings['epsilon'])
-
-
 def _check_arguments_not_none(arguments):
     """
     Raise a ValueError naming the first of train()'s arguments that is None.
@@ -469,8 +441,6 @@ class _VAEModel:
         :param model_settings: The settings these arguments give, under the settings' names, memory_mode and random_seed
             included.
         """
-        # The settings both classes take that no core check covers, before any data are read
-        _check_network_constants(model_settings)
         adatas = checked_adata_list(adata)
         self._adata = adata
         self._init_args = init_args

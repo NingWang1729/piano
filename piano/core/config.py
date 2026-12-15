@@ -34,6 +34,7 @@ the same code, with the same messages. Checks that need the AnnDatas (columns, c
 
 import dataclasses
 import functools
+import math
 import numbers
 import os
 import warnings
@@ -248,22 +249,61 @@ def _check_num_workers(num_workers, memory_mode):
         )
 
 
-def _check_decoder_dropout_rate(decoder_dropout_rate):
-    """Raise unless decoder_dropout_rate is None (same as dropout_rate) or a dropout probability in [0, 1]."""
-    if decoder_dropout_rate is None:
-        return
-    # bool is a subclass of int, but True is not a probability; NaN fails both comparisons
-    is_number = isinstance(decoder_dropout_rate, numbers.Real) and not isinstance(decoder_dropout_rate, bool)
-    if not is_number or not 0 <= decoder_dropout_rate <= 1:
-        raise ValueError(
-            f"decoder_dropout_rate must be None or a number in [0, 1], not {decoder_dropout_rate!r}: "
-            "use None for the decoder to use dropout_rate too"
-        )
-
-
 def is_integer(value):
     """Return True if value is an integer (Python's or numpy's), not a bool (which Python counts as an integer)."""
     return isinstance(value, numbers.Integral) and not isinstance(value, (bool, np.bool_))
+
+
+def is_number(value):
+    """
+    Return True if value is a real number: an int, a float, or a numpy integer or floating scalar.
+
+    Bools (also numpy's) are no numbers here, although Python counts True as 1. Other number types, such as
+    fractions.Fraction, are refused too, as a saved model could not hold them.
+    """
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_))
+
+
+def validate_number(name, value, *, above=None, at_least=None, below=None, at_most=None, allow_none=False):
+    """
+    Raise a ValueError naming name unless value is a finite number within the bounds given.
+
+    above and at_least are lower bounds that value must exceed or reach, and below and at_most upper bounds it must
+    stay under or reach at most. numpy's numbers and ints are taken. With allow_none, None is taken too, as the
+    setting's default. One message, which states the bounds, serves every value refused, so it always names the fix.
+    """
+    if value is None and allow_none:
+        return
+    # NaN and the infinities are numbers but not finite ones; the bounds are compared only for a finite number
+    fits = is_number(value) and math.isfinite(value) and (
+        (above is None or value > above) and (at_least is None or value >= at_least)
+        and (below is None or value < below) and (at_most is None or value <= at_most))
+    if not fits:
+        raise ValueError(f"{name} must be {_shown_bounds(above, at_least, below, at_most)}, not {value!r}")
+
+
+def _shown_bounds(above, at_least, below, at_most):
+    """
+    Return the text of validate_number's bounds in a message, such as 'a number in [0, 1)' (an interval is finite),
+    'a finite number above 0', 'a finite number of at least 0' or, without bounds, 'a finite number'.
+    """
+    has_lower = at_least is not None or above is not None
+    has_upper = below is not None or at_most is not None
+    if has_lower and has_upper:
+        lower = f'[{at_least}' if at_least is not None else f'({above}'
+        upper = f'{below})' if below is not None else f'{at_most}]'
+        return f'a number in {lower}, {upper}'
+
+    # One bound or none
+    if at_least is not None:
+        return f'a finite number of at least {at_least}'
+    if above is not None:
+        return f'a finite number above {above}'
+    if below is not None:
+        return f'a finite number below {below}'
+    if at_most is not None:
+        return f'a finite number of at most {at_most}'
+    return 'a finite number'
 
 
 def _shown_integer(value):
@@ -348,14 +388,12 @@ def _check_exact_random_seed(random_seed):
 
 def _is_train_fraction(train_size):
     """
-    Return True if train_size is a number above 0 and at most 1. Only int, float and numpy integer and floating scalars
-    count as numbers: bools (also numpy's) are refused, unlike in scvi-tools, which reads True as 1.0, and so are other
-    number types (e.g. fractions.Fraction), which a saved model could not load.
+    Return True if train_size is a number (is_number) above 0 and at most 1.
+
+    Bools are refused, unlike in scvi-tools, which reads True as 1.0.
     """
-    # bool is a subclass of int; np.bool_ is not a numpy integer
-    is_number = isinstance(train_size, (int, float, np.integer, np.floating)) and not isinstance(train_size, bool)
     # NaN fails the comparison too
-    return is_number and 0 < train_size <= 1
+    return is_number(train_size) and 0 < train_size <= 1
 
 
 def _check_scvi_train_size(train_size):
@@ -480,6 +518,17 @@ MODEL_VALUE_RULES = {
     'n_hidden': functools.partial(validate_integer, minimum=1, allow_none=True),
     'n_layers': functools.partial(validate_integer, minimum=1, allow_none=True),
     'latent_size': functools.partial(validate_integer, minimum=1, allow_none=True),
+    # Dropout probabilities: 1 would drop every unit
+    'dropout_rate': functools.partial(validate_number, at_least=0, below=1),
+    'decoder_dropout_rate': functools.partial(validate_number, at_least=0, below=1),
+    # The network's numerical constants, None until build_config fills in the mode's default. Batch normalization's
+    # term added to the variance, and epsilon (the floor of PIANO's posterior standard deviation, added to scVI's
+    # posterior variance): 0 could divide by zero
+    'batchnorm_eps': functools.partial(validate_number, above=0, allow_none=True),
+    'epsilon': functools.partial(validate_number, above=0, allow_none=True),
+    # The share of each minibatch in batch normalization's running statistics: torch takes any float (None, a
+    # cumulative average, is not offered), but only [0, 1] mixes the old and new statistics
+    'batchnorm_momentum': functools.partial(validate_number, at_least=0, at_most=1, allow_none=True),
     # None until build_config fills in the mode's default
     'adversarial': functools.partial(validate_bool, allow_none=True),
 }
@@ -497,6 +546,13 @@ TRAINING_VALUE_RULES = {
     'n_annealing_epochs': functools.partial(validate_integer, minimum=0),
     'n_adv_annealing_epochs': functools.partial(validate_integer, minimum=0, allow_none=True),
     'patience': functools.partial(validate_integer, minimum=0),
+    'lr': functools.partial(validate_number, above=0),
+    'weight_decay': functools.partial(validate_number, at_least=0),
+    'min_kld_weight': functools.partial(validate_number, at_least=0),
+    'max_kld_weight': functools.partial(validate_number, at_least=0),
+    'min_adv_weight': functools.partial(validate_number, at_least=0),
+    'max_adv_weight': functools.partial(validate_number, at_least=0),
+    'min_delta': functools.partial(validate_number, at_least=0),
     # A seed numpy's legacy generator and scvi-tools take; None until the model classes resolve it
     'random_seed': functools.partial(validate_integer, minimum=0, maximum=MAX_SEED, allow_none=True),
     'early_stopping': validate_bool,
@@ -512,6 +568,9 @@ DATA_CANONICAL_RULES = {
     'categorical_covariate_keys': canonical_covariate_keys, 'continuous_covariate_keys': canonical_covariate_keys,
     'sparse_continuous_covariate_keys': canonical_sparse_covariate_pairs,
 }
+# The settings whose rule is validate_number, which hold a float
+NUMBER_SETTINGS = tuple(name for rules in (MODEL_VALUE_RULES, TRAINING_VALUE_RULES) for name, rule in rules.items()
+                        if getattr(rule, 'func', None) is validate_number)
 VALUE_RULES = {
     **MODEL_VALUE_RULES, **DATA_VALUE_RULES, **DATA_CANONICAL_RULES, **TRAINING_VALUE_RULES, **OUTPUT_VALUE_RULES,
 }
@@ -546,8 +605,14 @@ def _store_canonical_group_values(group, canonical_rules):
 # ---------------------------------------------------------------------------
 # Builtin values: what a group stores, so saved settings hold plain Python values
 # ---------------------------------------------------------------------------
-def _as_builtin(value):
-    """value with numpy scalars as Python's (np.int64(3) gives 3, np.float32 a float, np.bool_ a bool)."""
+def _as_builtin(name, value):
+    """
+    Return value with numpy scalars as Python's (np.int64(3) gives 3, np.float32 a float, np.bool_ a bool).
+
+    The number setting name (NUMBER_SETTINGS) holds a float, also when given an int.
+    """
+    if name in NUMBER_SETTINGS and value is not None:
+        return float(value)
     return value.item() if isinstance(value, np.generic) else value
 
 
@@ -558,7 +623,7 @@ def _store_builtins(group):
     object.__setattr__ is the documented way for a frozen dataclass to set its own fields in __post_init__.
     """
     for group_field in dataclasses.fields(group):
-        object.__setattr__(group, group_field.name, _as_builtin(getattr(group, group_field.name)))
+        object.__setattr__(group, group_field.name, _as_builtin(group_field.name, getattr(group, group_field.name)))
 
 
 # ---------------------------------------------------------------------------
@@ -584,7 +649,7 @@ class ModelConfig:
     batchnorm_momentum: float
     epsilon: float
     # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): scVI mode requires their defaults
-    decoder_dropout_rate: float | None = 0.0
+    decoder_dropout_rate: float = 0.0
 
     def __post_init__(self):
         object.__setattr__(self, 'mode', canonical_mode(self.mode))
@@ -595,7 +660,6 @@ class ModelConfig:
             self._check_piano_settings()
         else:
             self._check_scvi_settings()
-        _check_decoder_dropout_rate(self.decoder_dropout_rate)
         object.__setattr__(self, 'distribution', canonical_distribution(self.distribution))
         object.__setattr__(self, 'parameterization', canonical_parameterization(self.parameterization))
         object.__setattr__(self, 'dispersion', canonical_dispersion(self.dispersion))

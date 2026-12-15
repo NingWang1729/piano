@@ -209,6 +209,11 @@ leads with the model classes. In short (the detailed entries follow):
     at least 0, `samples_per_class` at least 1, `random_seed` from 0 to 2**32 - 1 in every mode, and in `train()`
     `max_epochs` and `batch_size` at least 1, and `n_annealing_epochs` and `patience` (or their aliases) and PIANO's
     `n_adv_annealing_epochs` at least 0.
+  - Number arguments must be finite numbers (ints and numpy's numbers are taken and held as floats; a str or a bool
+    raises a `ValueError`) within their ranges: `dropout_rate` and PIANO's `decoder_dropout_rate` from 0 up to, but not
+    including, 1 (`dropout_rate=1` is no longer taken), `batchnorm_eps` and `epsilon` above 0, `batchnorm_momentum`
+    from 0 to 1, and in `train()` `lr` above 0, and `weight_decay`, `min_kld_weight`, `max_kld_weight`, `min_delta`
+    (or their aliases) and PIANO's `min_adv_weight` and `max_adv_weight` at least 0.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
@@ -247,8 +252,8 @@ leads with the model classes. In short (the detailed entries follow):
 - `python -m piano` refuses a covariate key listed twice, or a column given as both kinds of covariate, with a usage
   error before reading any data (0.2.3 took either).
 - The command-line scripts stop before training, with an error naming the setting, for numbers out of their range that
-  0.2.3 trained on or failed on during training, such as `--batch_size 0`, `--n_hidden 0` or a negative
-  `--n_annealing_epochs`.
+  0.2.3 trained on or failed on during training, such as `--batch_size 0`, `--n_hidden 0`, a negative
+  `--n_annealing_epochs`, `--lr 0` or a negative `--lr`, `--weight_decay` or `--max_kld_weight`.
 - The command-line scripts' scVI mode (`--mode scvi`) now defaults to the ZINB likelihood, as `piano.model.SCVI` and
   scvi-tools do (previously 'nb'); pass `--distribution nb` for the old default. The scripts pass each setting by
   piano's name, and accept scvi-tools' names as alias flags (`--n_latent`, `--gene_likelihood`, `--max_kl_weight`,

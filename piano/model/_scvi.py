@@ -75,7 +75,7 @@ class SCVI(_VAEModel):
     :param n_hidden: Units per hidden layer.
     :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.
-    :param dropout_rate: Dropout of the encoder layers.
+    :param dropout_rate: Dropout of the encoder layers, a number in [0, 1).
     :param batchnorm_eps: PIANO extension: the batch normalization layers' eps, added to the variance, a number above 0;
         None (default): scvi-tools' 1e-3.
     :param batchnorm_momentum: PIANO extension: the weight of each new minibatch in the batch normalization layers'

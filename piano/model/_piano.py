@@ -23,7 +23,7 @@ from piano.core.inference import (
     counterfactual_mask_and_values, inference_memory_mode, validate_counterfactual_query,
 )
 from piano.model._base import (
-    PLAN_KWARGS_SETTINGS, _VAEModel, _is_real_number, _settings_from_constructor_arguments,
+    PLAN_KWARGS_SETTINGS, _VAEModel, _settings_from_constructor_arguments,
     _validate_constructor_arguments, _with_canonical_covariate_keys,
 )
 
@@ -49,14 +49,6 @@ def _check_constructor_keywords(keywords):
     else:
         fix = f"pass train(plan_kwargs={{{name!r}: {value!r}}}) instead"
     raise TypeError(f"{name} is a training setting, which the constructor does not take: {fix}")
-
-
-def _check_decoder_dropout_probability(decoder_dropout_rate):
-    """Raise a ValueError unless decoder_dropout_rate is a dropout probability, a number in [0, 1)."""
-    # NaN fails the comparisons
-    if not _is_real_number(decoder_dropout_rate) or not 0 <= decoder_dropout_rate < 1:
-        raise ValueError(f"decoder_dropout_rate must be a number in [0, 1), not {decoder_dropout_rate!r}: give the "
-                         "dropout probability of the decoder's hidden layers (0.0 for none)")
 
 
 class PIANO(_VAEModel):
@@ -102,7 +94,7 @@ class PIANO(_VAEModel):
     :param n_hidden: Units per hidden layer.
     :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.
-    :param dropout_rate: Dropout of the encoder layers.
+    :param dropout_rate: Dropout of the encoder layers, a number in [0, 1).
     :param decoder_dropout_rate: Dropout of the decoder's hidden layers, a number in [0, 1); 0.0 (default) has none.
     :param batchnorm_eps: The batch normalization layers' eps, added to the variance, a number above 0; None (default):
         1e-5, torch's default.
@@ -162,7 +154,6 @@ class PIANO(_VAEModel):
         _check_constructor_keywords(other_keywords)
         # Every value first, before any rule or warning reads one
         _validate_constructor_arguments(init_args)
-        _check_decoder_dropout_probability(decoder_dropout_rate)
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")

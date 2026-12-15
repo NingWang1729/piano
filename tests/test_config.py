@@ -265,6 +265,50 @@ def test_exact_mode_without_a_seed_raises_naming_random_seed():
         small_config('exact', random_seed=None)
 
 
+# Number settings: (values that raise for their bounds, boundary values taken, whether None is taken)
+NUMBER_SETTINGS = {
+    'dropout_rate': ([-0.1, 1.0], [0, 0.99], False), 'decoder_dropout_rate': ([-0.1, 1.0], [0, 0.99], False),
+    'lr': ([0, -1e-3], [1e-12], False), 'weight_decay': ([-1e-6], [0], False),
+    'min_kld_weight': ([-0.1], [0], False), 'max_kld_weight': ([-0.1], [0], False),
+    'min_adv_weight': ([-0.1], [0], False), 'max_adv_weight': ([-0.1], [0], False), 'min_delta': ([-1.0], [0], False),
+    # The network's constants take None until build_config fills in the mode's default
+    'batchnorm_eps': ([0, -1e-5], [1e-12], True), 'epsilon': ([0, -1e-5], [1e-12], True),
+    'batchnorm_momentum': ([-0.1, 1.1], [0, 1], True),
+}
+
+
+@pytest.mark.parametrize('name', NUMBER_SETTINGS)
+def test_number_setting_that_is_no_finite_number_raises_naming_the_setting(name):
+    for value in ['0.1', True, np.True_, np.nan, np.inf]:
+        with pytest.raises(ValueError, match=f'{name} must be a (finite )?number'):
+            small_config(**{name: value})
+
+
+@pytest.mark.parametrize('name', NUMBER_SETTINGS)
+def test_number_setting_outside_its_range_raises_naming_the_setting(name):
+    for value in NUMBER_SETTINGS[name][0]:
+        with pytest.raises(ValueError, match=f'{name} must be'):
+            small_config(**{name: value})
+
+
+def test_batchnorm_momentum_above_one_raises_naming_its_range():
+    # The share of each minibatch in the running statistics: only [0, 1] mixes the old and new statistics
+    with pytest.raises(ValueError, match=re.escape('batchnorm_momentum must be a number in [0, 1], not 1.1')):
+        small_config(batchnorm_momentum=1.1)
+
+
+@pytest.mark.parametrize('name', NUMBER_SETTINGS)
+def test_number_setting_takes_its_bounds_as_floats_and_its_none(name):
+    from piano.core.config import PIANO_DEFAULTS
+
+    _, taken, takes_none = NUMBER_SETTINGS[name]
+    for value in [*taken, np.float32(taken[-1]), *([None] if takes_none else [])]:
+        stored = get_field(small_config(**{name: value})[0], name)
+        # None takes the mode's default
+        expected = PIANO_DEFAULTS[name] if value is None else float(value)
+        assert type(stored) is float and stored == expected
+
+
 def test_sparse_covariate_pairs_read_back_from_json_lists_as_tuples():
     from piano.core.config import Config
 

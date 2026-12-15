@@ -20,6 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # in train() before any device warning, determinism flag or training. Their errors name the argument as the user typed
 # it (n_latent, a plan_kwargs key, a trainer keyword), never the setting behind it.
 
+import math
 import os
 import re
 import warnings
@@ -159,6 +160,8 @@ def test_load_that_raises_gives_no_cpu_warning(tmp_path):
 @pytest.mark.parametrize('make_model, key, value, message, setting', [
     (make_scvi_model, 'n_epochs_kl_warmup', -1, 'must be at least 0', 'n_annealing_epochs'),
     (make_piano_model, 'n_epochs_kl_warmup', 1.5, 'must be an integer', 'n_annealing_epochs'),
+    (make_scvi_model, 'max_kl_weight', -0.1, 'must be a finite number of at least 0', 'max_kld_weight'),
+    (make_piano_model, 'min_kl_weight', '0.1', 'must be a finite number of at least 0', 'min_kld_weight'),
 ])
 def test_model_class_plan_kwargs_errors_name_the_key(make_model, key, value, message, setting):
     model = make_model()
@@ -524,6 +527,7 @@ def test_both_names_of_a_setting_raise_the_type_error_whatever_their_values(make
 @pytest.mark.parametrize('key, value, message, setting', [
     ('early_stopping_patience', -1, 'must be at least 0', 'patience'),
     ('early_stopping_patience', 1.5, 'must be an integer', 'patience'),
+    ('early_stopping_min_delta', -1.0, 'must be a finite number of at least 0', 'min_delta'),
 ])
 def test_model_class_early_stopping_errors_name_the_keyword(key, value, message, setting):
     model = make_scvi_model()
@@ -565,10 +569,109 @@ def test_script_with_batch_size_zero_stops_before_training(tmp_path, entry_point
     assert_script_stops_before_training(tmp_path, entry_point, ['--batch_size', '0'], 'batch_size must be at least 1')
 
 
+@pytest.mark.parametrize('entry_point', ['piano'])
+def test_script_with_a_negative_learning_rate_stops_before_training(tmp_path, entry_point):
+    # The scripts pass --lr as plan_kwargs' lr, which the message names
+    assert_script_stops_before_training(tmp_path, entry_point, ['--lr', '-1'], 'lr must be a finite number above 0')
+
+
+# ---------------------------------------------------------------------------
+# Number arguments must be finite numbers within their bounds (ints and numpy's numbers are taken, stored as floats)
+# ---------------------------------------------------------------------------
+# Values that are no number: a str and a bool (Python's or numpy's)
+NOT_NUMBERS = ['0.1', True, np.True_]
+# Numbers that are not finite
+NOT_FINITE = [math.nan, math.inf, -math.inf]
+# The number keys of plan_kwargs in both classes
+PLAN_NUMBERS = ['lr', 'weight_decay', 'min_kl_weight', 'max_kl_weight']
+
+# The number arguments of both constructors; PIANO's decoder_dropout_rate is PIANO's only
+CONSTRUCTOR_NUMBERS = ['dropout_rate', 'batchnorm_eps', 'batchnorm_momentum', 'epsilon']
+
+
+@pytest.mark.parametrize('value', NOT_NUMBERS + NOT_FINITE)
+@pytest.mark.parametrize('make_model, name', [
+    *[(make_model, name) for make_model in MAKE_MODELS for name in CONSTRUCTOR_NUMBERS],
+    (make_piano_model, 'decoder_dropout_rate'),
+])
+def test_constructor_argument_that_is_no_finite_number_raises(make_model, name, value):
+    with pytest.raises(ValueError, match=f'{name} must be a (finite )?number'):
+        make_model(**{name: value})
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('value', NOT_NUMBERS + NOT_FINITE)
+def test_train_number_that_is_no_finite_number_raises_before_training(make_model, value):
+    adversary = ['min_adv_weight', 'max_adv_weight'] if make_model is make_piano_model else []
+    for key in [*PLAN_NUMBERS, *adversary]:
+        assert_train_raises_before_training(make_model(), f'{key} must be a (finite )?number', plan_kwargs={key: value})
+    assert_train_raises_before_training(make_model(), 'early_stopping_min_delta must be a (finite )?number',
+                                        early_stopping=True, early_stopping_min_delta=value)
+
+
+@pytest.mark.parametrize('make_model, key, value, bound', [
+    (make_scvi_model, 'lr', 0, 'a finite number above 0'), (make_piano_model, 'lr', -1e-3, 'a finite number above 0'),
+    (make_scvi_model, 'weight_decay', -1e-6, 'a finite number of at least 0'),
+    (make_piano_model, 'min_kl_weight', -0.1, 'a finite number of at least 0'),
+])
+def test_plan_kwargs_number_outside_its_range_raises_before_training(make_model, key, value, bound):
+    assert_train_raises_before_training(make_model(), f'{key} must be {bound}', plan_kwargs={key: value})
+
+
+@pytest.mark.parametrize('name', ['min_adv_weight', 'max_adv_weight'])
+def test_negative_adversary_weight_raises_before_training(name):
+    assert_train_raises_before_training(make_piano_model(), f'{name} must be a finite number of at least 0',
+                                        plan_kwargs={name: -0.1})
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('name, value, bound', [
+    ('batchnorm_eps', 0, 'a finite number above 0'), ('epsilon', -1e-5, 'a finite number above 0'),
+    ('batchnorm_momentum', 1.1, r'a number in \[0, 1\]'),
+])
+def test_network_constant_outside_its_range_raises(make_model, name, value, bound):
+    with pytest.raises(ValueError, match=f'{name} must be {bound}'):
+        make_model(**{name: value})
+
+
+@pytest.mark.parametrize('value', [-0.1, 1.0])
+def test_decoder_dropout_rate_outside_zero_to_one_raises(value):
+    # The settings took 1.0 before (PIANO's own check refused it); one rule now gives [0, 1) for both
+    with pytest.raises(ValueError, match=r'decoder_dropout_rate must be a number in \[0, 1\)'):
+        make_piano_model(decoder_dropout_rate=value)
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('value', [-0.1, 1.0])
+def test_dropout_rate_outside_zero_to_one_raises(make_model, value):
+    # A rate of 1 drops every unit; it was taken before
+    with pytest.raises(ValueError, match=r'dropout_rate must be a number in \[0, 1\)'):
+        make_model(dropout_rate=value)
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_numbers_are_stored_as_floats_and_train(make_model):
+    model = make_model(dropout_rate=np.float32(0.25), batchnorm_eps=np.float64(1e-3), batchnorm_momentum=1)
+    assert type(model.settings['dropout_rate']) is float and model.settings['dropout_rate'] == 0.25
+    assert type(model.settings['batchnorm_momentum']) is float and model.settings['batchnorm_momentum'] == 1.0
+    assert type(make_model(dropout_rate=0).settings['dropout_rate']) is float
+    # Ints for number keys, and numpy numbers
+    model.train(**SMALL_TRAINING, plan_kwargs={'lr': np.float64(1e-3), 'weight_decay': 0, 'max_kl_weight': 1},
+                early_stopping=True, early_stopping_min_delta=0)
+    assert model.is_trained
+    # The settings view shows them by their field names
+    for key in ('lr', 'weight_decay', 'max_kld_weight', 'min_delta'):
+        assert type(model.settings[key]) is float, key
+
+
 @pytest.mark.parametrize('call, message', [
     (lambda model: model.train(**SMALL_TRAINING, plan_kwargs={'n_annealing_epochs': -1}),
      'n_annealing_epochs must be at least 0'),
+    (lambda model: model.train(**SMALL_TRAINING, plan_kwargs={'max_kld_weight': -0.1}),
+     'max_kld_weight must be a finite number of at least 0'),
     (lambda model: model.train(**SMALL_TRAINING, early_stopping=True, patience=-1), 'patience must be at least 0'),
+    (lambda model: model.train(**SMALL_TRAINING, early_stopping=True, min_delta=-1.0),
+     'min_delta must be a finite number of at least 0'),
 ])
 def test_train_errors_name_the_field_name_when_it_is_typed(call, message):
     # piano's names are the main ones; the aliases' errors name the alias (test_model_class_plan_kwargs_errors_...)
