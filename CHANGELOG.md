@@ -221,6 +221,11 @@ leads with the model classes. In short (the detailed entries follow):
   - `distribution` (or its alias `gene_likelihood`) takes 'nb' and 'zinb' in any case in both classes; other values
     raise a `ValueError`, and scvi-tools' 'poisson' and 'normal' a `NotImplementedError`, each naming the argument as
     typed, 'nb' and 'zinb'.
+  - `train(accelerator=...)` and `load(accelerator=...)` take the accelerator in any case ('CPU' is 'cpu', also in
+    refusing a GPU memory mode, and 'AUTO' chooses no device). An accelerator piano does not know, such as 'Banana',
+    now raises a `ValueError` listing 'auto', 'gpu', 'cuda' and 'cpu' (previously a `NotImplementedError`); only
+    scvi-tools' other accelerators ('tpu', 'mps', 'hpu') still raise `NotImplementedError`. Both errors show the
+    value as typed.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;

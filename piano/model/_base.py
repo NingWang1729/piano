@@ -47,9 +47,9 @@ from piano.core.config import (
     warn_creation_notes,
 )
 from piano.core.devices import (
-    MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, check_cpp_compiler, check_cuda_device_exists,
-    cpu_fallback, default_device, has_cpu_fallback, is_auto, load_device, memory_mode_for_device, train_device,
-    warn_cpu_without_gpu,
+    MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, canonical_accelerator, check_cpp_compiler,
+    check_cuda_device_exists, cpu_fallback, default_device, has_cpu_fallback, is_auto, load_device,
+    memory_mode_for_device, train_device, warn_cpu_without_gpu,
 )
 from piano.core.inference import (
     check_mc_samples, inference_batch_size, inference_loader, inference_memory_mode, latent_representation,
@@ -563,11 +563,11 @@ class _VAEModel:
         :param max_epochs: None: the class's default number of epochs for these cells (SCVI: scvi-tools' heuristic, 400
             up to 20,000 cells, then fewer in proportion, counting all cells).
         :param accelerator: 'auto' (a CUDA GPU if there is one, else the CPU with a warning), 'gpu' or 'cuda' (a
-            ValueError without a CUDA GPU) or 'cpu'. On the CPU, no GPU memory mode is used: memory_mode=None picks
-            'CPU', and an explicit 'GPU' or 'SparseGPU' with accelerator='cpu' raises a ValueError. A device chosen
-            with accelerator or devices sticks: later calls that leave both at 'auto' train with the same accelerator
-            and devices. Without a choice, each call trains on the default device, as in scvi-tools. A call that
-            raises keeps the earlier choice. A device chosen in load() sticks in the same way.
+            ValueError without a CUDA GPU) or 'cpu', in any case. On the CPU, no GPU memory mode is used:
+            memory_mode=None picks 'CPU', and an explicit 'GPU' or 'SparseGPU' with accelerator='cpu' raises a
+            ValueError. A device chosen with accelerator or devices sticks: later calls that leave both at 'auto' train
+            with the same accelerator and devices. Without a choice, each call trains on the default device, as in
+            scvi-tools. A call that raises keeps the earlier choice. A device chosen in load() sticks in the same way.
         :param devices: 'auto' or 1 (one device, as in scvi-tools: the current GPU), or [i] for GPU i. Several devices
             (an integer above 1, -1, a longer list) raise NotImplementedError; 0 and other values a ValueError.
         :param batch_size: Cells per training minibatch; one that leaves an epoch without minibatches raises a
@@ -636,6 +636,8 @@ class _VAEModel:
         adversary weight) and the epoch's wall-clock time in seconds, which includes compilation in the first epoch and
         validation. Lines are flushed as they are written; no other training notes are shown.
         """
+        # In its canonical spelling, which the device rules compare ('AUTO' chooses no device)
+        accelerator = canonical_accelerator(accelerator)
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
         # A mode without a validation split takes only None; a mode with one checks train_size with the settings
         unsupported = {} if self._has_validation_split else {'train_size': (train_size, None)}
@@ -1147,15 +1149,16 @@ class _VAEModel:
             model in memory_mode 'backed'), else none: then train() and get_latent_representation() without adata raise
             a ValueError.
         :param accelerator: 'auto' (a CUDA GPU if there is one, else the CPU with a warning), 'gpu' or 'cuda' (a
-            ValueError without a CUDA GPU) or 'cpu'. A model trained on a GPU loads on the CPU. Loaded on the CPU, with
-            'cpu' or without a CUDA GPU, a model built with memory_mode 'GPU' or 'SparseGPU' switches to 'CPU' or
-            'SparseCPU', with a warning. A later save keeps the CPU memory mode. To train in GPU memory again, build a
-            new model (it starts from new weights).
+            ValueError without a CUDA GPU) or 'cpu', in any case. A model trained on a GPU loads on the CPU. Loaded on
+            the CPU, with 'cpu' or without a CUDA GPU, a model built with memory_mode 'GPU' or 'SparseGPU' switches to
+            'CPU' or 'SparseCPU', with a warning. A later save keeps the CPU memory mode. To train in GPU memory again,
+            build a new model (it starts from new weights).
         :param device: 'auto' (the current GPU), or a GPU index such as 0. The model is loaded to this device; train()
             may still choose another. A device chosen with accelerator or device sticks: later train() calls that leave
             accelerator and devices at 'auto' train on it. With both at 'auto', train() uses its default device.
         :param prefix: The prefix given to save().
         """
+        accelerator = canonical_accelerator(accelerator)
         dir_path, prefix = os.fspath(dir_path), prefix or ''
         _files.check_prefix(prefix)
         _files.check_holds_save(dir_path, prefix)

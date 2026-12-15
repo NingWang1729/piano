@@ -123,6 +123,28 @@ def check_cuda_device_exists(device):
 # ---------------------------------------------------------------------------
 # The model classes' devices: a request this machine cannot run raises, never falls back
 # ---------------------------------------------------------------------------
+# The accelerators piano trains on, and scvi-tools' others, which piano could support later
+ACCELERATORS = ('auto', 'gpu', 'cuda', 'cpu')
+OTHER_ACCELERATORS = ('tpu', 'mps', 'hpu')
+
+
+def canonical_accelerator(accelerator):
+    """
+    Return the canonical (lowercase) spelling of an accelerator given in any case ('CPU' gives 'cpu').
+
+    train() and load() call this first, so every rule below compares the canonical spelling. scvi-tools' other
+    accelerators raise NotImplementedError, and any other value a ValueError. The errors show the value as typed.
+    """
+    # None for a value that is no str, which neither list holds
+    canonical = accelerator.lower() if isinstance(accelerator, str) else None
+    if canonical in OTHER_ACCELERATORS:
+        raise NotImplementedError(f"accelerator={accelerator!r} is not supported yet: use 'auto', 'gpu', 'cuda' or "
+                                  "'cpu'")
+    if canonical not in ACCELERATORS:
+        raise ValueError(f"accelerator must be 'auto', 'gpu', 'cuda' or 'cpu' (in any case), not {accelerator!r}")
+    return canonical
+
+
 def train_device(accelerator, devices):
     """
     Return the device ('cpu' or 'cuda:<index>') that train()'s accelerator and devices (as in scvi-tools) name. devices
@@ -196,9 +218,10 @@ def _device_type(accelerator):
     Return the device type ('cuda' or 'cpu') for accelerator.
 
     'auto' takes a CUDA GPU if there is one, else the CPU, without a warning here: the caller warns once its checks have
-    passed (warn_cpu_without_gpu). 'gpu' or 'cuda' without a CUDA GPU raise a ValueError, and scvi-tools' other
-    accelerators NotImplementedError.
+    passed (warn_cpu_without_gpu). 'gpu' or 'cuda' without a CUDA GPU raise a ValueError; other values raise
+    canonical_accelerator's errors.
     """
+    accelerator = canonical_accelerator(accelerator)
     if accelerator in ('gpu', 'cuda'):
         if not torch.cuda.is_available():
             raise ValueError(f"accelerator={accelerator!r} needs a CUDA GPU, but none is available: use "
@@ -206,11 +229,8 @@ def _device_type(accelerator):
         return 'cuda'
     if accelerator == 'cpu':
         return 'cpu'
-    if accelerator == 'auto':
-        return 'cuda' if torch.cuda.is_available() else 'cpu'
-    if isinstance(accelerator, str):
-        raise NotImplementedError(f"accelerator={accelerator!r} is not supported yet: use 'auto', 'gpu' or 'cpu'")
-    raise ValueError(f"accelerator must be 'auto', 'gpu', 'cuda' or 'cpu', not {accelerator!r}")
+    # 'auto'
+    return 'cuda' if torch.cuda.is_available() else 'cpu'
 
 
 def warn_cpu_without_gpu(accelerator):

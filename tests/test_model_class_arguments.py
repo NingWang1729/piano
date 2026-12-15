@@ -805,3 +805,59 @@ def test_unknown_gene_likelihood_errors_name_gene_likelihood(make_model, gene_li
 def test_unknown_distribution_error_names_distribution(make_model):
     with pytest.raises(ValueError, match=r"distribution\b.*'bogus'"):
         make_model(distribution='bogus')
+
+
+# ---------------------------------------------------------------------------
+# accelerator in any case, in train() and load(): every device rule sees its lowercase spelling
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_cpu_accelerator_in_capitals_trains_on_the_cpu(make_model):
+    model = make_model()
+    model.train(**{**SMALL_TRAINING, 'accelerator': 'CPU'})
+    assert model.is_trained and model.device.type == 'cpu'
+
+
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_cpu_accelerator_in_capitals_refuses_a_gpu_memory_mode(make_model):
+    # As accelerator='cpu' does; before, 'CPU' raised NotImplementedError
+    with warnings.catch_warnings():
+        # Without a GPU, building in a GPU memory mode warns that it falls back
+        warnings.simplefilter('ignore')
+        model = make_model(memory_mode='GPU')
+    assert_train_raises_before_training(model, r"memory_mode='GPU' holds the data on a GPU, but accelerator='cpu'",
+                                        accelerator='CPU')
+
+
+@NO_GPU
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_auto_accelerator_in_capitals_takes_the_cpu_with_a_warning(make_model):
+    model = make_model()
+    with pytest.warns(UserWarning, match='No CUDA GPU is available'):
+        model.train(**{**SMALL_TRAINING, 'accelerator': 'AUTO'})
+    assert model.is_trained
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_gpu_accelerator_in_capitals_trains_on_the_gpu(make_model):
+    model = make_model(deterministic=False)
+    model.train(**{**SMALL_TRAINING, 'accelerator': 'GPU'})
+    assert model.is_trained and model.device.type == 'cuda'
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_auto_accelerator_in_capitals_keeps_the_chosen_device(make_model):
+    # 'AUTO' chooses no device, as 'auto' does, so the call trains on the CPU an earlier call chose
+    model = make_model(deterministic=False)
+    model.train(**{**SMALL_TRAINING, 'accelerator': 'cpu'})
+    model.train(**{**SMALL_TRAINING, 'accelerator': 'AUTO'})
+    assert model.device.type == 'cpu'
+
+
+def test_load_takes_the_accelerator_in_any_case(tmp_path):
+    model = make_scvi_model()
+    model.save(tmp_path / 'model')
+    loaded = piano.model.SCVI.load(tmp_path / 'model', adata=make_adata(), accelerator='CPU')
+    assert loaded.device.type == 'cpu'
+    np.testing.assert_array_equal(loaded.get_latent_representation(), model.get_latent_representation())
