@@ -67,9 +67,10 @@ class SCVI(_VAEModel):
     :param batch_key: The batch column of obs; None: all cells in one batch.
     :param labels_key: Accepted for scvi-tools scripts; it has no effect here (warns).
     :param size_factor_key: Only None (NotImplementedError otherwise).
-    :param categorical_covariate_keys: Other categorical covariates (obs columns). 'Unknown' and missing values: no
-        label, see above.
-    :param continuous_covariate_keys: Continuous covariates (obs columns, raw values).
+    :param categorical_covariate_keys: Other categorical covariates, a list (or list-like) of obs columns, each listed
+        once. 'Unknown' and missing values: no label, see above.
+    :param continuous_covariate_keys: Continuous covariates (raw values), a list (or list-like) of obs columns, each
+        listed once.
     :param n_hidden: Units per hidden layer.
     :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.

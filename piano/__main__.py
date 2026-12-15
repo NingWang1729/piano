@@ -14,7 +14,9 @@ from piano._settings import _set_print_notes  # Private: the notes switch
 from piano._warnings import warn
 from piano.model import PIANO, SCVI
 from piano.utils.io import read_adata
-from piano.core.config import EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
+from piano.core.config import (
+    EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode, validate_setting,
+)
 from piano.core.devices import cpu_fallback, has_cpu_fallback
 from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
@@ -82,6 +84,20 @@ def get_piano_only_flags_given(parser, args):
         if value != default:
             given.append(flag)
     return given
+
+
+def check_covariate_key_flags(parser, args):
+    """
+    Stop with a usage error for a covariate key listed twice, before any data is read.
+
+    The model classes would raise only when created, after the data are loaded; and in PIANO mode the batch key is
+    taken out of --categorical_covariate_keys before the model class sees the list, so a repeated batch key would pass.
+    """
+    for flag in ('categorical_covariate_keys', 'continuous_covariate_keys'):
+        try:
+            validate_setting(flag, getattr(args, flag), '--' + flag)
+        except ValueError as err:
+            parser.error(str(err))
 
 
 def check_benchmarking_arguments(parser, args):
@@ -467,6 +483,7 @@ if __name__ == '__main__':
     parser.add_argument('--save_adata', action='store_true', help="Save integrated adata")
     args = parser.parse_args()
     check_mode_arguments(parser, args)
+    check_covariate_key_flags(parser, args)
     check_benchmarking_arguments(parser, args)
 
     if args.rach2:

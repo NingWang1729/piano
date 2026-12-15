@@ -154,6 +154,16 @@ def test_covariate_keys_that_are_no_list_of_names_raise_naming_the_setting(name,
         small_config(**{name: value})
 
 
+@pytest.mark.parametrize('name, value, key', [
+    ('categorical_covariate_keys', ['batch', 'donor', 'batch'], "'batch'"),
+    ('continuous_covariate_keys', ('depth', 'depth'), "'depth'"),
+    ('sparse_continuous_covariate_keys', [('cell_type', 'score'), ('cell_type', 'score')], r"\('cell_type', 'score'\)"),
+])
+def test_covariate_key_listed_twice_raises_naming_the_setting_and_key(name, value, key):
+    with pytest.raises(ValueError, match=rf'{name}\b.*{key}'):
+        small_config(memory_mode='SparseCPU', **{name: value})
+
+
 def test_sparse_covariate_pairs_read_back_from_json_lists_as_tuples():
     from piano.core.config import Config
 

@@ -189,6 +189,10 @@ leads with the model classes. In short (the detailed entries follow):
     hold as a tuple of str; a single str raises a `ValueError` naming the list it should be (e.g. `['batch']`), and a
     set, whose order varies between runs (0.2.3 took one), raises a `ValueError` too; `sparse_continuous_covariate_keys`
     must be (category column, value column) pairs.
+  - A covariate key listed twice in `categorical_covariate_keys` or `continuous_covariate_keys`, or a pair listed
+    twice in `sparse_continuous_covariate_keys`, raises a `ValueError` naming it, also in `python -m piano` before any
+    data are read. PIANO's `batch_key` listed once more among the categorical covariate keys is still used once, with
+    a warning.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
@@ -224,6 +228,8 @@ leads with the model classes. In short (the detailed entries follow):
   3 x 256 network and 32 latent dimensions, not the command line's scVI mode. Both modes pick the device's memory mode
   (`memory_mode=None`) and load data without workers. In the other entries of this release, "the command-line scripts"
   means `python -m piano`.
+- `python -m piano` refuses a covariate key listed twice with a usage error before reading any data (0.2.3 took the
+  repeat).
 - The command-line scripts' scVI mode (`--mode scvi`) now defaults to the ZINB likelihood, as `piano.model.SCVI` and
   scvi-tools do (previously 'nb'); pass `--distribution nb` for the old default. The scripts pass each setting by
   piano's name, and accept scvi-tools' names as alias flags (`--n_latent`, `--gene_likelihood`, `--max_kl_weight`,

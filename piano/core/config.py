@@ -364,13 +364,27 @@ def _check_scvi_fixed_settings(group):
             )
 
 
+def _check_listed_once(name, keys, kind):
+    """
+    Raise a ValueError naming the first key that keys lists more than once; name is the setting or argument as typed.
+
+    Each covariate enters the model once, so a repetition is refused rather than resolved silently. kind names what a
+    key is ('column', or a sparse covariate's pair) in the message.
+    """
+    seen = set()
+    for key in keys:
+        if key in seen:
+            raise ValueError(f"{name} lists {key!r} more than once: list each {kind} once")
+        seen.add(key)
+
+
 def canonical_covariate_keys(name, keys):
     """
     Return the covariate keys as a tuple of builtin str, and () for None.
 
     keys is a list, tuple, pandas Index or one-dimensional numpy array of column names. A bare str raises a ValueError
     that names the list it should be, since it would be read as one column per character. Keys that are not str raise
-    too. The messages name name (the setting or argument as typed).
+    too, and so does a key listed twice. The messages name name (the setting or argument as typed).
     """
     if keys is None:
         return ()
@@ -383,15 +397,17 @@ def canonical_covariate_keys(name, keys):
         if not isinstance(key, str):
             raise ValueError(f"{name} must hold column names (str), not {key!r}")
     # numpy's str elements become builtin str
-    return tuple(str(key) for key in keys)
+    keys = tuple(str(key) for key in keys)
+    _check_listed_once(name, keys, 'column')
+    return keys
 
 
 def canonical_sparse_covariate_pairs(name, pairs):
     """
     Return the sparse continuous covariate keys as a tuple of (category column, value column) tuples, and () for None.
 
-    pairs is a list or tuple of pairs, each a list or tuple of two column names (str). Other values raise a ValueError
-    naming the setting name.
+    pairs is a list or tuple of pairs, each a list or tuple of two column names (str). Other values, and a pair listed
+    twice, raise a ValueError naming the setting name.
     """
     if pairs is None:
         return ()
@@ -403,7 +419,9 @@ def canonical_sparse_covariate_pairs(name, pairs):
         is_pair = isinstance(pair, (list, tuple)) and len(pair) == 2
         if not is_pair or not all(isinstance(key, str) for key in pair):
             raise ValueError(message)
-    return tuple((str(category), str(value)) for category, value in pairs)
+    pairs = tuple((str(category), str(value)) for category, value in pairs)
+    _check_listed_once(name, pairs, '(category column, value column) pair')
+    return pairs
 
 
 # ---------------------------------------------------------------------------

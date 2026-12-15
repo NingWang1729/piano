@@ -93,11 +93,11 @@ class PIANO(_VAEModel):
     :param batch_key: Accepted for scripts written for scVI: the batch column of obs, which becomes the first
         categorical covariate; None: none. Also listed in categorical_covariate_keys, it is used once, first, with a
         warning.
-    :param categorical_covariate_keys: Other categorical covariates (obs columns). 'Unknown' and missing values: no
-        label, see above.
-    :param continuous_covariate_keys: Continuous covariates (obs columns).
-    :param sparse_continuous_covariate_keys: Sparse continuous covariates, (category column, value column) pairs; need
-        memory_mode='SparseCPU'.
+    :param categorical_covariate_keys: Other categorical covariates, a list (or list-like) of obs columns, each listed
+        once. 'Unknown' and missing values: no label, see above.
+    :param continuous_covariate_keys: Continuous covariates, a list (or list-like) of obs columns, each listed once.
+    :param sparse_continuous_covariate_keys: Sparse continuous covariates, (category column, value column) pairs, each
+        listed once; need memory_mode='SparseCPU'.
     :param n_hidden: Units per hidden layer.
     :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.

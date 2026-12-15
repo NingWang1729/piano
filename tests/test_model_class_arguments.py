@@ -228,6 +228,43 @@ def test_sparse_continuous_covariate_keys_that_are_not_pairs_of_names_raise(keys
         make_piano_model(memory_mode='SparseCPU', sparse_continuous_covariate_keys=keys)
 
 
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('name, column', [
+    ('categorical_covariate_keys', 'cell_type'), ('continuous_covariate_keys', 'depth'),
+])
+def test_covariate_key_listed_twice_raises_naming_it(make_model, name, column):
+    # Before, the column was taken twice
+    with pytest.raises(ValueError, match=rf"{name}\b.*'{column}'"):
+        make_model(**{name: [column, column]})
+
+
+def test_batch_key_listed_twice_among_piano_covariates_raises():
+    # batch_key listed once more is used once, with a warning; listed twice within the keys is a repetition
+    with pytest.raises(ValueError, match="categorical_covariate_keys.*'batch'"):
+        make_piano_model(categorical_covariate_keys=['batch', 'batch'])
+
+
+def test_sparse_covariate_pair_listed_twice_raises_naming_it():
+    with pytest.raises(ValueError, match=r"sparse_continuous_covariate_keys.*\('cell_type', 'score'\)"):
+        make_piano_model(memory_mode='SparseCPU',
+                         sparse_continuous_covariate_keys=[('cell_type', 'score'), ['cell_type', 'score']])
+
+
+@pytest.mark.parametrize('entry_point', ['piano'])
+@pytest.mark.parametrize('flags, message', [
+    # --batch_key batch is given too: PIANO mode takes the batch key out of the list, which must not hide the repetition
+    (['--categorical_covariate_keys', 'batch', 'batch'], "--categorical_covariate_keys.*'batch'"),
+    (['--continuous_covariate_keys', 'depth', 'depth'], "--continuous_covariate_keys.*'depth'"),
+])
+def test_script_with_a_covariate_key_listed_twice_stops_before_reading_data(tmp_path, entry_point, flags, message):
+    # The data file does not exist: the flag's usage error (exit code 2) comes before any data are read
+    from test_cli_scvi_mode import cli_args, run_cli
+
+    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
+    assert result.returncode == 2
+    assert re.search(message, result.stderr), result.stderr[-2000:]
+
+
 def test_covariate_keys_as_lists_or_tuples_train():
     # The cheap end-to-end check: keys as lists and as tuples are both taken
     model = make_piano_model(categorical_covariate_keys=('cell_type',), continuous_covariate_keys=['depth'],
