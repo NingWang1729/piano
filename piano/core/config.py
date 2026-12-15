@@ -183,7 +183,7 @@ def canonical_early_stopping_metric(early_stopping_metric):
 
 
 def check_exact_needs_scvi_mode(mode, exact):
-    """Raise for exact=True outside scVI mode (mode in canonical spelling); also used by the command-line scripts."""
+    """Raise for exact=True outside scVI mode (mode in canonical spelling); also used by python -m piano."""
     if exact and mode != 'scvi':
         raise ValueError("exact=True reproduces scvi-tools' training, so it needs mode='scvi': set mode='scvi', or "
                          "leave exact=False")

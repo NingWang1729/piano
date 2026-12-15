@@ -188,7 +188,7 @@ def test_no_mask_warning_without_a_boolean_column_with_false(mask):
 
 
 # ---------------------------------------------------------------------------
-# The command-line scripts select genes themselves and pass none of the gene arguments
+# The command line (python -m piano) selects genes itself and passes none of the gene arguments
 # ---------------------------------------------------------------------------
 def model_class_arguments(entry_point, args):
     """
@@ -224,7 +224,7 @@ def model_class_arguments(entry_point, args):
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_cli_passes_no_gene_arguments(tmp_path, entry_point):
-    # Previously the scripts passed n_top_genes=-1 and hvg_batch_key
+    # Previously the command line passed n_top_genes=-1 and hvg_batch_key
     arguments = model_class_arguments(entry_point, cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU'))
     assert not {'n_top_genes', 'geneset_path', 'hvg_batch_key', 'flavor'} & set(arguments)
 

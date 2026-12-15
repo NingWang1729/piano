@@ -36,7 +36,7 @@ SMALL_MODEL = {'n_hidden': 16, 'n_layers': 1, 'n_latent': 8}  # Fast to train; t
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 # The precision scope does not depend on the data path, so one CPU and one GPU memory mode are enough
 MEMORY_MODES = ['CPU', pytest.param('GPU', marks=GPU)]
-# Repository root, so the subprocesses import this checkout of piano and find run_piano_integration.py
+# Repository root, so the subprocesses import this checkout of piano
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -172,24 +172,21 @@ def test_invalid_matmul_precision_raises_when_the_model_is_created(value):
 
 
 # ---------------------------------------------------------------------------
-# Importing a CLI entry point leaves the process-wide setting alone
+# Importing the command line leaves the process-wide setting alone (the example script's import is checked in
+# test_tutorial_script.py)
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('run_entry_point', [
-    "runpy.run_module('piano.__main__', run_name='not_main')",
-    f"runpy.run_path({os.path.join(REPO_ROOT, 'run_piano_integration.py')!r}, run_name='not_main')",
-], ids=['piano', 'run_piano_integration'])
-def test_cli_import_leaves_matmul_precision_alone(run_entry_point):
+def test_cli_import_leaves_matmul_precision_alone():
     # A fresh interpreter, so the setting starts at torch's default 'highest'; run_name keeps main() from running
-    code = f'''
+    code = '''
         import runpy
         import torch
-        {run_entry_point}
+        runpy.run_module('piano.__main__', run_name='not_main')
         print(torch.get_float32_matmul_precision())
     '''
     result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,
                             timeout=600, env={**os.environ, 'CUDA_VISIBLE_DEVICES': ''})
     assert result.returncode == 0, result.stderr
-    # Previously both entry points set 'high' for the whole process when imported
+    # Previously the command line set 'high' for the whole process when imported
     assert result.stdout.strip().splitlines()[-1] == 'highest'
 
 

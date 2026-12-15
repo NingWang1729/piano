@@ -1,475 +1,223 @@
-import argparse
-import multiprocessing
-import os
-import warnings
+"""
+Integrate single-cell datasets with PIANO: an example script to copy and edit.
 
-os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] = 'false'
+It reads raw counts from .h5ad files, selects highly variable genes, trains piano.model.PIANO (--mode piano) or
+piano.model.SCVI (--mode scvi), and writes into --outdir: the trained model (model/), its checkpoints (checkpoints/),
+the latent representation of every cell (latents.h5ad, obs and latents without counts) and UMAP plots (figures/).
+Only the essentials are flags; every other setting is a keyword argument below, to edit in your copy. For every
+setting as a flag, and piano's full pipeline (validation data, counterfactual plots, benchmarking), use
+`python -m piano --help`.
+
+    python run_piano_integration.py --adata_train_list a.h5ad b.h5ad --outdir results \
+        --categorical_covariate_keys batch donor --hvg_batch_key batch
+    python run_piano_integration.py --mode scvi --adata_train_list a.h5ad --outdir results --batch_key batch \
+        --categorical_covariate_keys donor --hvg_batch_key batch
+"""
+
+import argparse
+import os
 
 import anndata as ad
-import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 import scanpy as sc
-import torch
-from piano import time_code, read_gene_set_genes, plot_umaps
-from piano.model import PIANO, SCVI
-from piano._settings import _set_print_notes  # Private: the notes switch
-from piano.utils.io import read_adata  # Reads .h5ad, .zarr or .loom files by extension
-from piano.core.config import EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode
-from piano.core.devices import cpu_fallback, has_cpu_fallback
-from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
-from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
+
+import piano
 
 
-try:
-    import rapids_singlecell as rsc
-    # sc.pp.pca = rsc.pp.pca  # Can sometimes run out of memory for large datasets if using rsc
-    sc.pp.neighbors = rsc.pp.neighbors
-    sc.tl.umap = rsc.tl.umap
-    print('Using rapids singlecell to speed up pca, neighbors, and umap', flush=True)
-except:
-    print('Warning: Unable to use rapids singlecell in this environment', flush=True)
-np.set_printoptions(precision=3, suppress=True)
-torch.set_printoptions(precision=3, sci_mode=False)
-sc.settings.n_jobs = -1
-
-# Flags that only piano.model.PIANO takes (PIANO mode); piano.model.SCVI has no such keywords, so scVI mode refuses them
-PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
-                    'stratify_column', 'samples_per_class', 'decoder_dropout_rate', 'early_stopping_monitor']
-
-
-def optional_bool(value):
-    """A 'True'/'False' command-line string as a bool; None (not given) stays None, so the mode's default applies."""
-    return None if value is None else value == 'True'
-
-
-def check_mode_arguments(parser, args):
+def parse_args():
     """
-    Stop with a usage error for arguments the mode cannot take, before any data is read.
+    Return the command line's essentials, with the UMAP labels filled in.
 
-    Exact training needs scVI mode. The model classes check this only when created, after the data are loaded and the
-    genes selected. --plot_counterfactual needs PIANO mode, since scVI mode has no counterfactuals yet and would fail
-    after training. PIANO-only flags need PIANO mode, since piano.model.SCVI has no such keywords.
+    Stop with a usage error for --batch_key in PIANO mode or also listed as a covariate in scVI mode, or when there is
+    nothing to color the UMAPs by.
     """
-    try:
-        check_exact_needs_scvi_mode(args.mode, args.exact == 'True')
-    except ValueError as err:
-        parser.error(str(err))
-    if args.mode == 'scvi' and args.plot_counterfactual:
-        parser.error("--plot_counterfactual is not available in scVI mode, which has no counterfactuals yet: leave it out, or use --mode piano")
-    piano_only_flags = get_piano_only_flags_given(parser, args) if args.mode == 'scvi' else []
-    if piano_only_flags:
-        parser.error(f"{', '.join('--' + flag for flag in piano_only_flags)}: PIANO mode only, which "
-                     "piano.model.SCVI does not take: leave them out, or use --mode piano")
+    parser = argparse.ArgumentParser(description="Integrate .h5ad files of raw counts with PIANO or scVI")
+    parser.add_argument('--adata_train_list', nargs='+', required=True,
+                        help="The .h5ad files to integrate, with the same genes in the same order")
+    parser.add_argument('--outdir', required=True, help="The folder the model, latents and plots are written to")
+    parser.add_argument('--categorical_covariate_keys', nargs='+', default=[],
+                        help="The obs columns of the categorical covariates to integrate over, e.g. batch donor (scVI "
+                             "mode: the covariates besides --batch_key)")
+    parser.add_argument('--batch_key', default=None,
+                        help="scVI mode only: the obs column of scVI's batch (in PIANO mode, the batch is one of "
+                             "--categorical_covariate_keys)")
+    parser.add_argument('--hvg_batch_key', default=None,
+                        help="The obs column within whose batches the script ranks highly variable genes, which it "
+                             "selects before training (the model does not select genes). Default: across all cells")
+    parser.add_argument('--mode', type=str.lower, choices=['piano', 'scvi'], default='piano',
+                        help="Train piano.model.PIANO ('piano', the default) or piano.model.SCVI ('scvi')")
+    parser.add_argument('--max_epochs', type=int, default=None,
+                        help="Training epochs. Default: the class's, 50 for PIANO and scvi-tools' rule by number of "
+                             "cells for SCVI")
+    parser.add_argument('--umap_labels', nargs='+', default=None,
+                        help="The obs columns to color the UMAPs by. Default: --batch_key and "
+                             "--categorical_covariate_keys")
+    args = parser.parse_args()
+    if args.mode == 'piano' and args.batch_key is not None:
+        parser.error("--batch_key is scVI's batch, for --mode scvi only: in PIANO mode, list the batch in "
+                     "--categorical_covariate_keys")
+    if args.mode == 'scvi' and args.batch_key in args.categorical_covariate_keys:
+        parser.error(f"--batch_key {args.batch_key} is scVI's batch already: leave it out of "
+                     "--categorical_covariate_keys")
+    if args.umap_labels is None:
+        # dict.fromkeys drops a column listed twice, keeping the order, so each is plotted once
+        args.umap_labels = list(dict.fromkeys(given_columns(args.batch_key) + args.categorical_covariate_keys))
+    if not args.umap_labels:
+        parser.error("--umap_labels: give the obs columns to color the UMAPs by, or --categorical_covariate_keys (or "
+                     "--batch_key in scVI mode)")
+    return args
 
 
-def get_piano_only_flags_given(parser, args):
-    """
-    Return the flags of PIANO_ONLY_FLAGS given away from their defaults.
-
-    --parameterization is compared in any case, as the model classes compare it. --adversarial False is not counted,
-    since it asks for no adversary, and scVI mode has none.
-    """
-    given = []
-    for flag in PIANO_ONLY_FLAGS:
-        value, default = getattr(args, flag), parser.get_default(flag)
-        if flag == 'parameterization':
-            value = value.lower()
-        if flag == 'adversarial':
-            value = True if optional_bool(value) else default
-        if value != default:
-            given.append(flag)
-    return given
+def given_columns(*columns):
+    """Return, as a list, the obs columns of the single-column flags that were given (not None)."""
+    return [column for column in columns if column is not None]
 
 
-def check_benchmarking_arguments(parser, args):
-    """
-    Stop with a usage error for --scib_benchmarking without --batch_key, before any data is read: benchmarking scores
-    batch correction, so it needs the batches (otherwise it would fail after training).
-    """
-    if args.scib_benchmarking and args.batch_key is None:
-        parser.error("--scib_benchmarking needs --batch_key, the obs column of the batches it scores: pass --batch_key, "
-                     "or leave out --scib_benchmarking")
+def check_obs_columns(adatas, paths, columns):
+    """Raise a ValueError naming the file and the column unless every file's obs has every column."""
+    # Checked before training, which would otherwise end in a KeyError at the plots
+    for path, adata in zip(paths, adatas):
+        missing = [column for column in columns if column not in adata.obs]
+        if missing:
+            raise ValueError(f"{path} lacks obs columns {', '.join(missing)}: check --batch_key, "
+                             "--categorical_covariate_keys, --umap_labels and --hvg_batch_key")
 
 
-def get_mode_defaults(args):
-    """
-    Return the CLI's defaults for the settings not given: PIANO_DEFAULTS, SCVI_DEFAULTS, or EXACT_SCVI_DEFAULTS with
-    --exact True.
-
-    The CLI passes these to the model class explicitly for every such setting without an alias flag; the others (see
-    given_keywords) take the class's defaults, which equal these.
-    """
-    if args.mode == 'piano':
-        return PIANO_DEFAULTS
-    return EXACT_SCVI_DEFAULTS if args.exact == 'True' else SCVI_DEFAULTS
-
-
-def given_or_default(value, key, defaults):
-    """value if given on the command line (not None), else defaults[key]."""
-    return defaults[key] if value is None else value
-
-
-def given_keywords(**keywords):
-    """
-    Return the keywords given on the command line (not None), unchanged.
-
-    A setting left out takes the model class's default, which equals the mode's. scvi-tools' alias flag (e.g.
-    --n_latent) can be given instead of piano's (--latent_size) and is passed on as the class's alias; argparse refuses
-    both flags of one setting.
-    """
-    return {name: value for name, value in keywords.items() if value is not None}
-
-
-def get_categorical_covariate_keys(args):
-    """
-    --categorical_covariate_keys for the model class: in PIANO mode the list with the batch key removed, as
-    piano.model.PIANO puts it first itself (so the usual --batch_key batch --categorical_covariate_keys batch trains the
-    same model without its warning); in scVI mode as given (the batch listed there too is an error, as before).
-    """
-    if args.mode == 'piano':
-        return [key for key in args.categorical_covariate_keys if key != args.batch_key]
-    return args.categorical_covariate_keys
-
-
-def get_model_kwargs(args, memory_mode, num_workers):
-    """The constructor keywords of the mode's model class (piano.model.PIANO or SCVI) for the command line's settings."""
-    defaults = get_mode_defaults(args)
-    shared = dict(
-        batch_key=args.batch_key,
-        categorical_covariate_keys=get_categorical_covariate_keys(args),
-        continuous_covariate_keys=args.continuous_covariate_keys,
-        n_hidden=given_or_default(args.n_hidden, 'n_hidden', defaults),
-        n_layers=given_or_default(args.n_layers, 'n_layers', defaults),
-        **given_keywords(latent_size=args.latent_size, n_latent=args.n_latent, distribution=args.distribution,
-                         gene_likelihood=args.gene_likelihood),
-        memory_mode=memory_mode,  # Can select from ['GPU', 'SparseGPU', 'CPU', 'SparseCPU'], trading off speed for memory utilization
-        num_workers=num_workers,
-        compile_model=optional_bool(args.compile_model),  # On a GPU or the CPU; the CPU needs a C++ compiler (e.g. g++)
-        matmul_precision=defaults['matmul_precision'],
-        deterministic=(args.deterministic == 'True'),  # If using compiled mode, not fully deterministic even if this parameter is set
-        random_seed=args.random_seed,  # If using compiled mode, not fully deterministic even if this parameter is set
+def train_piano(adatas, covariate_keys, max_epochs, outdir):
+    """Return a piano.model.PIANO model trained on adatas."""
+    # Each keyword is written at the class's default, to edit here; scvi-tools' names (n_latent, ...) are aliases
+    model = piano.model.PIANO(
+        adatas,
+        # PIANO treats every categorical covariate alike, the batch included: each goes to the decoder, and an
+        # adversary predicts each from the latents with a binary cross-entropy loss on its one-hot columns. The
+        # encoder gets that loss's gradient reversed, so it learns latents the adversary cannot predict them from.
+        categorical_covariate_keys=covariate_keys,  # e.g. ['batch', 'donor']
+        continuous_covariate_keys=[],  # Numeric obs columns to regress out, e.g. ['percent_mito']
+        n_layers=3,  # 3 hidden layers of 256 units; 4 x 512 is recommended for large datasets such as whole brains
+        n_hidden=256,
+        latent_size=32,
+        distribution='nb',  # Or 'zinb'
+        parameterization='ksi-psi',  # Or 'mu-theta'
+        adversarial=True,
+        decoder_dropout_rate=0.0,
+        memory_mode=None,  # None: 'GPU' on a GPU, 'CPU' on the CPU; 'SparseGPU' or 'SparseCPU' hold less in memory
+        num_workers=0,  # Data loading workers, for the CPU memory modes only
+        compile_model=None,  # None compiles the training step; on the CPU this needs a C++ compiler such as g++
+        matmul_precision='high',  # TF32 on Ampere and newer GPUs; 'highest' for FP32
     )
-    if args.mode == 'scvi':
-        # The CLI's scVI mode keeps one inverse dispersion per gene and batch, as before (piano.model.SCVI: per gene)
-        return {**shared, 'exact': args.exact == 'True', 'dispersion': 'gene-batch'}
-    return {
-        **shared,
-        'adversarial': given_or_default(optional_bool(args.adversarial), 'adversarial', defaults),
-        'parameterization': args.parameterization,
-        'decoder_dropout_rate': args.decoder_dropout_rate,
-        'stratify_column': args.stratify_column,
-        'samples_per_class': args.samples_per_class,
-    }
-
-
-def get_train_kwargs(args):
-    """The model class's train() keywords for the command line's settings, apart from the device and the files."""
-    defaults = get_mode_defaults(args)
-    train_kwargs = dict(
-        max_epochs=args.max_epochs,  # None: the class's default, PIANO's 50 or scVI's for the number of cells
-        batch_size=given_or_default(args.batch_size, 'batch_size', defaults),
-        early_stopping=given_or_default(optional_bool(args.early_stopping), 'early_stopping', defaults),
-        **given_keywords(patience=args.patience, early_stopping_patience=args.early_stopping_patience,
-                         min_delta=args.min_delta, early_stopping_min_delta=args.early_stopping_min_delta),
-        **early_stopping_monitor_keyword(args),
-        checkpoint_epochs=args.checkpoint_epochs,
-        show_minibatch_progress=args.show_minibatch_progress == 'True',
+    model.train(
+        max_epochs=max_epochs,
+        batch_size=512,
+        early_stopping=False,
+        checkpoint_dir=f'{outdir}/checkpoints',  # The last epoch's weights and the final model's
         plan_kwargs={
-            'lr': given_or_default(args.lr, 'lr', defaults),
-            'weight_decay': given_or_default(args.weight_decay, 'weight_decay', defaults),
-            **given_keywords(max_kld_weight=args.max_kld_weight, max_kl_weight=args.max_kl_weight,
-                             min_kld_weight=args.min_kld_weight, min_kl_weight=args.min_kl_weight,
-                             n_annealing_epochs=args.n_annealing_epochs, n_epochs_kl_warmup=args.n_epochs_kl_warmup),
+            'lr': 2e-4,
+            'weight_decay': 0.0,
+            'max_kld_weight': 1.0,
+            'n_annealing_epochs': 400,
+            # The adversary's weight, which can warm up from min_adv_weight over n_adv_annealing_epochs
+            'min_adv_weight': 0.5,
+            'max_adv_weight': 0.5,
+            'n_adv_annealing_epochs': 200,
         },
     )
+    return model
+
+
+def train_scvi(adatas, batch_key, covariate_keys, max_epochs, outdir):
+    """Return a piano.model.SCVI model trained on adatas."""
+    # The keywords below are piano.model.SCVI's defaults: scvi-tools' own, but for the network. python -m piano
+    # --mode scvi trains with dispersion='gene-batch', matmul_precision='high' and batch_size=512 instead
+    model = piano.model.SCVI(
+        adatas,
+        batch_key=batch_key,  # The scVI batch; None: all cells in one batch
+        categorical_covariate_keys=covariate_keys,  # Other categorical covariates, e.g. ['donor']
+        continuous_covariate_keys=[],
+        # 3 x 256 with 32 latent dimensions, the class's default network: scvi-tools' own (1 x 128, 10 latent
+        # dimensions) is too small to integrate single-cell atlases; 4 x 512 is recommended for large datasets
+        n_layers=3,
+        n_hidden=256,
+        latent_size=32,
+        distribution='zinb',  # Or 'nb'
+        dispersion='gene',  # One inverse dispersion per gene; 'gene-batch': per gene and batch
+        exact=False,  # True trains bit-identically to scvi-tools 1.4.2 (one input file; uncompiled, FP32; slower)
+        memory_mode=None,
+        num_workers=0,
+        compile_model=None,
+        matmul_precision='highest',
+    )
+    model.train(
+        max_epochs=max_epochs,
+        batch_size=128,
+        early_stopping=False,
+        checkpoint_dir=f'{outdir}/checkpoints',
+        plan_kwargs={
+            'lr': 1e-3,
+            'weight_decay': 1e-6,
+            'max_kld_weight': 1.0,
+            'n_annealing_epochs': 400,
+        },
+    )
+    return model
+
+
+def build_latents(adatas, latents, obsm_key):
+    """Return an AnnData of every training cell's obs, without counts, holding latents in obsm[obsm_key]."""
+    # anndata.concat of obs-only AnnDatas joins the files' obs (categories included) without copying counts; it grows
+    # with the number of cells only. Barcodes repeated across files are made unique
+    latent_adata = ad.concat([ad.AnnData(obs=adata.obs) for adata in adatas])
+    latent_adata.obs_names_make_unique()
+    latent_adata.obsm[obsm_key] = latents
+    return latent_adata
+
+
+def main():
+    args = parse_args()
+    # The seed of every model created afterwards; 0 is already the default
+    piano.settings.seed = 0
+
+    # Read the data. For data larger than memory, read with backed='r' and pass memory_mode='backed' to the model.
+    # .zarr files are read with anndata.read_zarr
+    adatas = [ad.read_h5ad(path) for path in args.adata_train_list]
+    # Each column once, so a missing one is named once
+    columns = list(dict.fromkeys(given_columns(args.batch_key, args.hvg_batch_key) + args.categorical_covariate_keys
+                                 + args.umap_labels))
+    check_obs_columns(adatas, args.adata_train_list, columns)
+
+    # The script chooses the genes here, before training: the model trains on all genes it is given. Select 4096 highly
+    # variable genes jointly across the files, without concatenating them, ranked within the batches of
+    # --hvg_batch_key (None: across all cells), and keep only those. Backed files cannot be subset in place: pass
+    # subset=False, then give the model the views adata[:, adata.var['highly_variable']]. For a curated gene list, pass
+    # genes=piano.read_gene_set_genes(...). For a targeted panel of a few hundred genes, skip this step
+    piano.highly_variable_genes(adatas, n_top_genes=4096, batch_key=args.hvg_batch_key, subset=True)
+
+    # Train, and save the model: load it with piano.model.PIANO.load or piano.model.SCVI.load
+    os.makedirs(args.outdir, exist_ok=True)
     if args.mode == 'piano':
-        train_kwargs['plan_kwargs'].update(adversary_plan_kwargs(args))
-    return train_kwargs
+        model = train_piano(adatas, args.categorical_covariate_keys, args.max_epochs, args.outdir)
+    else:
+        model = train_scvi(adatas, args.batch_key, args.categorical_covariate_keys, args.max_epochs, args.outdir)
+    model.save(f'{args.outdir}/model', overwrite=True)
 
+    # The latent representation of every training cell, in the order of the files
+    obsm_key = 'X_PIANO' if args.mode == 'piano' else 'X_scVI'
+    latent_adata = build_latents(adatas, model.get_latent_representation(), obsm_key)
+    # Latents of other cells with the same genes and obs columns:
+    # query_latents = model.get_latent_representation(query_adata)
+    # PIANO mode's batch-corrected expected counts of the training cells (cells x genes):
+    # corrected_counts = model.get_counterfactual()
 
-def adversary_plan_kwargs(args):
-    """Return PIANO's plan_kwargs keys for the command line's adversary weights and warm-up, by piano's names."""
-    plan_kwargs = {'min_adv_weight': args.min_adv_weight, 'max_adv_weight': args.max_adv_weight}
-    # No warm-up flag leaves PIANO's default warm-up
-    return {**plan_kwargs, **given_keywords(n_adv_annealing_epochs=args.n_adv_annealing_epochs)}
+    # UMAP of the latents. rapids_singlecell computes the neighbors and UMAP on a GPU, faster:
+    # import rapids_singlecell as rsc
+    # rsc.pp.neighbors(latent_adata, use_rep=obsm_key)
+    # rsc.tl.umap(latent_adata)
+    sc.pp.neighbors(latent_adata, use_rep=obsm_key)
+    sc.tl.umap(latent_adata)
+    # plot_umaps draws the cells in a random order from numpy's global generator: seeded, the plots are reproducible
+    np.random.seed(0)
+    piano.plot_umaps(latent_adata, umap_labels=args.umap_labels, outdir=f'{args.outdir}/figures', umap_key='X_umap')
+    latent_adata.write_h5ad(f'{args.outdir}/latents.h5ad')
 
-
-def early_stopping_monitor_keyword(args):
-    """Return train()'s keywords for --early_stopping_monitor: none when not given, for the class's default."""
-    return {} if args.early_stopping_monitor is None else {'early_stopping_monitor': args.early_stopping_monitor}
-
-
-def get_usable_memory_mode(memory_mode):
-    """
-    Return --memory_mode, or its CPU counterpart for a GPU memory mode (in any case) without a CUDA GPU.
-
-    The fallback is the model classes' (piano.core.devices.cpu_fallback). It comes with one warning naming the flag to
-    pass.
-    """
-    # The flag's canonical spelling, for the fallback rule; every other flag (CPU or unknown) is returned as typed
-    canonical = {mode.lower(): mode for mode in MEMORY_MODES}.get(memory_mode.lower())
-    if torch.cuda.is_available() or not has_cpu_fallback(canonical):
-        return memory_mode
-    fallback = cpu_fallback(canonical)
-    warnings.warn(f"--memory_mode {memory_mode} needs a CUDA GPU, but none is available: training with --memory_mode "
-                  f"{fallback} on the CPU instead. Pass --memory_mode {fallback} to use the CPU without this warning",
-                  UserWarning)
-    return fallback
-
-
-def save_model(model, outdir):
-    """
-    Save the trained model to outdir/model.
-
-    Load it with piano.model.PIANO.load or SCVI.load.
-    """
-    model.save(f'{outdir}/model', overwrite=True)
-
-
-def main(args):
-    # The scripts print piano's notes (compilation, training start, early stopping, saved files), which the model
-    # classes keep quiet by default
-    _set_print_notes(True)
-
-    # scib_metrics (an optional extra, built on JAX) is slow to import, so load it only when benchmarking;
-    # import it before anything else so that a missing package fails at startup, not after training
-    if args.scib_benchmarking:
-        from scib_metrics.benchmark import Benchmarker, BioConservation, BatchCorrection
-
-    # Run parameters
-    run_name = f'piano_v{args.version}'
-    outdir = f'{args.outdir}/piano/{run_name}'
-    os.makedirs(f'{outdir}/integration_results', exist_ok=True)
-    os.makedirs(f'{outdir}/figures', exist_ok=True)
-
-    # Adjustable parameters
-    memory_mode = args.memory_mode  #'GPU'  # Set to 'CPU' if no GPU available
-    num_workers = 0 if 'gpu' in memory_mode.lower() else 11  # Set to 0 if using 'GPU' or 'SparseGPU' (in any case), otherwise ~11 workers for 'CPU'
-    # After num_workers, which follows the flag: a GPU memory mode that falls back to the CPU keeps 0 workers, as before
-    memory_mode = get_usable_memory_mode(memory_mode)
-    n_neighbors = 15  # Used for (r)sc.pp.neighbors for UMAP
-    random_state = args.random_seed
-    n_pcs_pca = args.n_pcs_pca
-
-    # Metadata
-    batch_key = args.batch_key
-    umap_labels = args.umap_labels
-
-    print(f'Number of CPU cores: {multiprocessing.cpu_count()}, Number of GPUs: {torch.cuda.device_count()}, CUDA GPUs available: {torch.cuda.is_available()}', flush=True)
-
-    with time_code('Loading data'):
-        if isinstance(args.adata_train_list, list):
-            adata_train_list = [read_adata(_) for _ in args.adata_train_list]
-        else:
-            adata_train_list = [read_adata(args.adata_train_list)]
-
-        print(f"Training on: {adata_train_list}")
-        with time_code('HVG selection (Seurat v3)'):
-            # Default DEFAULT_N_TOP_GENES HVGs, -1 all genes; with a gene set, the whole set unless 0 < --n_top_genes < its size (_get_cli_genes)
-            gene_set_genes = None if args.geneset_path is None else read_gene_set_genes(adata_train_list[0].var_names, args.geneset_path)
-            _print_cli_gene_selection(args.n_top_genes, gene_set_genes)
-            var_names = _get_cli_genes(adata_train_list, args.n_top_genes, batch_key, gene_set_genes)
-            _check_cli_files_have_genes(adata_train_list, var_names)
-            if gene_set_genes is not None:
-                print(f"  - The {len(var_names)} genes used (and set as highly_variable) are: {var_names}")
-            for _ in adata_train_list:
-                _.var['highly_variable'] = np.isin(_.var_names, var_names)
-            del gene_set_genes
-        with time_code("Loading validation data"):
-            print("Warning: Validation data using metadata from training data for highly variable genes")
-            same_valid_data_as_first_train_data, same_valid_data_as_full_train_data = False, False
-            if args.adata_valid == args.adata_train_list[0]:
-                same_valid_data_as_first_train_data = True
-                if len(args.adata_train_list) == 1:
-                    print("  - Using same validation data as training data")
-                    same_valid_data_as_full_train_data = True
-                else:
-                    print("  - Using same validation data as first training data")
-            if same_valid_data_as_first_train_data:
-                adata_valid = adata_train_list[0]  # Reference to the first training adata
-            else:
-                adata_valid = read_adata(args.adata_valid)  # Different dataset
-                adata_valid.var['highly_variable'] = adata_train_list[0].var['highly_variable']  # Delay subsetting to HVGs until after initial PCA plots, which use the full transcriptome
-
-    if args.plot_unintegrated:
-        with time_code('Original data: PCA & UMAP'):
-            adata_norm = adata_valid.copy()  # Avoid modifying original data
-            sc.pp.normalize_total(adata_norm, target_sum=1e4)
-            sc.pp.log1p(adata_norm)
-            adata_norm = adata_norm[:, adata_norm.var['highly_variable']].copy()  # Subset to save memory
-            sc.pp.pca(adata_norm, n_comps=n_pcs_pca, use_highly_variable=False)  # Avoid using hvg mask
-            adata_valid.obsm['X__Original__PCA'] = adata_norm.obsm['X_pca']; del adata_norm
-            sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_pcs_pca, use_rep='X__Original__PCA', random_state=random_state)
-            sc.tl.umap(adata_valid, random_state=random_state)
-            adata_valid.obsm['X__Original__PCA__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
-            plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Original__PCA__UMAP')
-
-    with time_code('Subset data to training genes'):
-        # The model trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
-        adata_train_list = [_[:, var_names].copy() for _ in adata_train_list]
-        if same_valid_data_as_first_train_data:
-            adata_valid = adata_train_list[0]  # Reference to the first training adata
-        else:
-            adata_valid = adata_valid[:, adata_valid.var['highly_variable']].copy()
-
-    with time_code('Training PIANO model'):
-        # piano.model.PIANO in PIANO mode, piano.model.SCVI in scVI mode; settings not given take the CLI's mode defaults
-        model_class = SCVI if args.mode == 'scvi' else PIANO
-        model = model_class(adata_train_list, **get_model_kwargs(args, memory_mode, num_workers))
-        # A GPU if there is one; else the CPU, where memory_mode is a CPU one (get_usable_memory_mode)
-        accelerator = 'auto' if torch.cuda.is_available() else 'cpu'
-        # The checkpoint files go to outdir/checkpoints, as before
-        model.train(**get_train_kwargs(args), accelerator=accelerator, checkpoint_dir=f'{outdir}/checkpoints')
-    save_model(model, outdir)
-    # The model classes leave numpy's global generator as it was, unseeded; seeded here, the plots below (which shuffle
-    # the points with it) are reproducible for a --random_seed
-    np.random.seed(args.random_seed)
-
-    with time_code('Validating PIANO model'):
-        with time_code('Sample latent representation'):
-            adata_valid.obsm['X__Original__PIANO'] = model.get_latent_representation(None if same_valid_data_as_full_train_data else adata_valid)
-            n_latent = adata_valid.obsm['X__Original__PIANO'].shape[1]  # The model's latent dimensions, for the neighbors below
-        with time_code('Run UMAP'):
-            sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_latent, use_rep='X__Original__PIANO', random_state=random_state)
-            sc.tl.umap(adata_valid, random_state=random_state)
-            adata_valid.obsm['X__Original__PIANO__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
-        plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Original__PIANO__UMAP')
-
-    if args.plot_counterfactual:
-        with time_code('Counterfactual analysis'):
-            with time_code('Compute Counterfactual PIANO UMAPs'):
-                # The batch is a categorical covariate of the model too, so its latents read it
-                batch_keys = [] if batch_key is None else [batch_key]
-                adata_cf = ad.AnnData(
-                    X=model.get_counterfactual(None if same_valid_data_as_full_train_data else adata_valid),
-                    obs=adata_valid.obs[np.unique(batch_keys + args.categorical_covariate_keys + args.continuous_covariate_keys + umap_labels)].copy(),  # Copy only unique, relevant columns for dataloader and umap plotting; the .copy() is probably not necessary
-                    var=pd.DataFrame(index=adata_valid.var_names.copy()),  # Do not modify reference to .var; the .copy() is probably not necessary
-                )
-                adata_valid.obsm['X__Counterfactual__PIANO'] = model.get_latent_representation(adata_cf)
-                sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_latent, use_rep='X__Counterfactual__PIANO', random_state=random_state)
-                sc.tl.umap(adata_valid, random_state=random_state)
-                adata_valid.obsm['X__Counterfactual__PIANO__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
-                plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Counterfactual__PIANO__UMAP')
-            with time_code('Compute Counterfactual PCA UMAPs'):
-                sc.pp.normalize_total(adata_cf, target_sum=1e4)
-                sc.pp.log1p(adata_cf)
-                sc.pp.pca(adata_cf, n_comps=n_pcs_pca, use_highly_variable=False)  # Avoid using hvg mask
-                adata_valid.obsm['X__Counterfactual__PCA'] = adata_cf.obsm['X_pca']; del adata_cf
-                sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_pcs_pca, use_rep='X__Counterfactual__PCA', random_state=random_state)
-                sc.tl.umap(adata_valid, random_state=random_state)
-                adata_valid.obsm['X__Counterfactual__PCA__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
-                plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Counterfactual__PCA__UMAP')
-
-    # Save integration results
-    print(f"Final integrated data: {adata_valid}")
-    if args.save_adata:
-        with time_code('Saving Anndata'):
-            adata_valid.write_h5ad(f'{outdir}/integration_results/adata_integrated.h5ad')
-
-    if args.scib_benchmarking:
-        with time_code('Integration Benchmarking'):
-            bm = Benchmarker(
-                adata_valid, batch_key=batch_key, label_key=args.celltype,
-                embedding_obsm_keys=[_ for _ in ['X__Original__PCA', 'X__Original__PIANO', 'X__Counterfactual__PCA', 'X__Counterfactual__PIANO'] if _ in adata_valid.obsm],
-                pre_integrated_embedding_obsm_key='X__Original__PCA',
-                bio_conservation_metrics=BioConservation(isolated_labels=False, nmi_ari_cluster_labels_leiden=True, nmi_ari_cluster_labels_kmeans=False, silhouette_label=False, clisi_knn=False),
-                batch_correction_metrics=BatchCorrection(silhouette_batch=False, ilisi_knn=True, kbet_per_label=True, graph_connectivity=False, pcr_comparison=False),
-                n_jobs=-1,
-            )
-            bm.benchmark()
-            unscaled_bm_df = bm.get_results(min_max_scale=False).T
-            unscaled_bm_df.to_csv(f'{outdir}/integration_results/bm_df.csv')
-            print(unscaled_bm_df)
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description="Run PIANO pipeline")
-    parser.add_argument('--rach2', action='store_true', help="Piano Concerto No. 2 in C minor, Op. 18")
-
-    # Run I/O parameters
-    parser.add_argument("--version", type=str, default='0.0', help="Name of run")
-    parser.add_argument("--adata_train_list", type=str, nargs='+', help="Path(s) to training data: .h5ad, .zarr or .loom files")
-    parser.add_argument("--adata_valid", type=str, help="Path to validation data: a .h5ad, .zarr or .loom file")
-    parser.add_argument("--outdir", type=str, help="Path to output directory")
-    parser.add_argument("--random_seed", type=int, default=0, help="Random seed")
-    parser.add_argument("--memory_mode", type=str, default='GPU', help="Memory mode. Default = 'GPU'")
-    parser.add_argument("--mode", type=str.lower, choices=MODES, default='piano', help="Train PIANO's model ('piano') or scVI's ('scvi'), in any case. In scVI mode --batch_key is the scVI batch, which is then not listed in --categorical_covariate_keys; without it all cells are one batch, as in scvi-tools. Settings not given take the mode's defaults. Default = 'piano'")
-    parser.add_argument("--exact", type=str, choices=['True', 'False'], default='False', help="With --mode scvi: train bit-identically to scvi-tools (True/False); slower (uncompiled, FP32). Default = False")
-
-    # Model parameters
-    parser.add_argument("--n_top_genes", type=int, default=None, help="Number of highly variable genes (Seurat v3). Default = None: 4096 HVGs without --geneset_path, and the whole gene set with it. With --geneset_path, a smaller number selects that many HVGs ranked within the gene set (the mean-variance trend is fitted on the gene-set genes only, with --batch_key as batches), which can differ from ranking the whole transcriptome first; a larger number uses the whole set with a warning, and a very small set may have too few variable genes to fit the trend (ValueError). <= 0 uses all genes (or the whole gene set)")
-    parser.add_argument("--n_hidden", type=int, default=None, help=f"Number of nodes per hidden layer. Default = {PIANO_DEFAULTS['n_hidden']} (scVI mode: {SCVI_DEFAULTS['n_hidden']})")
-    parser.add_argument("--n_layers", type=int, default=None, help=f"Number of hidden layers. Default = {PIANO_DEFAULTS['n_layers']} (scVI mode: {SCVI_DEFAULTS['n_layers']})")
-    # A flag and its scvi-tools alias flag set one setting, so each pair is a mutually exclusive group: giving both is
-    # argparse's usage error, before any data are read (the flags are passed on unchanged; see given_keywords)
-    flag_or_alias = parser.add_mutually_exclusive_group()
-    flag_or_alias.add_argument("--latent_size", type=int, default=None, help=f"Number of latent dimensions. Default = {PIANO_DEFAULTS['latent_size']} (scVI mode: {SCVI_DEFAULTS['latent_size']})")
-    flag_or_alias.add_argument("--n_latent", type=int, default=None, help="scvi-tools' name of --latent_size, an alias (not with --latent_size)")
-    parser.add_argument("--categorical_covariate_keys", type=str, nargs='*', default=[], help="Categorical covariates to regress out")
-    parser.add_argument("--continuous_covariate_keys", type=str, nargs='*', default=[], help="Continuous covariates to regress out")
-    flag_or_alias = parser.add_mutually_exclusive_group()
-    flag_or_alias.add_argument("--distribution", type=str, default=None, help="Distribution for log-likelihood, 'nb' or 'zinb'. Default = 'nb' (scVI mode: 'zinb')")
-    flag_or_alias.add_argument("--gene_likelihood", type=str, default=None, help="scvi-tools' name of --distribution, an alias (not with --distribution)")
-    parser.add_argument("--parameterization", type=str, default='ksi-psi', help="Parameterization for negative binomial. Default = 'ksi-psi'")
-
-    # Training parameters
-    parser.add_argument("--stratify_column", type=str, default=None, help="Column for stratified training")
-    parser.add_argument("--samples_per_class", type=int, default=None, help="Max samples per stratification class per epoch. Requires --stratify_column")
-    # scVI mode's default is scvi_mode.scvi_max_epochs of the number of training cells, described here in words
-    parser.add_argument("--max_epochs", type=int, default=None, help=f"Max number of training epochs. Default = {PIANO_DEFAULTS['max_epochs']} (scVI mode: 400 up to 20,000 cells, then fewer in proportion)")
-    parser.add_argument("--batch_size", type=int, default=None, help=f"Number of cells per mini-batch update. Default = {PIANO_DEFAULTS['batch_size']} (scVI mode: {SCVI_DEFAULTS['batch_size']})")
-    flag_or_alias = parser.add_mutually_exclusive_group()
-    flag_or_alias.add_argument("--max_kld_weight", type=float, default=None, help=f"Max KLD beta-annealing weight. Default = {PIANO_DEFAULTS['max_kld_weight']} (scVI mode: {SCVI_DEFAULTS['max_kld_weight']})")
-    flag_or_alias.add_argument("--max_kl_weight", type=float, default=None, help="scvi-tools' name of --max_kld_weight, an alias (not with --max_kld_weight)")
-    flag_or_alias = parser.add_mutually_exclusive_group()
-    flag_or_alias.add_argument("--min_kld_weight", type=float, default=None, help="Min KLD beta-annealing weight, the KL weight at the first epoch. Default = 0")
-    flag_or_alias.add_argument("--min_kl_weight", type=float, default=None, help="scvi-tools' name of --min_kld_weight, an alias (not with --min_kld_weight)")
-    parser.add_argument("--decoder_dropout_rate", type=float, default=0.0, help="Dropout of the decoder's hidden layers, a number in [0, 1) (PIANO mode only). Default = 0.0")
-    parser.add_argument("--min_adv_weight", type=float, default=0.50, help="Min ADV beta-annealing weight. Default = 0.50")
-    parser.add_argument("--max_adv_weight", type=float, default=0.50, help="Max ADV beta-annealing weight. Default = 0.50")
-    flag_or_alias = parser.add_mutually_exclusive_group()
-    flag_or_alias.add_argument("--n_annealing_epochs", type=int, default=None, help=f"Number of epochs for KL (beta) annealing. Default = {PIANO_DEFAULTS['n_annealing_epochs']} (scVI mode: {SCVI_DEFAULTS['n_annealing_epochs']})")
-    flag_or_alias.add_argument("--n_epochs_kl_warmup", type=int, default=None, help="scvi-tools' name of --n_annealing_epochs, an alias (not with --n_annealing_epochs)")
-    parser.add_argument("--n_adv_annealing_epochs", type=int, default=None, help=f"Number of epochs over which the ADV weight warms up from its min to its max. Default = {PIANO_DEFAULTS['n_adv_annealing_epochs']} (scVI mode has no adversary: an error if given)")
-    parser.add_argument("--lr", type=float, default=None, help=f"Learning rate. Default = {PIANO_DEFAULTS['lr']} (scVI mode: {SCVI_DEFAULTS['lr']})")
-    parser.add_argument("--weight_decay", type=float, default=None, help=f"Weight decay. Default = {PIANO_DEFAULTS['weight_decay']} (scVI mode: {SCVI_DEFAULTS['weight_decay']})")
-    parser.add_argument("--early_stopping", type=str, default=None, help=f"Use early stopping (True/False). Default = {PIANO_DEFAULTS['early_stopping']} (scVI mode: {SCVI_DEFAULTS['early_stopping']})")
-    flag_or_alias = parser.add_mutually_exclusive_group()
-    flag_or_alias.add_argument("--min_delta", type=float, default=None, help=f"Minimum improvement over previous early stopping improvement. Default = {PIANO_DEFAULTS['min_delta']} (scVI mode: {SCVI_DEFAULTS['min_delta']})")
-    flag_or_alias.add_argument("--early_stopping_min_delta", type=float, default=None, help="scvi-tools' name of --min_delta, an alias (not with --min_delta)")
-    flag_or_alias = parser.add_mutually_exclusive_group()
-    flag_or_alias.add_argument("--patience", type=int, default=None, help=f"Max number of epochs before improvement over min_delta. Default = {PIANO_DEFAULTS['patience']} (scVI mode: {SCVI_DEFAULTS['patience']})")
-    flag_or_alias.add_argument("--early_stopping_patience", type=int, default=None, help="scvi-tools' name of --patience, an alias (not with --patience)")
-    parser.add_argument("--early_stopping_monitor", type=str, choices=list(EARLY_STOPPING_MONITORS), default=None, help="The training loss early stopping monitors, which also picks the final weights (PIANO mode only); --min_delta is in its units. Default = unweighted_loss_train")
-    parser.add_argument("--checkpoint_epochs", type=int, nargs='+', default=None, help="Save the weights after exactly these numbers of trained epochs (e.g. 50 100) to checkpoints/model_epochs=<N>.pt, and the best epoch's to checkpoints/model_best.pt. The last epoch's weights are always saved to checkpoints/model_last.pt. Default = None")
-    parser.add_argument("--show_minibatch_progress", type=str, choices=['True', 'False'], default='False', help="Show a progress bar over each epoch's minibatches, on stderr (True/False); each epoch's losses are printed on one line either way. Default = False")
-
-    parser.add_argument("--adversarial", type=str, default=None, help=f"Use adversarial training (True/False). Default = {PIANO_DEFAULTS['adversarial']} (scVI mode: {SCVI_DEFAULTS['adversarial']}, which has no adversary)")
-    parser.add_argument("--deterministic", type=str, default='False',
-                        help="Use deterministic training (True/False). Off by default: deterministic algorithms can "
-                             "make training slightly slower, mostly on a GPU without compiling.")
-    parser.add_argument("--compile_model", type=str, default=None, help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True (False with --exact True)")
-
-    # Validation parameters
-    parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking (which needs it), and the model's batch: with --mode piano the first categorical covariate (listing it in --categorical_covariate_keys too is fine), with --mode scvi the scVI batch (without it, all cells are one batch)")
-    parser.add_argument("--geneset_path", type=str, default=None, help="Path to a gene set (one gene per line, no header) to select genes from instead of the whole transcriptome: the whole set by default, or --n_top_genes HVGs within it")
-    parser.add_argument("--umap_labels", nargs='*', type=str, help="Colors for UMAPs")
-
-    # Pipeline parameters
-    parser.add_argument('--plot_unintegrated', action='store_true', help="Plot UMAPs of PCA of unintegrated gene expression")
-    parser.add_argument('--plot_counterfactual', action='store_true', help="Plot UMAPs of PCA of counterfactual (batch-corrected) gene expression")
-    parser.add_argument('--n_pcs_pca', type=int, default=50, help="Number of PCs to use for PCA")
-    parser.add_argument('--scib_benchmarking', action='store_true', help="Run integration benchmarking (needs --batch_key)")
-    parser.add_argument('--celltype', type=str, default='Group', help="Run integration benchmarking on cell type")
-
-    # Script parameters
-    parser.add_argument('--save_adata', action='store_true', help="Save integrated adata")
-    args = parser.parse_args()
-    check_mode_arguments(parser, args)
-    check_benchmarking_arguments(parser, args)
-
-    if args.rach2:
-        args.rach2 = 'Piano Concerto No. 2 in C minor, Op. 18'
-        print(f"A Monsieur Sergei Rachmaninoff: {vars(args)}")
-
-    main(args)
+    main()

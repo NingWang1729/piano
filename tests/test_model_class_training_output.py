@@ -307,7 +307,7 @@ def test_non_integer_counts_print_no_note_in_any_call(name, memory_mode, tmp_pat
 
 @pytest.mark.parametrize('name', CLASS_NAMES)
 def test_training_prints_the_data_note_when_notes_are_on(name, monkeypatch, capfd):
-    # With notes on (as the command-line scripts turn them on), building the training dataset prints the datasets'
+    # With notes on (as python -m piano turns them on), building the training dataset prints the datasets'
     # note on non-integer counts
     turn_notes_on(monkeypatch)
     model = model_class(name)(make_non_integer_adata(), **{**SMALL_SETUP, **SMALL_NETWORK})

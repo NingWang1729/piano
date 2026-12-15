@@ -229,8 +229,8 @@ def save_model(model, outdir):
 
 
 def main(args):
-    # The scripts print piano's notes (compilation, training start, early stopping, saved files), which the model
-    # classes keep quiet by default
+    # The command line prints piano's notes (compilation, training start, early stopping, saved files), which the
+    # model classes keep quiet by default
     _set_print_notes(True)
 
     # scib_metrics (an optional extra, built on JAX) is slow to import, so load it only when benchmarking;

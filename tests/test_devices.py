@@ -20,7 +20,6 @@ import importlib
 import json
 import os
 import re
-import runpy
 import subprocess
 import sys
 import warnings
@@ -448,8 +447,8 @@ def test_model_class_cpu_accelerator_message(memory_mode, no_gpu):
     assert raised(lambda: model.train(**SMALL_TRAINING, accelerator='cpu')) == cpu_accelerator_error(memory_mode)
 
 
-# Both command-line entry points: piano's (python -m piano) and the repository's run_piano_integration.py
-CLI_SCRIPTS = ('piano', 'run_piano_integration')
+# The command line, python -m piano
+CLI_SCRIPTS = ('piano',)
 
 
 def cli_function(script, name):
@@ -458,18 +457,15 @@ def cli_function(script, name):
     loading a CLI sets process-wide options (numpy's and torch's print options, scanpy's jobs, and rapids_singlecell's
     neighbors in scanpy when it is installed).
     """
-    if script == 'piano':
-        return getattr(importlib.import_module('piano.__main__'), name)
-    # run_piano_integration.py is a script, not a module: run it under another name, so its main() does not run
-    return runpy.run_path(os.path.join(REPO_ROOT, 'run_piano_integration.py'), run_name='not_main')[name]
+    return getattr(importlib.import_module(f'{script}.__main__'), name)
 
 
 @pytest.fixture
 def restore_scanpy():
     """
-    Put scanpy's neighbors, umap and n_jobs back after the test: loading a CLI replaces sc.pp.neighbors (and
-    run_piano_integration.py also sc.tl.umap) with rapids_singlecell's when that is installed, which would change the
-    neighbour graphs and UMAPs of later tests in the process.
+    Put scanpy's neighbors, umap and n_jobs back after the test: loading the CLI replaces sc.pp.neighbors with
+    rapids_singlecell's when that is installed, which would change the neighbor graphs and UMAPs of later tests in the
+    process.
     """
     neighbors, umap, n_jobs = sc.pp.neighbors, sc.tl.umap, sc.settings.n_jobs
     yield

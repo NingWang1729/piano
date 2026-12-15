@@ -35,13 +35,11 @@ from test_trainer import training_run
 
 N_GENES = 50
 SMALL_BATCH = 32  # Tests on tiny data pass a small batch_size; only the default checks below leave it out
-# Repository root, so the subprocesses import this checkout of piano and find run_piano_integration.py
+# Repository root, so the subprocesses import this checkout of piano
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CLI_ENTRY_POINTS = {
-    'piano': [sys.executable, '-m', 'piano', '--help'],
-    'run_piano_integration': [sys.executable, os.path.join(REPO_ROOT, 'run_piano_integration.py'), '--help'],
-}
-# The PIANO-mode defaults that both CLIs' --help must show (the network and max_kld_weight since 0.3.0, the rest since 0.2.0)
+CLI_ENTRY_POINTS = {'piano': [sys.executable, '-m', 'piano', '--help']}
+# The PIANO-mode defaults that python -m piano's --help must show (the network and max_kld_weight since 0.3.0, the
+# rest since 0.2.0)
 DEFAULTS = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'max_kld_weight': 1.0, 'batch_size': 512,
             'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'lr': 2e-4, 'max_epochs': 50}
 # The default network of every mode since 0.3.0: 3 hidden layers of 256 units and 32 latent dimensions
@@ -177,7 +175,7 @@ def test_default_trains_every_epoch_without_early_stopping(capsys, early_stoppin
 
 
 # ---------------------------------------------------------------------------
-# Both CLI entry points show the same defaults in their --help
+# python -m piano's --help shows the defaults
 # ---------------------------------------------------------------------------
 def options_text(help_text):
     """

@@ -36,17 +36,12 @@ from piano.utils.preprocessing import DEFAULT_N_TOP_GENES
 
 N_CELLS = 200
 N_GENES = 30
-# Repository root, so the subprocesses import this checkout of piano and find run_piano_integration.py
+# Repository root, so the subprocesses import this checkout of piano
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Both command-line scripts, as commands and as code that runs them in an interpreter where piano is patched
-CLI_ENTRY_POINTS = {
-    'piano': [sys.executable, '-m', 'piano'],
-    'run_piano_integration': [sys.executable, os.path.join(REPO_ROOT, 'run_piano_integration.py')],
-}
-RUN_ENTRY_POINTS = {
-    'piano': "runpy.run_module('piano.__main__', run_name='__main__')",
-    'run_piano_integration': f"runpy.run_path({os.path.join(REPO_ROOT, 'run_piano_integration.py')!r}, run_name='__main__')",
-}
+# The command line, python -m piano, as a command and as code that runs it in an interpreter where piano is patched
+# (the example script run_piano_integration.py has its own tests, in test_tutorial_script.py)
+CLI_ENTRY_POINTS = {'piano': [sys.executable, '-m', 'piano']}
+RUN_ENTRY_POINTS = {'piano': "runpy.run_module('piano.__main__', run_name='__main__')"}
 # CUDA hidden, so every run uses the CPU
 CPU_ENV = {**os.environ, 'CUDA_VISIBLE_DEVICES': ''}
 # Settings that take their mode's default when not given on the command line
@@ -56,7 +51,7 @@ MODE_DEFAULT_SETTINGS = ['n_hidden', 'n_layers', 'latent_size', 'adversarial', '
 
 
 # ---------------------------------------------------------------------------
-# Helpers: small counts with a batch column, the scripts' arguments, and runs of the scripts
+# Helpers: small counts with a batch column, the command line's arguments, and runs of python -m piano
 # ---------------------------------------------------------------------------
 def write_adata(tmp_path, n_genes=N_GENES, seed=0):
     """Poisson counts with gene-specific means (so genes differ in variability) and a batch column, written to tmp_path."""
@@ -89,8 +84,8 @@ def run_cli(entry_point, args, env=CPU_ENV):
 
 def without_rapids_env(tmp_path):
     """
-    CPU_ENV in which rapids_singlecell cannot be imported, as in an installation without it: the scripts then use
-    scanpy's neighbors and UMAP. (With rapids_singlecell installed, they use its GPU neighbors even without a GPU.)
+    CPU_ENV in which rapids_singlecell cannot be imported, as in an installation without it: python -m piano then uses
+    scanpy's neighbors and UMAP. (With rapids_singlecell installed, it uses its GPU neighbors even without a GPU.)
     """
     stub_dir = tmp_path / 'no_rapids'
     stub_dir.mkdir()
@@ -242,13 +237,13 @@ def test_exact_mode_refuses_compiling_from_the_command_line(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# End to end: both scripts run in scVI mode and in exact scVI mode, with small settings
+# End to end: python -m piano runs in scVI mode and in exact scVI mode, with small settings
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('entry_point, exact', [('piano', 'False'), ('run_piano_integration', 'True')],
-                         ids=['piano-scvi_mode', 'run_piano_integration-exact_scvi_mode'])
+@pytest.mark.parametrize('entry_point, exact', [('piano', 'False'), ('piano', 'True')],
+                         ids=['piano-scvi_mode', 'piano-exact_scvi_mode'])
 def test_scvi_mode_end_to_end(tmp_path, entry_point, exact):
-    # The CPU memory mode, as the scripts use it (with data loading workers); compiling is left to the mode's default,
-    # off in exact mode, and passed as False otherwise so no C++ compiler is needed
+    # The CPU memory mode, as the command line uses it (with data loading workers); compiling is left to the mode's
+    # default, off in exact mode, and passed as False otherwise so no C++ compiler is needed
     compile_args = [] if exact == 'True' else ['--compile_model', 'False']
     args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scvi', '--exact', exact, '--memory_mode', 'CPU',
                     '--n_top_genes', '-1', '--n_hidden', '16', '--n_layers', '1', '--latent_size', '4',
@@ -263,8 +258,8 @@ def test_scvi_mode_end_to_end(tmp_path, entry_point, exact):
     assert (run_dir / 'figures/X__Original__PIANO__UMAP__batch.png').exists()
 
 
-@pytest.mark.parametrize('entry_point, exact', [('piano', 'False'), ('run_piano_integration', 'True')],
-                         ids=['piano-scvi_mode', 'run_piano_integration-exact_scvi_mode'])
+@pytest.mark.parametrize('entry_point, exact', [('piano', 'False'), ('piano', 'True')],
+                         ids=['piano-scvi_mode', 'piano-exact_scvi_mode'])
 def test_scvi_mode_without_batch_key_end_to_end(tmp_path, entry_point, exact):
     # Without --batch_key all cells are one batch, in scVI and exact scVI mode; genes are selected across all cells
     compile_args = [] if exact == 'True' else ['--compile_model', 'False']

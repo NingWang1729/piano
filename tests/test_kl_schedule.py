@@ -209,7 +209,7 @@ def test_negative_n_adv_annealing_epochs_raise():
 
 
 # ---------------------------------------------------------------------------
-# Command line: both scripts show the defaults and train with --n_adv_annealing_epochs
+# Command line: python -m piano shows the defaults and trains with --n_adv_annealing_epochs
 # ---------------------------------------------------------------------------
 def help_default(entry_point, option):
     """The 'Default = <value>' of option in the script's --help."""

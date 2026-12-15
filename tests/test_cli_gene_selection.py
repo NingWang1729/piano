@@ -85,7 +85,7 @@ def genes_given_to_model(entry_point, args):
 
 
 def write_gene_set(tmp_path, genes):
-    # One gene per line with no header, as the scripts read it; written to tmp_path
+    # One gene per line with no header, as python -m piano reads it; written to tmp_path
     path = tmp_path / 'gene_set.csv'
     path.write_text(''.join(f'{gene}\n' for gene in genes))
     return str(path)
@@ -102,7 +102,7 @@ def in_adata_order(var_names, genes):
 
 
 def several_files_args(tmp_path, train_paths, valid_path, *extra):
-    """The scripts' arguments for several training files and a separate validation file, on the CPU."""
+    """python -m piano's arguments for several training files and a separate validation file, on the CPU."""
     return ['--adata_train_list', *train_paths, '--adata_valid', valid_path, '--outdir', str(tmp_path / 'outdir'),
             '--batch_key', 'batch', '--umap_labels', 'batch', '--memory_mode', 'CPU', *extra]
 
@@ -118,8 +118,8 @@ def write_with_genes_shuffled(tmp_path, name, seed):
 
 
 # ---------------------------------------------------------------------------
-# Coverage (these pass before the scripts selected genes through _get_cli_genes): each --n_top_genes / --geneset_path
-# rule gives the model the same genes as before, with the same messages
+# Coverage (these pass before python -m piano selected genes through _get_cli_genes): each --n_top_genes /
+# --geneset_path rule gives the model the same genes as before, with the same messages
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_default_selects_default_number_of_hvgs(tmp_path, entry_point):
