@@ -70,7 +70,7 @@ class SCVI(_VAEModel):
     :param categorical_covariate_keys: Other categorical covariates, a list (or list-like) of obs columns, each listed
         once. 'Unknown' and missing values: no label, see above.
     :param continuous_covariate_keys: Continuous covariates (raw values), a list (or list-like) of obs columns, each
-        listed once.
+        listed once and none also a categorical covariate or batch_key.
     :param n_hidden: Units per hidden layer.
     :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.

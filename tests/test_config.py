@@ -164,6 +164,33 @@ def test_covariate_key_listed_twice_raises_naming_the_setting_and_key(name, valu
         small_config(memory_mode='SparseCPU', **{name: value})
 
 
+@pytest.mark.parametrize('mode, changes, categorical, continuous', [
+    ('piano', {'continuous_covariate_keys': ['batch']}, 'categorical_covariate_keys', 'continuous_covariate_keys'),
+    ('piano', {'memory_mode': 'SparseCPU', 'sparse_continuous_covariate_keys': [('cell_type', 'batch')]},
+     'categorical_covariate_keys', 'sparse_continuous_covariate_keys'),
+    ('scvi', {'continuous_covariate_keys': ['batch']}, 'batch_key', 'continuous_covariate_keys'),
+])
+def test_column_given_as_both_kinds_of_covariate_raises_naming_it(mode, changes, categorical, continuous):
+    # Each mode's batch column, 'batch', is a categorical covariate (scVI mode: its batch)
+    with pytest.raises(ValueError, match=rf"{categorical}\b.*{continuous}\b.*'batch'"):
+        small_config(mode, **changes)
+
+
+def test_piano_mode_batch_key_among_continuous_covariates_builds():
+    # PIANO mode's settings have no batch_key (noted at creation), so 'depth' enters the model once, as continuous
+    small_config(batch_key='depth', continuous_covariate_keys=['depth'])
+
+
+def test_batch_key_that_is_no_str_raises_naming_it():
+    with pytest.raises(ValueError, match=r'batch_key.*\b5\b'):
+        small_config('scvi', batch_key=5)
+
+
+def test_sparse_pair_category_column_may_be_a_categorical_covariate():
+    # Coverage: a pair's category column only says which covariate its value belongs to
+    small_config(memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('batch', 'score')])
+
+
 def test_sparse_covariate_pairs_read_back_from_json_lists_as_tuples():
     from piano.core.config import Config
 

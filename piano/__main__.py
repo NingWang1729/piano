@@ -15,7 +15,8 @@ from piano._warnings import warn
 from piano.model import PIANO, SCVI
 from piano.utils.io import read_adata
 from piano.core.config import (
-    EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_exact_needs_scvi_mode, validate_setting,
+    EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_covariate_kinds, check_exact_needs_scvi_mode,
+    validate_setting,
 )
 from piano.core.devices import cpu_fallback, has_cpu_fallback
 from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
@@ -88,16 +89,19 @@ def get_piano_only_flags_given(parser, args):
 
 def check_covariate_key_flags(parser, args):
     """
-    Stop with a usage error for a covariate key listed twice, before any data is read.
+    Stop with a usage error for a covariate key listed twice or given as both kinds of covariate, before any data is
+    read.
 
     The model classes would raise only when created, after the data are loaded; and in PIANO mode the batch key is
     taken out of --categorical_covariate_keys before the model class sees the list, so a repeated batch key would pass.
     """
-    for flag in ('categorical_covariate_keys', 'continuous_covariate_keys'):
-        try:
+    try:
+        for flag in ('categorical_covariate_keys', 'continuous_covariate_keys'):
             validate_setting(flag, getattr(args, flag), '--' + flag)
-        except ValueError as err:
-            parser.error(str(err))
+        check_covariate_kinds(args.batch_key, args.categorical_covariate_keys, args.continuous_covariate_keys, (),
+                              flag_prefix='--')
+    except ValueError as err:
+        parser.error(str(err))
 
 
 def check_benchmarking_arguments(parser, args):

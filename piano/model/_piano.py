@@ -17,7 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 from piano._warnings import warn
-from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS
+from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS, check_covariate_kinds
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
     counterfactual_mask_and_values, inference_memory_mode, validate_counterfactual_query,
@@ -95,9 +95,10 @@ class PIANO(_VAEModel):
         warning.
     :param categorical_covariate_keys: Other categorical covariates, a list (or list-like) of obs columns, each listed
         once. 'Unknown' and missing values: no label, see above.
-    :param continuous_covariate_keys: Continuous covariates, a list (or list-like) of obs columns, each listed once.
+    :param continuous_covariate_keys: Continuous covariates, a list (or list-like) of obs columns, each listed once
+        and none also a categorical covariate or batch_key.
     :param sparse_continuous_covariate_keys: Sparse continuous covariates, (category column, value column) pairs, each
-        listed once; need memory_mode='SparseCPU'.
+        listed once and no value column also a categorical covariate or batch_key; need memory_mode='SparseCPU'.
     :param n_hidden: Units per hidden layer.
     :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.
@@ -166,6 +167,9 @@ class PIANO(_VAEModel):
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")
         arguments = _with_canonical_covariate_keys(init_args)
+        # Before batch_key joins the categorical covariates, so that an error names it as typed
+        check_covariate_kinds(batch_key, arguments['categorical_covariate_keys'],
+                              arguments['continuous_covariate_keys'], arguments['sparse_continuous_covariate_keys'])
         categorical_keys = self._covariate_keys_with_batch_key_first(batch_key, arguments['categorical_covariate_keys'])
         if adversarial and not categorical_keys:
             # Warned here, naming PIANO's arguments; the settings, built with adversarial=False, then have nothing to

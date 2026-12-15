@@ -217,6 +217,12 @@ def validate_sparse_covariates_fit_memory_mode(sparse_continuous_covariate_keys,
         )
 
 
+def validate_column_name(name, value):
+    """Raise a ValueError naming name unless value is the name of an obs column (a str), or None for none."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{name} must be the name of an obs column (a str) or None, not {value!r}")
+
+
 def _check_layer_name(layer):
     """Raise unless layer is the name of a layer (a str), or None for X."""
     if layer is not None and not isinstance(layer, str):
@@ -424,6 +430,29 @@ def canonical_sparse_covariate_pairs(name, pairs):
     return pairs
 
 
+def check_covariate_kinds(batch_key, categorical_keys, continuous_keys, sparse_pairs, flag_prefix=''):
+    """
+    Raise a ValueError naming the first column given both as a categorical covariate and as a continuous one.
+
+    The categorical columns are batch_key (None: none) and categorical_keys; the continuous ones are continuous_keys and
+    the value columns of sparse_pairs. A pair's category column only says which covariate its value belongs to, so it
+    may also be a categorical covariate. The message names the settings with flag_prefix ('--' for flags).
+    """
+    # Each continuous column with the setting that first lists it
+    continuous = {}
+    for key in continuous_keys:
+        continuous.setdefault(key, 'continuous_covariate_keys')
+    for _, value_column in sparse_pairs:
+        continuous.setdefault(value_column, "sparse_continuous_covariate_keys (as a pair's value column)")
+
+    categorical = [] if batch_key is None else [('batch_key', batch_key)]
+    categorical += [('categorical_covariate_keys', key) for key in categorical_keys]
+    for name, column in categorical:
+        if column in continuous:
+            raise ValueError(f"{flag_prefix}{name} and {flag_prefix}{continuous[column]} both name {column!r}: list it "
+                             "as one kind of covariate only, categorical or continuous")
+
+
 # ---------------------------------------------------------------------------
 # The value rules of each group's settings, by field name. Each rule takes the name its message shows and the value,
 # and raises for a value the setting cannot take. A group checks its own values first, before any rule that reads them
@@ -431,7 +460,7 @@ def canonical_sparse_covariate_pairs(name, pairs):
 # (validate_setting)
 # ---------------------------------------------------------------------------
 MODEL_VALUE_RULES = {}
-DATA_VALUE_RULES = {}
+DATA_VALUE_RULES = {'batch_key': validate_column_name}
 TRAINING_VALUE_RULES = {'max_epochs': _check_max_epochs, 'n_annealing_epochs': _check_annealing_epochs}
 OUTPUT_VALUE_RULES = {}
 # The rules that also give a setting's canonical value, which the group stores (_store_canonical_group_values)
@@ -669,10 +698,20 @@ class Config:
         if self.model.exact:
             self._check_exact_settings()
         self._check_stratified_sampling()
+        self._check_covariate_kinds()
         validate_sparse_covariates_fit_memory_mode(self.data.sparse_continuous_covariate_keys, self.data.memory_mode)
         _check_checkpoint_epochs(self.output.checkpoint_epochs, self.training.max_epochs)
         _check_checkpoint_epochs_have_outdir(self.output.outdir, self.output.checkpoint_epochs)
         self._store_canonical_values()
+
+    def _check_covariate_kinds(self):
+        """Raise for a column given both as a categorical and as a continuous covariate (check_covariate_kinds)."""
+        data = self.data
+        # batch_key is the batch, a categorical covariate, only in scVI mode; in PIANO mode it has no effect (noted at
+        # creation), as PIANO's own batch is among the categorical covariates
+        batch_key = data.batch_key if self.model.mode == 'scvi' else None
+        check_covariate_kinds(batch_key, data.categorical_covariate_keys, data.continuous_covariate_keys,
+                              data.sparse_continuous_covariate_keys)
 
     def _check_scvi_settings(self):
         """

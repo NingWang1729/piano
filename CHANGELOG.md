@@ -193,6 +193,10 @@ leads with the model classes. In short (the detailed entries follow):
     twice in `sparse_continuous_covariate_keys`, raises a `ValueError` naming it, also in `python -m piano` before any
     data are read. PIANO's `batch_key` listed once more among the categorical covariate keys is still used once, with
     a warning.
+  - A column given both as a categorical covariate (`batch_key` of either model class or of scVI mode's settings, or
+    `categorical_covariate_keys`) and as a continuous one (`continuous_covariate_keys` or the value column of a
+    `sparse_continuous_covariate_keys` pair) raises a `ValueError` naming it, also in `python -m piano` before any data
+    are read. `batch_key` must be a column name (a str) or None.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
@@ -228,8 +232,8 @@ leads with the model classes. In short (the detailed entries follow):
   3 x 256 network and 32 latent dimensions, not the command line's scVI mode. Both modes pick the device's memory mode
   (`memory_mode=None`) and load data without workers. In the other entries of this release, "the command-line scripts"
   means `python -m piano`.
-- `python -m piano` refuses a covariate key listed twice with a usage error before reading any data (0.2.3 took the
-  repeat).
+- `python -m piano` refuses a covariate key listed twice, or a column given as both kinds of covariate, with a usage
+  error before reading any data (0.2.3 took either).
 - The command-line scripts' scVI mode (`--mode scvi`) now defaults to the ZINB likelihood, as `piano.model.SCVI` and
   scvi-tools do (previously 'nb'); pass `--distribution nb` for the old default. The scripts pass each setting by
   piano's name, and accept scvi-tools' names as alias flags (`--n_latent`, `--gene_likelihood`, `--max_kl_weight`,

@@ -265,6 +265,47 @@ def test_script_with_a_covariate_key_listed_twice_stops_before_reading_data(tmp_
     assert re.search(message, result.stderr), result.stderr[-2000:]
 
 
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+def test_column_given_as_both_kinds_of_covariate_raises_naming_it(make_model):
+    # Before, 'depth' was encoded both as categories and as a continuous value
+    with pytest.raises(ValueError, match=r"categorical_covariate_keys\b.*continuous_covariate_keys\b.*'depth'"):
+        make_model(categorical_covariate_keys=['depth'], continuous_covariate_keys=['depth'])
+
+
+@pytest.mark.parametrize('model_class', ['SCVI', 'PIANO'])
+def test_batch_key_among_continuous_covariates_raises_naming_batch_key(model_class):
+    with pytest.raises(ValueError, match=r"batch_key\b.*continuous_covariate_keys\b.*'depth'"):
+        getattr(piano.model, model_class)(make_adata(), batch_key='depth', continuous_covariate_keys=['depth'],
+                                          **SMALL_MODEL)
+
+
+@pytest.mark.parametrize('model_class', ['SCVI', 'PIANO'])
+def test_batch_key_that_is_no_str_raises_naming_it(model_class):
+    with pytest.raises(ValueError, match=r'batch_key.*\b5\b'):
+        getattr(piano.model, model_class)(make_adata(), batch_key=5, **SMALL_MODEL)
+
+
+def test_sparse_value_column_among_categorical_covariates_raises_naming_it():
+    with pytest.raises(ValueError, match=r"categorical_covariate_keys\b.*sparse_continuous_covariate_keys\b.*'score'"):
+        make_piano_model(memory_mode='SparseCPU', categorical_covariate_keys=['score'],
+                         sparse_continuous_covariate_keys=[('cell_type', 'score')])
+
+
+@pytest.mark.parametrize('flags, message', [
+    (['--categorical_covariate_keys', 'depth', '--continuous_covariate_keys', 'depth'],
+     r"--categorical_covariate_keys\b.*--continuous_covariate_keys\b.*'depth'"),
+    # cli_args gives --batch_key batch
+    (['--continuous_covariate_keys', 'batch'], r"--batch_key\b.*--continuous_covariate_keys\b.*'batch'"),
+])
+def test_script_with_a_column_given_as_both_kinds_stops_before_reading_data(tmp_path, flags, message):
+    # The data file does not exist: the flags' usage error (exit code 2) comes before any data are read
+    from test_cli_scvi_mode import cli_args, run_cli
+
+    result = run_cli('piano', cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
+    assert result.returncode == 2
+    assert re.search(message, result.stderr), result.stderr[-2000:]
+
+
 def test_covariate_keys_as_lists_or_tuples_train():
     # The cheap end-to-end check: keys as lists and as tuples are both taken
     model = make_piano_model(categorical_covariate_keys=('cell_type',), continuous_covariate_keys=['depth'],
