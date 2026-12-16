@@ -1,0 +1,234 @@
+# Command line
+
+You can run PIANO from the command line in two ways. `python -m piano` runs the full pipeline, with every setting as a
+flag. Or you can copy the example script `run_piano_integration.py` and edit it to your needs.
+
+## Two ways to run
+
+`python -m piano` reads the training files, selects genes, trains the model, and writes the model and plots into a
+run folder. It can also write the latents and benchmarking results there. `python -m piano --help` lists every flag.
+
+```bash
+python -m piano \
+  --version 0.0_piano_integration \
+  --adata_train_list /path/to/adata.h5ad \
+  --outdir ../results \
+  --categorical_covariate_keys batch donor \
+  --umap_labels batch donor cell_type
+```
+
+To customize the pipeline, copy and edit the example script
+[`run_piano_integration.py`](../run_piano_integration.py). It runs the pipeline with `import piano` and the public API,
+and its comments describe its settings. It writes four things into its `--outdir`: the model, its checkpoints, the
+latents of all cells (`latents.h5ad`), and UMAP plots.
+
+The script also has an opt-in `--counterfactual` flag, for PIANO mode only. With it, the script also writes every
+cell's batch-corrected expected counts to `counterfactuals.h5ad`. These counts are a dense cells x genes array.
+
+## Modes
+
+`--mode` chooses the model class. It takes 'piano' (the default) or 'scvi', and case doesn't matter. 'piano' trains
+`piano.model.PIANO`, and 'scvi' trains `piano.model.SCVI`. See
+[About `piano.model.SCVI`](scvi_tools_migration.md#about-pianomodelscvi) for that class.
+
+In PIANO mode, list every categorical covariate in `--categorical_covariate_keys`, the batch included.
+
+`--batch_key` names the batch column, for gene selection and for `--scib_benchmarking`. In PIANO mode it is also a
+convenience: the batch key becomes the model's first categorical covariate. Listing it in
+`--categorical_covariate_keys` as well is fine. The PIANO examples on this page pass the batch in
+`--categorical_covariate_keys` only. Add `--batch_key batch` if you want batch-aware gene selection or
+`--scib_benchmarking`.
+
+Some flags only make sense in one mode:
+
+- `--exact True` needs `--mode scvi`. Otherwise it is a usage error.
+- In scVI mode, a PIANO-only flag given away from its default is a usage error. The PIANO-only flags are the
+  adversary's flags, `--parameterization`, `--decoder_dropout_rate`, `--stratify_column`, `--samples_per_class`, and
+  `--early_stopping_monitor`.
+  - `--parameterization` is compared with its default ignoring case.
+  - `--adversarial False` asks for no adversary, so it is allowed in scVI mode.
+
+## How flags reach the model classes
+
+Each model flag goes to the constructor or `train()` keyword of the same name. A few go to `train(plan_kwargs=...)`
+instead:
+
+- `--lr` and `--weight_decay`;
+- the KL flags, `--max_kld_weight`, `--min_kld_weight`, and `--n_annealing_epochs`;
+- the adversary's weight and warm-up flags, `--min_adv_weight`, `--max_adv_weight`, and `--n_adv_annealing_epochs`.
+
+You can also use scvi-tools' names, which are accepted as alias flags and passed on as the classes' aliases. They are
+`--n_latent`, `--gene_likelihood`, `--max_kl_weight`, `--min_kl_weight`, `--n_epochs_kl_warmup`,
+`--early_stopping_patience`, and `--early_stopping_min_delta`.
+
+These mistakes are usage errors, and they stop the run before any data are read:
+
+- giving both flags of one setting;
+- a number flag out of its setting's range, such as `--batch_size 0`;
+- a covariate key listed twice in one flag;
+- a column given both as a categorical covariate (or `--batch_key`) and as a continuous one.
+
+On/off settings take the strings `True` or `False`, for example `--early_stopping True`. The pipeline switches
+`--plot_unintegrated`, `--plot_counterfactual`, `--scib_benchmarking`, and `--save_adata` take no value.
+
+A setting you don't give takes `python -m piano`'s default for the mode. `--help` lists the defaults of both modes.
+
+## Mode defaults
+
+In scVI mode, three of `python -m piano`'s defaults differ from those of `piano.model.SCVI`:
+
+| Setting | `piano.model.SCVI` | `python -m piano --mode scvi` |
+|---|---|---|
+| dispersion | one inverse dispersion per gene (`'gene'`) | one per gene and batch (`'gene-batch'`) |
+| batch size | 128 | 512 |
+| matrix precision | FP32 | TF32 (FP32 with `--exact True`) |
+
+`--distribution` takes the class's default, which is 'nb' in PIANO mode and 'zinb' in scVI mode.
+
+## scVI mode
+
+- `--batch_key` is the scVI batch, so don't also list it in `--categorical_covariate_keys`. Without it, all cells are
+  one batch.
+- `--scib_benchmarking` needs `--batch_key`, in both modes.
+- `--mode scvi --exact True` trains in [exact mode](scvi_tools_migration.md#exact-mode), which needs a single
+  training file.
+- `--plot_counterfactual` is not available in scVI mode.
+- `python -m piano` passes `--deterministic False` by default. For exact runs on a GPU, set `CUBLAS_WORKSPACE_CONFIG`
+  to the same value as in the scvi-tools run you compare with, or pass `--deterministic True`.
+
+With these flags, scVI mode matches scvi-tools' defaults on the genes it is given:
+`--mode scvi --n_layers 1 --n_hidden 128 --latent_size 10 --batch_size 128 --distribution zinb --n_top_genes -1`.
+A few differences remain:
+
+- `python -m piano` keeps one inverse dispersion per gene and batch, which is scvi-tools' `dispersion='gene-batch'`.
+  scvi-tools defaults to one per gene.
+- Without `--exact True`, scVI mode uses TF32 (faster, slightly less precise GPU matrix products) and a compiled
+  training step.
+
+For results bit-identical to scvi-tools run with `dispersion='gene-batch'`, add `--exact True` and use one training
+file.
+
+## Gene selection
+
+The model classes train on all genes they are given, so `python -m piano` selects genes before training. It uses
+`piano.highly_variable_genes`, which runs Seurat v3 on the raw counts of all training files, with `--batch_key` as the
+batches.
+
+- By default, it selects 4096 highly variable genes. With `--geneset_path`, it takes the whole gene set instead.
+- `--n_top_genes N` selects N highly variable genes. With `--geneset_path`, they are ranked within the gene set.
+- `--n_top_genes` of 0 or less (e.g. -1) keeps all genes of the first training file, or the whole gene set. Use it
+  when the genes are already selected, for a targeted panel, or to reproduce scvi-tools.
+- Every training file must have the selected genes.
+
+## Devices and output
+
+- Without a GPU, a GPU `--memory_mode` falls back to its CPU counterpart, with one warning that names the
+  `--memory_mode` to pass. This applies to the default, 'GPU', and to 'SparseGPU'.
+- Each epoch prints one line of losses, as the model classes' `train()` does. piano's notes print too: the device and
+  settings line, compilation, early stopping, the best epoch, and the saved files.
+- `--show_minibatch_progress True` adds a progress bar over each epoch's minibatches.
+
+## Output folder
+
+The run folder is `<outdir>/piano/piano_v<version>/`. It holds:
+
+- `model/`, the trained model. Load it with the mode's class, e.g. `piano.model.PIANO.load(path, adata=adata)`.
+- `checkpoints/`, the [checkpoint files](usage.md#checkpoints).
+- `figures/`, the UMAP plots.
+- `integration_results/`, which holds the benchmarking results if you pass `--scib_benchmarking`. With `--save_adata`
+  it also holds the integrated AnnData, `adata_integrated.h5ad`, whose obsm holds the latents.
+
+## Flags
+
+Three flags are required: `--adata_train_list`, `--outdir`, and `--umap_labels`. A run without one of them is a usage
+error, before any data are read. `--adata_valid` is optional, and defaults to the first training file.
+
+`python -m piano --help` lists the defaults. In the tables, "both" means both modes. "PIANO" marks the PIANO-only
+flags, which are a usage error in scVI mode when given away from their defaults.
+
+### Data and run
+
+| Flag | Meaning | Modes |
+|---|---|---|
+| `--adata_train_list` | required: training files, .h5ad, .zarr or .loom | both |
+| `--adata_valid` | the file whose latents and plots are computed; by default the first training file | both |
+| `--outdir` | required: the folder the run folder is written into | both |
+| `--version` | the run's name, in the run folder's name | both |
+| `--mode` | 'piano' or 'scvi' | both |
+| `--exact` | train bit-identically to scvi-tools (`True`/`False`) | scVI |
+| `--random_seed` | the random seed | both |
+| `--memory_mode` | where the training data are held: 'GPU', 'SparseGPU', 'CPU' or 'SparseCPU' | both |
+| `--deterministic` | use torch's deterministic algorithms (`True`/`False`) | both |
+| `--compile_model` | compile the training step with torch.compile (`True`/`False`) | both |
+| `--save_adata` | save the integrated AnnData | both |
+
+### Covariates
+
+| Flag | Meaning | Modes |
+|---|---|---|
+| `--categorical_covariate_keys` | obs columns of categorical covariates (in PIANO mode, the batch too) | both |
+| `--continuous_covariate_keys` | obs columns of continuous covariates | both |
+| `--batch_key` | the batch column for gene selection and benchmarking; PIANO's first covariate, scVI's batch | both |
+
+### Gene selection
+
+| Flag | Meaning | Modes |
+|---|---|---|
+| `--n_top_genes` | the number of highly variable genes; 0 or less keeps all genes | both |
+| `--geneset_path` | a gene set file (one gene per line, no header) to select genes from | both |
+
+### Model
+
+| Flag | Meaning | Modes |
+|---|---|---|
+| `--n_hidden` | units per hidden layer | both |
+| `--n_layers` | number of hidden layers | both |
+| `--latent_size` (`--n_latent`) | number of latent dimensions | both |
+| `--distribution` (`--gene_likelihood`) | the count distribution, 'nb' or 'zinb' | both |
+| `--parameterization` | the NB parameterization, 'ksi-psi' or 'mu-theta' | PIANO |
+| `--adversarial` | train with an adversary (`True`/`False`) | PIANO |
+| `--decoder_dropout_rate` | the dropout of the decoder's hidden layers | PIANO |
+
+### Training
+
+| Flag | Meaning | Modes |
+|---|---|---|
+| `--max_epochs` | number of training epochs | both |
+| `--batch_size` | cells per minibatch | both |
+| `--lr` | the learning rate | both |
+| `--weight_decay` | the weight decay | both |
+| `--max_kld_weight` (`--max_kl_weight`) | the KL weight the warm-up reaches | both |
+| `--min_kld_weight` (`--min_kl_weight`) | the KL weight at the first epoch | both |
+| `--n_annealing_epochs` (`--n_epochs_kl_warmup`) | epochs of the KL warm-up | both |
+| `--min_adv_weight` | the adversary's weight at the first epoch | PIANO |
+| `--max_adv_weight` | the adversary's weight after its warm-up | PIANO |
+| `--n_adv_annealing_epochs` | epochs of the adversary's warm-up | PIANO |
+| `--stratify_column` | an obs column for stratified sampling of each epoch's cells | PIANO |
+| `--samples_per_class` | at most this many cells of each class per epoch; needs `--stratify_column` | PIANO |
+| `--show_minibatch_progress` | a progress bar over each epoch's minibatches (`True`/`False`) | both |
+
+### Early stopping
+
+| Flag | Meaning | Modes |
+|---|---|---|
+| `--early_stopping` | stop early (`True`/`False`) | both |
+| `--patience` (`--early_stopping_patience`) | epochs without improvement before stopping | both |
+| `--min_delta` (`--early_stopping_min_delta`) | the smallest improvement that counts | both |
+| `--early_stopping_monitor` | the training loss early stopping watches, which also picks the final weights | PIANO |
+
+### Checkpoints
+
+| Flag | Meaning | Modes |
+|---|---|---|
+| `--checkpoint_epochs` | save the weights after exactly these numbers of epochs (e.g. `50 100`) | both |
+
+### Plots and benchmarking
+
+| Flag | Meaning | Modes |
+|---|---|---|
+| `--umap_labels` | required: obs columns to color the UMAPs by | both |
+| `--plot_unintegrated` | also plot UMAPs of the PCA of the unintegrated data | both |
+| `--plot_counterfactual` | also plot UMAPs of the counterfactual (batch-corrected) data | PIANO |
+| `--n_pcs_pca` | number of principal components for the PCA plots | both |
+| `--scib_benchmarking` | run integration benchmarking; needs `--batch_key` | both |
+| `--celltype` | the obs column of cell types for benchmarking | both |
