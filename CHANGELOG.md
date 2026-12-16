@@ -369,6 +369,8 @@ scanpy"; the README now leads with the model classes. In short (the detailed ent
   warning about clipped counts, raised as the data loader reads a batch, still points at piano's dataset. The warnings
   now carry the module of your code, so a filter by `module='piano'` no longer matches them: filter by message or
   category instead.
+- The README is shorter; installation, usage, the scvi-tools migration guide, the command line, and the classes are
+  documented in docs/.
 
 ### Removed
 
