@@ -142,7 +142,7 @@ def canonical_memory_mode(memory_mode):
     """
     canonical_names = {mode.lower(): mode for mode in MEMORY_MODES}
     if not isinstance(memory_mode, str) or memory_mode.lower() not in canonical_names:
-        raise ValueError(f"memory_mode must be one of {MEMORY_MODES} (in any case), not '{memory_mode}'")
+        raise ValueError(f"memory_mode must be one of {MEMORY_MODES} (in any case), not {memory_mode!r}")
     return canonical_names[memory_mode.lower()]
 
 
@@ -165,7 +165,7 @@ def canonical_parameterization(parameterization):
     A parameterization without a model raises here, rather than training a different model than requested.
     """
     if not isinstance(parameterization, str) or parameterization.lower() not in PARAMETERIZATIONS:
-        raise ValueError(f"parameterization must be one of {PARAMETERIZATIONS} (in any case), not '{parameterization}'")
+        raise ValueError(f"parameterization must be one of {PARAMETERIZATIONS} (in any case), not {parameterization!r}")
     return parameterization.lower()
 
 

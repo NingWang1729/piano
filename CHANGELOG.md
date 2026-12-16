@@ -447,6 +447,8 @@ leads with the model classes. In short (the detailed entries follow):
 - `get_counterfactual` with no values for a categorical covariate (an empty list, tuple or array, e.g.
   `covariates={key: []}`) failed an `assert` after the data were loaded; it now raises a `ValueError` naming the
   covariate before any data are read.
+- The `memory_mode` and `parameterization` errors put every value in quotes, so a non-string such as `None` read as the
+  string 'None'; they now show the value as passed (e.g. `None` or `5`).
 
 ## [0.2.3] - 2026-12-05
 
