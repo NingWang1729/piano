@@ -266,6 +266,9 @@ leads with the model classes. In short (the detailed entries follow):
   3 x 256 network and 32 latent dimensions, not the command line's scVI mode. Both modes pick the device's memory mode
   (`memory_mode=None`) and load data without workers. In the other entries of this release, "the command-line scripts"
   means `python -m piano`.
+- `python -m piano` requires `--adata_train_list`, `--outdir` and `--umap_labels`: a run without one is a usage error
+  before reading any data. `--adata_valid` defaults to the first training file (previously a run without it failed
+  after reading the training data).
 - `python -m piano` refuses a covariate key listed twice, or a column given as both kinds of covariate, with a usage
   error before reading any data (0.2.3 took either).
 - `piano.encode_categorical_covariates` and `piano.encode_continuous_covariates` raise a `ValueError` naming the fix

@@ -224,7 +224,8 @@ def test_cli_compile_model_on_cpu_without_cpp_compiler(tmp_path, entry_point, co
     adata_path = str(tmp_path / 'adata.h5ad')
     make_adata().write_h5ad(adata_path)
     args = ['--adata_train_list', adata_path, '--adata_valid', adata_path, '--outdir', str(tmp_path / 'outdir'),
-            '--memory_mode', 'CPU', '--n_top_genes', '-1', '--categorical_covariate_keys', 'batch', '--batch_key', 'batch']
+            '--umap_labels', 'batch', '--memory_mode', 'CPU', '--n_top_genes', '-1', '--categorical_covariate_keys',
+            'batch', '--batch_key', 'batch']
     result = subprocess.run(CLI_ENTRY_POINTS[entry_point] + args + compile_args, cwd=REPO_ROOT, capture_output=True,
                             text=True, timeout=600,
                             env={**os.environ, 'CUDA_VISIBLE_DEVICES': '', 'CXX': 'no_such_cpp_compiler'})

@@ -322,7 +322,9 @@ def main(args):
         with time_code("Loading validation data"):
             print("Warning: Validation data using metadata from training data for highly variable genes")
             same_valid_data_as_first_train_data, same_valid_data_as_full_train_data = False, False
-            if args.adata_valid == args.adata_train_list[0]:
+            # Without --adata_valid, validate on the first training file, which then is not read a second time
+            valid_path = args.adata_train_list[0] if args.adata_valid is None else args.adata_valid
+            if valid_path == args.adata_train_list[0]:
                 same_valid_data_as_first_train_data = True
                 if len(args.adata_train_list) == 1:
                     print("  - Using same validation data as training data")
@@ -332,7 +334,7 @@ def main(args):
             if same_valid_data_as_first_train_data:
                 adata_valid = adata_train_list[0]  # Reference to the first training adata
             else:
-                adata_valid = read_adata(args.adata_valid)  # Different dataset
+                adata_valid = read_adata(valid_path)  # Different dataset
                 adata_valid.var['highly_variable'] = adata_train_list[0].var['highly_variable']  # Delay subsetting to HVGs until after initial PCA plots, which use the full transcriptome
 
     if args.plot_unintegrated:
@@ -431,9 +433,11 @@ if __name__ == '__main__':
 
     # Run I/O parameters
     parser.add_argument("--version", type=str, default='0.0', help="Name of run")
-    parser.add_argument("--adata_train_list", type=str, nargs='+', help="Path(s) to training data: .h5ad, .zarr or .loom files")
-    parser.add_argument("--adata_valid", type=str, help="Path to validation data: a .h5ad, .zarr or .loom file")
-    parser.add_argument("--outdir", type=str, help="Path to output directory")
+    # The training files, the output folder and --umap_labels are required, so a run without them is a usage error
+    # before any data are read
+    parser.add_argument("--adata_train_list", type=str, nargs='+', required=True, help="Path(s) to training data: .h5ad, .zarr or .loom files")
+    parser.add_argument("--adata_valid", type=str, help="Path to validation data: a .h5ad, .zarr or .loom file. Default = the first file of --adata_train_list")
+    parser.add_argument("--outdir", type=str, required=True, help="Path to output directory")
     parser.add_argument("--random_seed", type=int, default=0, help="Random seed")
     parser.add_argument("--memory_mode", type=str, default='GPU', help="Memory mode. Default = 'GPU'")
     parser.add_argument("--mode", type=str.lower, choices=MODES, default='piano', help="Train PIANO's model ('piano') or scVI's ('scvi'), in any case. In scVI mode --batch_key is the scVI batch, which is then not listed in --categorical_covariate_keys; without it all cells are one batch, as in scvi-tools. Settings not given take the mode's defaults. Default = 'piano'")
@@ -496,7 +500,7 @@ if __name__ == '__main__':
     # Validation parameters
     parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking (which needs it), and the model's batch: with --mode piano the first categorical covariate (listing it in --categorical_covariate_keys too is fine), with --mode scvi the scVI batch (without it, all cells are one batch)")
     parser.add_argument("--geneset_path", type=str, default=None, help="Path to a gene set (one gene per line, no header) to select genes from instead of the whole transcriptome: the whole set by default, or --n_top_genes HVGs within it")
-    parser.add_argument("--umap_labels", nargs='*', type=str, help="Colors for UMAPs")
+    parser.add_argument("--umap_labels", nargs='*', type=str, required=True, help="Colors for UMAPs: the obs columns to color them by")
 
     # Pipeline parameters
     parser.add_argument('--plot_unintegrated', action='store_true', help="Plot UMAPs of PCA of unintegrated gene expression")
