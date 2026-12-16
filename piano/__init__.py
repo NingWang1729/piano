@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # piano/__init__.py
 
 # Define package version
-__version__ = '0.2.3'
+__version__ = '0.3.0'
 
 # Import all modules
 from ._settings import settings
