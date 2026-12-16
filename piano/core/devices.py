@@ -147,14 +147,18 @@ def canonical_accelerator(accelerator):
 
 def train_device(accelerator, devices):
     """
-    Return the device ('cpu' or 'cuda:<index>') that train()'s accelerator and devices (as in scvi-tools) name. devices
-    is checked first, so several devices raise NotImplementedError whatever the accelerator.
+    Return the device ('cpu', 'cuda' for the current GPU, or 'cuda:<index>') that train()'s accelerator and devices (as
+    in scvi-tools) name. devices is checked first, so several devices raise NotImplementedError whatever the
+    accelerator.
     """
     return _device(accelerator, _train_gpu_index(devices), 'devices', devices, '[{}]', "devices='auto' or 1")
 
 
 def load_device(accelerator, device):
-    """Return the device ('cpu' or 'cuda:<index>') that load()'s accelerator and device (as in scvi-tools) name."""
+    """
+    Return the device ('cpu', 'cuda' for the current GPU, or 'cuda:<index>') that load()'s accelerator and device (as in
+    scvi-tools) name.
+    """
     return _device(accelerator, _load_gpu_index(device), 'device', device, '{}', "device='auto'")
 
 
@@ -193,16 +197,20 @@ def _load_gpu_index(device):
 
 def _device(accelerator, gpu_index, argument, value, index_format, cpu_values):
     """
-    Return the device ('cpu' or 'cuda:<index>') for accelerator and gpu_index (None: the current GPU), which the
-    argument (train()'s devices or load()'s device) named with value; index_format writes a GPU index as that argument
-    takes it (e.g. '[{}]' for devices), and cpu_values are its values for the CPU (e.g. "devices='auto' or 1").
+    Return the device ('cpu', 'cuda' for the current GPU, or 'cuda:<index>') for accelerator and gpu_index (None: the
+    current GPU), which the argument (train()'s devices or load()'s device) named with value; index_format writes a GPU
+    index as that argument takes it (e.g. '[{}]' for devices), and cpu_values are its values for the CPU (e.g.
+    "devices='auto' or 1").
     """
     if _device_type(accelerator) == 'cpu':
         if gpu_index is not None:
             raise ValueError(f"{argument}={value!r} names a GPU, but the accelerator is the CPU: use {cpu_values}")
         return 'cpu'
     if gpu_index is None:
-        return f'cuda:{torch.cuda.current_device()}'
+        # 'cuda' is the current GPU, left unresolved: torch.cuda.current_device() would start CUDA, and train() calls
+        # this before it sets the determinism flags, whose CUBLAS_WORKSPACE_CONFIG must come before CUDA starts.
+        # Moving the network to 'cuda' picks the current GPU then
+        return 'cuda'
     gpu_count = torch.cuda.device_count()
     if gpu_index >= gpu_count:
         # Name the valid indices: just the first on a one-GPU machine, else the range

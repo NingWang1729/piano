@@ -357,11 +357,11 @@ def test_train_with_auto_accelerator_falls_back_and_warns_at_the_callers_line(no
 
 @GPU
 def test_train_and_load_device_name_the_gpu(device_rules):
-    current = f'cuda:{torch.cuda.current_device()}'
-    assert device_rules.train_device('auto', 'auto') == current
-    assert device_rules.train_device('gpu', 1) == current
+    # The default names the current GPU as 'cuda', which a tensor moved there resolves to the current GPU's index
+    defaults = [device_rules.train_device('auto', 'auto'), device_rules.train_device('gpu', 1),
+                device_rules.load_device('auto', 'auto')]
+    assert [torch.zeros(1).to(device).device for device in defaults] == [current_gpu()] * 3
     assert device_rules.train_device('cuda', [0]) == 'cuda:0'
-    assert device_rules.load_device('auto', 'auto') == current
     assert device_rules.load_device('gpu', 0) == 'cuda:0'
     assert device_rules.load_device('gpu', '0') == 'cuda:0'
 
