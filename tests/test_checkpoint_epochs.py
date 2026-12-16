@@ -225,7 +225,7 @@ def test_no_warning_when_every_listed_epoch_is_saved(tmp_path, mode):
 
 
 # ---------------------------------------------------------------------------
-# Training on from model_last.pt, as the README shows: a new model with a new checkpoint_dir
+# Training on from model_last.pt, as docs/usage.md shows: a new model with a new checkpoint_dir
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('mode', MODES)
 def test_continue_training_from_model_last_in_a_new_checkpoint_dir(tmp_path, mode):

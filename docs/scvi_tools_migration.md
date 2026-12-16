@@ -161,9 +161,10 @@ Notes:
 1. The KL weights are `max_kld_weight`, `min_kld_weight`, and `n_annealing_epochs`. scvi-tools' names for them,
    `max_kl_weight`, `min_kl_weight`, and `n_epochs_kl_warmup`, work too. See the aliases in
    [Settings and defaults](usage.md#settings-and-defaults).
-2. `train(patience, min_delta)` are piano's names of scvi-tools' `early_stopping_patience` and
-   `early_stopping_min_delta`; PIANO's monitors are under "Behavioral differences" below.
-3. Other values raise a `ValueError` (see "Behavioral differences" below).
+2. `train(patience, min_delta)` are piano's names for scvi-tools' `early_stopping_patience` and
+   `early_stopping_min_delta`. PIANO's monitors are listed in
+   [Early stopping and final weights](usage.md#early-stopping-and-final-weights).
+3. Other values raise a `ValueError`. See [Training split (SCVI)](usage.md#training-split-scvi).
 4. With `give_mean=False`, `mc_samples` averages that many posterior draws. Its default, 0, lets `give_mean` decide.
    scvi-tools' `mc_samples` is for its log-normal latent, and is ignored for the normal one. Here, though,
    `give_mean=True` with `mc_samples` raises a `ValueError`.
@@ -178,65 +179,51 @@ names the argument.
 
 ## Behavioral differences
 
-- Nothing is written into the AnnData: there is no `setup_anndata`, and the constructor, `train()`, and `load()` add no
-  fields to it. `model.adata` is the AnnData as given. A list of AnnDatas with the same genes in the same order also
-  works (not with `exact=True`).
-- Seeding: `piano.settings.seed` (default 0) is read each time a model is created, and `random_seed=` overrides it.
-  Unlike `scvi.settings.seed`, setting it seeds nothing at once, and creating or training a model leaves the global
-  random generators of Python, numpy and torch as they were, and those of CUDA once CUDA is in use. Before CUDA has
-  started, torch keeps the model's CUDA seed waiting and applies it when CUDA starts. A model's training randomness is
-  fixed when it is created, so changing the seed afterwards does not change it. A second `train()` trains the model for
-  more epochs, starting from the current weights, with a fresh optimizer and the KL warm-up started again, and extends
-  `history`, as in scvi-tools, but starts again from the model's random state, so it is not bit-identical to
-  scvi-tools' second call, even with `exact=True`.
+Each difference is given in short here. The linked sections of the usage guide give the details.
+
+- AnnData: nothing is written into it. There is no `setup_anndata`, and the constructor, `train()`, and `load()` add no
+  fields. `model.adata` is the AnnData as given. A list of AnnDatas with the same genes in the same order also works,
+  but not with `exact=True`.
+- Seeding: unlike `scvi.settings.seed`, setting `piano.settings.seed` seeds nothing at once. It is read each time a
+  model is created, and models leave the global random generators as they were. Before CUDA has started, torch keeps
+  the model's CUDA seed waiting, and applies it when CUDA starts. See [Reproducibility](usage.md#reproducibility).
+- A second `train()` trains on from the current weights, as in scvi-tools. But it starts again from the model's
+  random state, so it is not bit-identical to scvi-tools' second call, even with `exact=True`. See
+  [Training again](usage.md#training-again).
 - Notes: `train()` prints only its epoch lines, and the inference methods print nothing. `python -m piano` also prints
   piano's notes, such as the device and settings line, compilation, early stopping, the best epoch, and saved files.
-- Category encoding: by default, the categories of `batch_key` and `categorical_covariate_keys` are numbered in the
-  order of their labels sorted as text, counting only labels that cells have; with `exact=True` they are numbered as
-  scvi-tools does, in pandas' category order. Cells with the value 'Unknown' (this exact string, case-sensitive) or a
-  missing value have no label: their covariate is all zeros (scvi-tools treats 'Unknown' as a category), with a warning
-  for missing values; `exact=True` needs a label for every cell. Cells of a category not seen in training are encoded
-  the same way in `get_latent_representation`, with a warning.
-- Early stopping in `piano.model.PIANO`: with the same `train()` call, PIANO's early stopping watches a training loss
-  (it holds no cells out for validation), `early_stopping_monitor`: 'unweighted_loss_train' by default (the unweighted
-  sum of the reconstruction, KL and adversary losses, the epoch line's Ref), or 'train_loss' (Total, the loss trained
-  on), 'reconstruction_loss_train' (Nll), 'kl_local_train' (Kld) or 'weighted_elbo_train' (Elbo, KL-weighted, without
-  the adversary). The names follow scvi-tools' history keys where the quantity is the same, but scvi-tools' own early
-  stopping takes only validation metrics. It stops after `patience` epochs whose loss falls by less than `min_delta`
-  since the last improvement (or scvi-tools' `early_stopping_patience` and `early_stopping_min_delta`); min_delta is in
-  the monitored loss's units, so set it for the loss chosen. PIANO also drops the last incomplete minibatch of each
-  epoch, so data with fewer cells than `batch_size` raise a `ValueError` unless `train(drop_last=False)`.
-- Training split: `piano.model.SCVI.train(train_size=...)` takes None (scvi-tools' default split) or a number in
-  (0, 1], and keeps as many cells for training as scvi-tools does. `piano.model.SCVI` is stricter: 0, booleans and
-  strings raise a `ValueError` (scvi-tools reads 0 and False as None, True as 1.0 and '0.8' as 0.8); an explicit
-  fraction whose split leaves a last training minibatch of 1 cell also raises one, before training starts (scvi-tools
-  fails in its first training step). `train_size=1.0` leaves no validation cells, so with `early_stopping=True` or
-  `checkpoint_epochs` it raises a `ValueError`. `validation_size` takes only None: the cells not used for training
-  validate. `piano.model.PIANO` has no split: it trains on all cells, so its `train_size` takes only None.
-- Final weights: `piano.model.PIANO` ends every `train()` on the weights of its epoch with the lowest value of the
-  monitored training loss (`early_stopping_monitor`), with or without early stopping, which can be an earlier epoch
-  than the last; `piano.model.SCVI`, like scvi-tools, keeps the last epoch's weights.
-- Before training, `get_latent_representation()` works from the initial weights (scvi-tools refuses an untrained
-  model). `give_mean=False` returns one draw from each cell's posterior, from torch's global generator.
-- Devices: the model stays on the CPU until `train()`. `accelerator='auto'` without a GPU uses the CPU with a warning,
-  and `accelerator='gpu'` without one raises a `ValueError`. An integer `devices` is a number of devices, as in
-  scvi-tools: only 1 is supported; pick a GPU with `devices=[i]`. A device chosen in `train()` with `accelerator` or
-  `devices` sticks: later `train()` calls that leave both at 'auto' train with the same accelerator and devices
-  (scvi-tools uses the default device on every call). Without a choice, each call trains on the default device. A call
-  that raises keeps the earlier choice. A save keeps no choice, but a device chosen with `load()`'s `accelerator` or
-  `device` sticks in the same way.
-- Files and output: no files are written unless `train(checkpoint_dir=...)` is given. Training prints one line per
-  epoch to stdout instead of scvi-tools' progress bar: `Epoch n/N:` (counted from 1 in each `train()` call; fewer lines
-  than N mean early stopping), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
-  parts, and the validation ELBO on epochs that score it, i.e. with early stopping or `checkpoint_epochs`;
-  `piano.model.PIANO`: its total, ELBO, reconstruction, KL, adversary and unweighted losses), the KL (and adversary)
-  weight and the epoch's time in seconds. `train(show_minibatch_progress=True)` adds a progress bar over each epoch's
-  minibatches, on stderr, and `enable_progress_bar=False` turns off all training output.
-- In memory, PIANO stores integer counts as 16-bit integers: counts above 65535 are clipped, with a warning.
-- Saving and loading: `load` needs the model's genes in the same order (scvi-tools only warns), saving over an earlier
-  save without `overwrite=True` writes a new folder beside it (scvi-tools raises), and folders saved by scvi-tools
-  cannot be loaded yet; the full rules are in the README's
-  [model classes section](../README.md#model-classes-pianomodel).
+- Category encoding: categories are numbered in the order of their labels sorted as text. With `exact=True`, they are
+  numbered as scvi-tools numbers them. Cells with the value 'Unknown' or a missing value have no label, and their
+  covariate is all zeros. scvi-tools, in contrast, treats 'Unknown' as a category. See
+  [Covariates](usage.md#covariates).
+- Early stopping in `piano.model.PIANO`: with the same `train()` call, it watches a training loss, since it holds no
+  cells out for validation. The monitor names follow scvi-tools' history keys where the quantity is the same. But
+  scvi-tools' own early stopping takes only validation metrics. See
+  [Early stopping and final weights](usage.md#early-stopping-and-final-weights).
+- Minibatches: `piano.model.PIANO` drops the last incomplete minibatch of each epoch. So data with fewer cells than
+  `batch_size` raise a `ValueError`, unless you pass `train(drop_last=False)`. See
+  [Minibatches and optimizer](usage.md#minibatches-and-optimizer).
+- Training split: `piano.model.SCVI` is stricter than scvi-tools about `train_size`. A value of 0, a boolean, or a
+  string raises an error, and so does a split that leaves a last training minibatch of 1 cell. `piano.model.PIANO`
+  has no split. See [Training split (SCVI)](usage.md#training-split-scvi).
+- Final weights: `piano.model.PIANO` ends every `train()` on the weights of the epoch with the lowest monitored
+  training loss, which can be an earlier epoch than the last. `piano.model.SCVI`, like scvi-tools, keeps the last
+  epoch's weights. See [Early stopping and final weights](usage.md#early-stopping-and-final-weights).
+- Before training, `get_latent_representation()` works from the initial weights. scvi-tools refuses an untrained
+  model.
+- Devices: a device chosen in `train()` sticks for later `train()` calls that leave `accelerator` and `devices` at
+  'auto'. scvi-tools uses the default device on every call. See [Devices](usage.md#devices).
+- Files and output: training writes no files unless you give `train(checkpoint_dir=...)`. It prints one line per
+  epoch instead of scvi-tools' progress bar. See [Output](usage.md#output) and [Checkpoints](usage.md#checkpoints).
+- History: `piano.model.SCVI`'s `history` holds scvi-tools' training metrics: `train_loss`, `elbo_train`,
+  `reconstruction_loss_train`, `kl_local_train`, and `kl_global_train`. When validation is scored, it also holds the
+  same five for the validation cells, e.g. `elbo_validation`. With `checkpoint_epochs` but no early stopping, the
+  validation metrics are extra, since scvi-tools does not compute them.
+- Counts: in memory, the model classes store integer counts as 16-bit integers. So counts above 65535 are clipped,
+  with a warning. See [Counts](usage.md#counts).
+- Saving and loading: `load` needs the model's genes in the same order, where scvi-tools only warns. Saving over an
+  earlier save without `overwrite=True` writes a new folder beside it, where scvi-tools raises an error. Folders
+  saved by scvi-tools cannot be loaded yet. See [Saving and loading](usage.md#saving-and-loading).
 
 ## Coming from scanpy
 
