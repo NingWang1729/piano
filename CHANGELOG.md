@@ -17,6 +17,10 @@ All notable changes to PIANO are listed here, newest first, in the style of
   bit. Non-integer counts are sent as float32 as before, and so are the counts of several AnnDatas of which some are
   non-integer. Indexing the dataset classes (`piano.AnnDataset`, `piano.SparseCPUAnnDataset`, and
   `piano.ConcatAnnDataset`) still gives float32 batches.
+- `python -m piano` uses no DataLoader workers in the 'CPU' memory mode, where it used 11, since training in that mode
+  is faster without workers, on a GPU and on a CPU-only machine. 'SparseCPU' and 'backed' keep 11 workers. The command
+  line has no flag for the number of workers. With deterministic training, a 'CPU' model is the same with or without
+  workers. The model classes take `num_workers`, which is 0 by default as before.
 
 ## [0.3.0] - 2026-12-16
 
