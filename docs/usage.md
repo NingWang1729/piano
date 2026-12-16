@@ -1,0 +1,408 @@
+# Using PIANO's model classes
+
+This guide shows how to train, use, and save `piano.model.PIANO` and `piano.model.SCVI`. To port code from
+scvi-tools, see [Moving from scvi-tools and scanpy](scvi_tools_migration.md).
+
+## The two model classes
+
+- `piano.model.PIANO` trains PIANO's own model. It is a variational autoencoder whose encoder reads the counts and the
+  covariates. It also has an adversary on the categorical covariates, and a generalized linear model of weights for
+  each gene that keeps the covariates' effects out of the latent space.
+  - PIANO treats every categorical covariate alike, the batch included, so pass the batch in
+    `categorical_covariate_keys`. It also accepts `batch_key`, for scripts written for scVI, and makes it the first
+    categorical covariate.
+  - Its `get_counterfactual()` gives batch-corrected or counterfactual counts.
+- `piano.model.SCVI` trains scvi-tools' SCVI model. With `exact=True` it is bit-identical to scvi-tools 1.4.2. See
+  [Exact mode](scvi_tools_migration.md#exact-mode).
+- Both classes take the same calls. A script for `piano.model.SCVI` that uses only the keywords both classes share
+  runs with `piano.model.PIANO` once you change the class name.
+
+What the two classes share:
+
+- Each model is built when you create it, so `get_latent_representation()` works before training too. It is built
+  from `piano.settings.seed`, which is read at each construction. A `random_seed=` argument takes precedence.
+- Nothing is written into the AnnData. Training writes no files unless you give `train(checkpoint_dir=...)`.
+- Unknown keywords of the constructor or of `get_latent_representation()` raise a `TypeError`. scvi-tools arguments
+  that are not supported yet, and unknown `train()` keywords, raise a `NotImplementedError` that names what to use.
+  The docstrings of each class and of its `train()` list the arguments it takes.
+- Arguments are checked when you give them. A value of the wrong type, or out of its range, raises a `ValueError` that
+  names the argument. For example, the str 'False' is the wrong type for a True/False argument, and so is 2.0 for an
+  integer.
+
+`piano.model.PIANO` has its own constructor options: `decoder_dropout_rate`, `adversarial`, `parameterization`,
+`sparse_continuous_covariate_keys`, `stratify_column`, and `samples_per_class`.
+
+It does not take scVI's `labels_key`, `size_factor_key`, `use_observed_lib_size`, `latent_distribution`, `exact`, or
+`dispersion`. Its `train()` takes `train_size` only as None, and does not take
+`early_stopping_monitor='elbo_validation'`. Its `history` is None.
+
+## Settings and defaults
+
+### Defaults
+
+The table lists each setting by piano's name, with scvi-tools' alias in parentheses. It gives each class's default, and
+scvi-tools' default for comparison. "n/a" marks a setting that the class does not have.
+
+| Setting | `piano.model.SCVI` | `piano.model.PIANO` | scvi-tools |
+|---|---|---|---|
+| `n_layers` | `3` | `3` | 1 |
+| `n_hidden` | `256` | `256` | 128 |
+| `latent_size` (`n_latent`) | `32` | `32` | 10 |
+| `distribution` (`gene_likelihood`) | `'zinb'` | `'nb'` | 'zinb' |
+| `dispersion` | `'gene'` | n/a | 'gene' |
+| `dropout_rate` (encoder) | `0.1` | `0.1` | 0.1 |
+| `decoder_dropout_rate` | n/a | `0.0` | - |
+| `adversarial` | n/a | `True` (with categorical covariates) | - |
+| `batch_size` | `128` | `512` | 128 |
+| `max_epochs` | 400 up to 20,000 cells, then fewer in proportion | `50` | as `piano.model.SCVI` |
+| optimizer | Adam, eps 0.01 | AdamW, torch's eps 1e-8 | Adam, eps 0.01 |
+| `lr` | `1e-3` | `2e-4` | 1e-3 |
+| `weight_decay` | `1e-6` | `0.0` | 1e-6 |
+| `min_kld_weight` (`min_kl_weight`) | `0.0` | `0.0` | 0.0 |
+| `max_kld_weight` (`max_kl_weight`) | `1.0` | `1.0` | 1.0 |
+| `n_annealing_epochs` (`n_epochs_kl_warmup`) | `400` | `400` | 400 |
+| `min_adv_weight` | n/a | `0.5` | - |
+| `max_adv_weight` | n/a | `0.5` | - |
+| `n_adv_annealing_epochs` | n/a | `200` | - |
+| `train_size` | `None` (90% of the cells train, 10% validate) | n/a (trains on all cells) | None |
+| `early_stopping` | `False` | `False` | False |
+| `early_stopping_monitor` | `'elbo_validation'` | `'unweighted_loss_train'` | 'elbo_validation' |
+| `patience` (`early_stopping_patience`) | `45` | `5` | 45 |
+| `min_delta` (`early_stopping_min_delta`) | `0.0` | `1.0` | 0.0 |
+| `matmul_precision` | `'highest'` (FP32) | `'high'` (TF32 on Ampere and newer GPUs) | FP32 |
+| `batchnorm_eps` | `1e-3` | `1e-5` | 1e-3 |
+| `batchnorm_momentum` | `0.01` | `0.1` | 0.01 |
+| `epsilon` | `1e-4` | `1e-5` | 1e-4 |
+| `drop_last` | `False` | `True` | False |
+
+- Network: both classes default to 3 hidden layers of 256 units (3 x 256), with 32 latent dimensions. For large
+  datasets, such as whole-brain data, we suggest a 4 x 512 network (`n_layers=4, n_hidden=512`).
+- KL and adversary weights: [KL and adversary weights](#kl-and-adversary-weights) explains how they change over
+  training.
+- `adversarial=True` has no effect without categorical covariates. The model then trains without an adversary, and
+  warns.
+- `model.settings` shows a model's settings by piano's names. Before training, it holds the defaults of `train()`.
+
+### Setting names and aliases
+
+The classes take each setting by piano's name, which is the name that `model.settings` and saves show. They also take
+scvi-tools' name as an alias. Passing both names of one setting raises a `TypeError`.
+
+| piano name | scvi-tools alias | Where |
+|---|---|---|
+| `latent_size` | `n_latent` | constructor |
+| `distribution` | `gene_likelihood` | constructor |
+| `max_kld_weight` | `max_kl_weight` | `train(plan_kwargs=...)` |
+| `min_kld_weight` | `min_kl_weight` | `train(plan_kwargs=...)` |
+| `n_annealing_epochs` | `n_epochs_kl_warmup` | `train(plan_kwargs=...)` |
+| `patience` | `early_stopping_patience` | `train()` |
+| `min_delta` | `early_stopping_min_delta` | `train()` |
+
+The adversary's warm-up, `n_adv_annealing_epochs`, has no alias, since scvi-tools has no adversary.
+
+## Preparing the data
+
+### Counts
+
+The model classes train on raw counts, in `adata.X` or in a layer. If the raw counts are in a layer, pass its name.
+For example, if `adata.layers['counts']` holds the raw counts and X holds normalized data, pass `layer='counts'`.
+Training and query AnnDatas then use that layer as their counts.
+
+- Counts can be very large, so in memory a training AnnData that is not a view shares its counts with the model,
+  instead of copying them. Don't change `adata.X`, or the layer trained on, in place while you use the model. Views
+  are copied.
+- `copy_adata=True` copies the counts instead, which takes more memory. A layer is shared or copied just as X would
+  be. In backed mode `copy_adata` has no effect, and warns.
+- In memory, the model classes store integer counts as 16-bit integers. Counts above 65535 are clipped, with a
+  warning.
+
+### Gene selection
+
+The model classes train on all genes of the AnnDatas you give them, so select genes first. Training on every gene of
+an AnnData that was not subset takes more memory and time.
+
+```python
+piano.highly_variable_genes(adata, n_top_genes=4096, layer='counts', batch_key='batch', subset=True)
+```
+
+- `piano.highly_variable_genes` computes scanpy's 'seurat_v3' and 'seurat_v3_paper' flavors on raw counts. It also
+  takes a list of AnnDatas, in memory or backed, and selects genes jointly without concatenating them.
+- Backed AnnDatas are read from disk in chunks. A backed AnnData's layer, though, is read into memory.
+- For a gene-subset view of a backed AnnData, annotate the full backed AnnData (`inplace=True`) before you take the
+  view. Or use `inplace=False`.
+- A curated gene list is a text file with one gene name per line. To use one, you can subset every AnnData to
+  `genes = piano.read_gene_set_genes(adata.var_names, path)` with `adata = adata[:, genes].copy()`. Or you can rank
+  highly variable genes within it with `piano.highly_variable_genes(..., genes=genes)`.
+- Several training AnnDatas must have the same genes in the same order. Otherwise you get a `ValueError`.
+- Creating a model warns if a training AnnData has a boolean `var['highly_variable']` column with False values,
+  because that is a mask that was not applied. A column of another dtype is not read as a mask, and does not warn.
+
+## Covariates
+
+- `categorical_covariate_keys` lists the obs columns of categorical covariates.
+  - For `piano.model.PIANO`, the batch is one of them, and `batch_key` becomes the first. If you also list the batch
+    key among them, you get a warning, and it is used once.
+  - For `piano.model.SCVI`, `batch_key` is scVI's batch, and `categorical_covariate_keys` holds the other covariates.
+    Without `batch_key`, all cells are one batch.
+- `continuous_covariate_keys` lists the obs columns of continuous covariates. The model classes use them as given,
+  without scaling or centering them, so normalizing them beforehand is up to you.
+- `sparse_continuous_covariate_keys` lists pairs of a category column and a value column, such as a drug and its dose.
+  Only `piano.model.PIANO` takes them, and only `memory_mode='SparseCPU'` reads them. Other memory modes raise a
+  `ValueError`.
+- Pass the categorical and continuous keys as lists of column names. A tuple, pandas Index, or one-dimensional numpy
+  array also works. A single str or a set raises a `ValueError`.
+- List each key or pair once. A column also cannot be both a categorical covariate (or `batch_key`) and a continuous
+  one (or a pair's value column). Either mistake raises a `ValueError`.
+
+Labels and missing values:
+
+- Cells with the value 'Unknown' have no label. The value must be this exact string, and it is case-sensitive. Cells
+  with a missing value have no label either. The covariate of a cell without a label is all zeros, and missing values
+  also give a warning. `exact=True` needs a label for every cell.
+- In `get_latent_representation`, query cells of a category not seen in training are encoded the same way, with a
+  warning. `get_counterfactual` raises a `ValueError` for them, unless `covariates` replaces that covariate.
+  'marginal' replaces every categorical covariate. A dict that names a sparse continuous covariate's category column
+  replaces that covariate.
+- A categorical column must hold one kind of value, so not both 1 and '1'. Otherwise you get a `ValueError`.
+  Integers mixed with floats, or floats that are not whole numbers, give a warning.
+- A column with no labeled value in any training AnnData raises a `ValueError`.
+- Categories are numbered in the order of their labels sorted as text, counting only labels that cells have. With
+  `exact=True`, they are numbered in pandas' category order, as scvi-tools numbers them.
+
+## Memory modes
+
+`memory_mode` sets where the training data are held. Case doesn't matter. None, the default, picks 'GPU' when training
+on a GPU and 'CPU' when training on the CPU.
+
+| Memory mode | Counts held | Notes |
+|---|---|---|
+| `'GPU'` | dense, in GPU memory | |
+| `'SparseGPU'` | sparse (CSR), in GPU memory | |
+| `'CPU'` | dense, in CPU memory | `num_workers` allowed |
+| `'SparseCPU'` | sparse (CSR), in CPU memory | `num_workers` allowed; the only mode for `sparse_continuous_covariate_keys` |
+| `'backed'` | on disk, in the .h5ad file | `num_workers` allowed; AnnDatas read with `anndata.read_h5ad(path, backed='r')`; no `layer` |
+
+- `train(accelerator='cpu')` trains on the CPU even on a machine with a GPU. The data are then held in CPU memory.
+  `memory_mode=None` picks 'CPU', and an explicit 'CPU' or 'SparseCPU' is kept. An explicit 'GPU' or 'SparseGPU'
+  raises a `ValueError` that names the fix, which is to pass `memory_mode='CPU'` or None to the constructor.
+- A model built with 'GPU' or 'SparseGPU' can be loaded on the CPU, with `load(..., accelerator='cpu')` or on a
+  machine without a GPU. It then switches to 'CPU' or 'SparseCPU', with a warning. A later save keeps the CPU memory
+  mode. To train in GPU memory again, build a new model, which starts from new weights.
+- Backed mode reads the counts from disk, and a `layer` raises a `ValueError`.
+- A view of a backed AnnData that keeps every cell in order, such as `adata[:, adata.var['highly_variable']]`, is read
+  with only its genes. This holds for training and for queries.
+- A view of a backed AnnData that drops, reorders, or renames cells raises a `ValueError`. Write such a subset to a new
+  file instead, e.g. with `adata = adata[cells].copy(filename='subset.h5ad')`, which returns the subset backed.
+- `num_workers` sets the number of DataLoader worker processes. It is allowed only in the CPU memory modes. In 'GPU'
+  or 'SparseGPU', or with `memory_mode=None` on a machine with a GPU, it raises a `ValueError`.
+- An inference call that reads its cells in a GPU memory mode uses 0 workers. It warns if `num_workers` is above 0.
+- The inference methods take their own `memory_mode`, which says where that call reads its cells from. None, the
+  default, means the model's memory mode. Without a GPU, GPU modes fall back to CPU ones, with a warning.
+
+## Devices
+
+- The model stays on the CPU until `train()`.
+- `accelerator` is 'auto', 'gpu', 'cuda', or 'cpu', and case doesn't matter. Other values raise a `ValueError`, and
+  scvi-tools' 'tpu', 'mps', and 'hpu' raise a `NotImplementedError`.
+- `accelerator='auto'` without a GPU uses the CPU, with a warning. `accelerator='gpu'` without a GPU raises a
+  `ValueError`.
+- `devices` is 'auto', 1, or `[i]`. As in scvi-tools, an integer is a number of devices, and only 1 is supported. To
+  pick a GPU, pass `devices=[i]`. Several devices raise an error.
+- A device you choose in `train()` with `accelerator` or `devices` sticks. Later `train()` calls that leave both at
+  'auto' train with the same accelerator and devices. Without a choice, each call trains on the default device. A
+  call that raises keeps the earlier choice.
+- A save keeps no device choice. But a device you choose with `load()`'s `accelerator` or `device` sticks in the same
+  way.
+
+## Training
+
+### Minibatches and optimizer
+
+- Training uses minibatches of `batch_size` cells: 512 for PIANO and 128 for SCVI.
+- PIANO drops the last incomplete minibatch of each epoch. So if your data have fewer cells than `batch_size`, you
+  get a `ValueError`. Pass a smaller `batch_size`, or `train(drop_last=False)`.
+- `piano.model.PIANO` trains with AdamW, with learning rate 2e-4, torch's eps 1e-8, and no weight decay. You set the
+  learning rate with `plan_kwargs={'lr': ...}`.
+- `piano.model.SCVI` trains as scvi-tools does, with Adam, lr 1e-3, weight decay 1e-6, and eps 0.01.
+- `dropout_rate` (0.1) is the dropout of the encoder layers only. `decoder_dropout_rate` (PIANO only, 0 by default)
+  is that of the decoder layers. The adversary has no dropout.
+
+### KL and adversary weights
+
+The adversary's weight and the KL weight set the strength of batch correction. You set both in
+`train(plan_kwargs=...)`.
+
+- The KL weight rises linearly from `min_kld_weight` to `max_kld_weight` (1.0) over `n_annealing_epochs` (400)
+  epochs, whatever `max_epochs` is, and is then held. In `piano.model.SCVI` it rises once per epoch.
+- So training for fewer than 400 epochs ends below 1.0: at 0.25 after 100 epochs, and at 0.125 after PIANO's default
+  50.
+- To anneal over the whole run, pass `plan_kwargs={'n_annealing_epochs': max_epochs}`. To get piano 0.2's schedule,
+  pass `plan_kwargs={'max_kld_weight': 0.5, 'n_annealing_epochs': 200}`.
+- PIANO's adversary weight goes from `min_adv_weight` to `max_adv_weight`, both 0.5 by default, so by default the
+  weight is constant. When `min_adv_weight` is below `max_adv_weight`, the weight warms up over
+  `n_adv_annealing_epochs` (200), whatever the KL schedule.
+- A minimum weight above its maximum gives a warning, and the weight then falls over its warm-up.
+
+### Matrix precision
+
+`piano.model.PIANO` uses TF32 matmuls by default (`matmul_precision='high'`). Pass 'highest' for full FP32.
+`piano.model.SCVI` uses FP32. TF32 needs an Ampere or newer GPU, and on the CPU it gives the same results as FP32.
+
+The precision is set only while a method runs the model. Afterwards, the caller's own setting
+(`torch.set_float32_matmul_precision`) is restored. Since torch's setting is process-wide, other threads of the
+process see it during a call.
+
+### Early stopping and final weights
+
+`piano.model.PIANO` holds no cells out for validation. So its early stopping watches a training loss, which you choose
+with `early_stopping_monitor`:
+
+| Monitor | Epoch line | Loss |
+|---|---|---|
+| `'unweighted_loss_train'` (default) | Ref | the unweighted sum of the reconstruction, KL and adversary losses |
+| `'train_loss'` | Total | the loss trained on |
+| `'reconstruction_loss_train'` | Nll | the reconstruction loss |
+| `'kl_local_train'` | Kld | the KL divergence |
+| `'weighted_elbo_train'` | Elbo | the KL-weighted ELBO, without the adversary |
+
+- With `early_stopping=True`, training stops after `patience` (5) epochs whose loss has fallen by less than
+  `min_delta` (1.0) since the last improvement. `min_delta` is in the units of the monitored loss, so set it for the
+  loss you choose.
+- `piano.model.PIANO` ends every `train()` on the weights of the epoch with the lowest monitored loss. This holds with
+  or without early stopping, and that epoch can be earlier than the last.
+- `piano.model.SCVI` keeps the last epoch's weights, and stops on the validation ELBO. See
+  [About `piano.model.SCVI`](scvi_tools_migration.md#about-pianomodelscvi).
+
+### Training split (SCVI)
+
+- `piano.model.SCVI.train(train_size=...)` takes None or a number in (0, 1]. None gives scvi-tools' default split, in
+  which 90% of the cells train and 10% validate. Either way, it keeps as many cells for training as scvi-tools does.
+- A `train_size` of 0, a boolean, or a string raises a `ValueError`. scvi-tools instead reads 0 and False as None,
+  True as 1.0, and the string '0.8' as 0.8.
+- An explicit fraction whose split leaves a last training minibatch of 1 cell raises a `ValueError` before training
+  starts. scvi-tools fails in its first training step instead.
+- `train_size=1.0` leaves no validation cells. So with `early_stopping=True` or `checkpoint_epochs`, it raises a
+  `ValueError`.
+- `validation_size` takes only None, so the cells not used for training validate.
+- `piano.model.PIANO` has no split. It trains on all cells, so its `train_size` takes only None.
+
+### Training again
+
+A second `train()` trains the model for more epochs, starting from the current weights. It uses a fresh optimizer and
+starts the KL warm-up again. For `piano.model.SCVI`, it extends `history`. It also starts again from the model's
+random state.
+
+## Inference
+
+- `get_latent_representation()` without an AnnData returns the cells of all training AnnDatas, in the order you gave
+  them. With a query AnnData, it returns exactly that AnnData's cells.
+- A query must hold all of the model's genes (`model.var_names`), or you get a `ValueError`. It may hold them in any
+  order, and it may hold extra genes, which are left out. Either case gives a warning.
+- `give_mean=False` returns one draw from each cell's posterior, from torch's global generator. With
+  `give_mean=False`, `mc_samples=n` averages n draws. `give_mean=True` with `mc_samples` raises a `ValueError`.
+- Before training, the inference methods work from the initial weights.
+
+`piano.model.PIANO`'s `get_counterfactual()` gives each cell's expected counts, decoded with other covariate values.
+Its `covariates` argument says which values:
+
+- `covariates='marginal'`, the default, gives batch-corrected counts. It averages each categorical covariate over its
+  labels, and keeps each cell's continuous covariates.
+- `covariates=None` keeps each cell's own covariates, which gives the reconstruction.
+- A dict, e.g. `{'species': 'Human', 'age': 1.5}`, replaces the covariates it names for every cell, and keeps the
+  others.
+  - A categorical covariate takes one label, several labels, or 'marginal'. A missing value given for a categorical
+    covariate raises an error.
+  - A continuous covariate takes a value, which replaces each cell's own.
+  - A sparse continuous covariate takes a dict `{category: value}`, under its category column. This sets its other
+    categories to 0. It is the only way to replace that covariate for query cells whose category was not seen in
+    training.
+- `mc_samples=0`, the default, decodes each cell's posterior mean. `mc_samples=n` averages n posterior draws.
+- The result is a dense cells x genes array. So for many cells, pass a query AnnData that holds some of them.
+  `batch_size` (4096) sets how many cells are decoded at once.
+
+`get_normalized_expression` raises an error that points to `get_counterfactual`.
+
+## Saving and loading
+
+`model.save(dir_path)` saves a model, and `piano.model.PIANO.load(dir_path, adata=adata)` (or
+`piano.model.SCVI.load`) loads it. They work as in scvi-tools, with `prefix`, `overwrite`, and `save_anndata`. A save
+holds the model's weights, history, and training split.
+
+- `load` needs the model's genes in the same order. Otherwise it raises a `ValueError` that names the difference,
+  where scvi-tools only warns and does not reorder them. A missing layer or covariate column also raises an error.
+  `load` writes nothing into the AnnData.
+- `train()` on a loaded model trains it for more epochs, starting from the saved weights. A loaded model cannot learn
+  new categorical labels, so `train()` raises a `ValueError` for them.
+- A model trained on a GPU loads without one.
+- If you save where a save already is, without `overwrite=True`, the model is saved to a new folder beside it,
+  `<dir_path>_<date>_<time>`. A warning names that folder, and `save` returns it. scvi-tools raises an error instead.
+- `overwrite=True` replaces only an earlier save's files. Other files are never changed or removed.
+- Folders saved by scvi-tools cannot be loaded yet.
+- The model's state is read with `torch.load(weights_only=True)`, which reads only plain values and tensors. Still,
+  only load folders you trust.
+
+## Checkpoints
+
+With `train(checkpoint_dir=...)`, training writes its weights directly into that folder. Without it, training writes
+no files. A leading '~' in the folder stands for the home folder, and '' raises a `ValueError`.
+
+| File | Holds | Written |
+|---|---|---|
+| `model_checkpoint.pt` | the final weights: PIANO's best epoch by the monitored loss, SCVI's last epoch | always |
+| `model_last.pt` | the last epoch trained (where early stopping stopped, if it did) | always |
+| `model_epochs=N.pt` | the weights after exactly N trained epochs | for each N in `checkpoint_epochs` |
+| `model_best.pt` | the best epoch's weights; its number of epochs is `model.best_epoch` | with `checkpoint_epochs` |
+| `var_names.csv` | the model's genes | always |
+
+- `checkpoint_epochs=[50, 100]` takes values from 1 to `max_epochs`. If training does not reach a listed epoch,
+  because early stopping stopped before it, that epoch is not saved, and you get a warning. If the list holds
+  `max_epochs`, its file holds the same weights as `model_last.pt`.
+- For PIANO, `model_best.pt` holds the final weights. For SCVI, it holds the weights of the epoch with the lowest
+  validation ELBO, which SCVI then computes every epoch, without changing training. If the validation ELBO is not
+  finite in any epoch, SCVI saves no `model_best.pt`, warns, and leaves `best_epoch` at None.
+- The checkpoints do not change training. `model_epochs=N.pt` gives the model of an N-epoch run with the same settings
+  and seed, KL warm-up included.
+- The files hold the weights only, and their names are fixed. So training again into the same folder replaces them.
+
+### Training on from a checkpoint
+
+To train a finished run for more epochs, load one of its files into a model built with the same settings and genes.
+Then train into a new folder:
+
+```python
+model = piano.model.PIANO(adata, layer='counts', categorical_covariate_keys=['batch'])
+model.train(max_epochs=200, checkpoint_dir='./results/')
+
+# Later: the same settings and genes, from the last epoch's weights, into a new folder
+model = piano.model.PIANO(adata, layer='counts', categorical_covariate_keys=['batch'])
+model.load_weights('./results/model_last.pt')  # Or model_epochs=N.pt, saved with checkpoint_epochs
+model.train(max_epochs=50, checkpoint_dir='./results_more_epochs/')  # 50 more epochs, from the loaded weights
+```
+
+This fine-tunes the model. The optimizer, the KL and adversary warm-ups, and the random state start again, and epochs
+are counted from 1. If the file does not fit the model, `load_weights` raises a `ValueError` before it changes any
+weight. The file does not fit if its tensors don't, or if a `var_names.csv` beside it lists other genes. Resuming
+training exactly where it stopped is not supported yet.
+
+## Reproducibility
+
+- `piano.settings.seed` is read each time a model is created. It defaults to 0, and takes values from 0 to
+  2**32 - 1. A `random_seed=` argument, with the same range, overrides it.
+- Setting `piano.settings.seed` seeds nothing at once.
+- Creating or training a model leaves the global random generators of Python, numpy, and torch as they were. Once
+  CUDA is in use, this also holds for CUDA's generators.
+- A model's training randomness is fixed when the model is created. Changing the seed afterwards does not change it.
+- `deterministic=True` makes `train()` use torch's deterministic algorithms, which it sets process-wide. It also sets
+  `CUBLAS_WORKSPACE_CONFIG=':4096:8'`, unless that is set already.
+
+## Output
+
+- `train()` prints one line per epoch to stdout. Each line starts with `Epoch n/N:`, counted from 1 in each `train()`
+  call. Fewer lines than N mean that early stopping stopped training. The line then gives the epoch's losses, the KL
+  weight and, where there is one, the adversary's weight, and the epoch's time in seconds.
+- `piano.model.SCVI`'s line holds the training loss and its reconstruction and KL parts. On epochs that score the
+  validation ELBO, with early stopping or `checkpoint_epochs`, it holds that too.
+- `piano.model.PIANO`'s line holds its total, ELBO, reconstruction, KL, adversary, and unweighted losses.
+- `train(show_minibatch_progress=True)` adds a progress bar over each epoch's minibatches, on stderr.
+- `enable_progress_bar=False` turns off all training output.
+- The inference methods print nothing.

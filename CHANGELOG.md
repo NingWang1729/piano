@@ -7,8 +7,8 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ### Summary
 
-PIANO 0.3.0 can stand in for scvi-tools and scanpy: see "Moving from scvi-tools and scanpy" in the README, which now
-leads with the model classes. In short (the detailed entries follow):
+PIANO 0.3.0 can stand in for scvi-tools and scanpy: see docs/scvi_tools_migration.md, "Moving from scvi-tools and
+scanpy"; the README now leads with the model classes. In short (the detailed entries follow):
 
 - Added: `piano.model.SCVI` and `piano.model.PIANO`, model classes with the API of scvi-tools' `scvi.model`
   (`setup_anndata`'s arguments in the constructor, `train()`, `get_latent_representation()`, `history`, `save` and
@@ -369,6 +369,8 @@ leads with the model classes. In short (the detailed entries follow):
   warning about clipped counts, raised as the data loader reads a batch, still points at piano's dataset. The warnings
   now carry the module of your code, so a filter by `module='piano'` no longer matches them: filter by message or
   category instead.
+- The README is shorter; installation, usage, the scvi-tools migration guide, the command line, and the classes are
+  documented in docs/.
 
 ### Removed
 

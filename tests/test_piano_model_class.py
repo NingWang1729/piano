@@ -116,12 +116,12 @@ def reconstruction(model):
 
 
 # ---------------------------------------------------------------------------
-# The README's scVI script runs with PIANO by changing the class name
+# The migration guide's piano.model.SCVI script runs with PIANO by changing the class name
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('model_class', [piano.model.SCVI, piano.model.PIANO], ids=['SCVI', 'PIANO'])
-def test_readme_script_runs_with_either_class(model_class):
-    # The README's script at a tiny size (network, epochs, batch size), uncompiled on the CPU; early stopping stays on,
-    # though two epochs end before PIANO's patience runs out
+def test_scvi_script_runs_with_either_class(model_class):
+    # The migration guide's piano.model.SCVI script at a tiny size (network, epochs, batch size), uncompiled on the CPU;
+    # early stopping stays on, though two epochs end before PIANO's patience runs out
     adata = make_adata()
     piano.settings.seed = 0
     model = model_class(adata, layer='counts', batch_key='batch', n_layers=1, n_hidden=16, n_latent=4,
