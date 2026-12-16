@@ -91,9 +91,8 @@ python -m piano --adata_train_list adata.h5ad --adata_valid adata.h5ad --outdir 
 ```
 `python -m piano` runs the whole pipeline (gene selection, training and plots, and optionally the latents and benchmarking), with every setting as a flag. To customize the pipeline, copy and edit the example script [run_piano_integration.py](https://github.com/NingWang1729/piano/blob/master/run_piano_integration.py), which uses `import piano`. [Command line](https://github.com/NingWang1729/piano/blob/master/docs/command_line.md) describes the flags, the modes and the output.
 
-## Other public classes:
-- `piano.AnnDataset` (and `SparseGPUAnnDataset`, `SparseCPUAnnDataset`, `BackedAnnDataset`): a PyTorch Dataset of an AnnData's counts, with its covariates encoded (categorical ones one-hot, continuous ones as values) and concatenated to the counts.
-- `piano.Etude` (and `EtudeMuTheta`, `EtudeSCVI`, `ExactEtudeSCVI`): the PyTorch modules the model classes train. `Etude` is PIANO's variational autoencoder: the encoder reads the counts and the covariates, which the decoder reconstructs, and a generalized linear model of weights for each gene keeps the covariates' effects (batch effects, continuous or categorical keys) out of the latent space.
+## Classes:
+[Classes and functions](https://github.com/NingWang1729/piano/blob/master/docs/classes.md) lists piano's public classes and functions, with a diagram of how they fit together.
 
 ## Contact:
 nw8333 at princeton dot edu
