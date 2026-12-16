@@ -383,8 +383,8 @@ def test_cli_passes_checkpoint_epochs_to_the_model(tmp_path, flag, expected):
     path = tmp_path / 'adata.h5ad'
     make_adata().write_h5ad(path)
     argv = ['entry_point', '--adata_train_list', str(path), '--adata_valid', str(path), '--outdir', str(tmp_path),
-            '--memory_mode', 'CPU', '--n_top_genes', '-1', '--batch_key', 'batch', '--categorical_covariate_keys', 'batch',
-            *flag]
+            '--umap_labels', 'batch', '--memory_mode', 'CPU', '--n_top_genes', '-1', '--batch_key', 'batch',
+            '--categorical_covariate_keys', 'batch', *flag]
     code = f'''
         import functools, json, runpy, sys
         import piano.model

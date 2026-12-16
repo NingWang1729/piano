@@ -44,6 +44,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # lines and --show_minibatch_progress existed.
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -128,6 +129,8 @@ class Configuration:
     # Names of DATA_FILES: the training files, and the validation file (the script's latents are of its cells)
     train_files: list = field(default_factory=lambda: ['adata'])
     valid_file: str = 'adata'
+    # False: the run leaves out --adata_valid, so it validates on its first training file (valid_file must name it)
+    passes_valid_file: bool = True
 
 
 def plan_kwargs(defaults):
@@ -146,8 +149,9 @@ def network_of(defaults):
 
 
 # PIANO mode, settings left to the script: the common invocation with the batch also listed as a categorical covariate
-# (so it is used once, first). The script's default memory mode, 'GPU', falls back to 'CPU' without a GPU. The class
-# gets PIANO mode's defaults explicitly, so that a script relying on class defaults that differ from them fails here
+# (so it is used once, first), and without --adata_valid, so it validates on its training file. The script's default
+# memory mode, 'GPU', falls back to 'CPU' without a GPU. The class gets PIANO mode's defaults explicitly, so that a
+# script relying on class defaults that differ from them fails here
 PIANO_DEFAULTS_RUN = Configuration(
     mode='piano', exact=False,
     flags=['--batch_key', 'batch', '--categorical_covariate_keys', 'batch', '--umap_labels', 'batch', '--max_epochs', '2'],
@@ -159,6 +163,7 @@ PIANO_DEFAULTS_RUN = Configuration(
     train_kwargs={'max_epochs': 2, 'batch_size': PIANO_DEFAULTS['batch_size'], 'early_stopping': False,
                   'plan_kwargs': {**plan_kwargs(PIANO_DEFAULTS), **DEFAULT_ADVERSARY_WEIGHTS}},
     outputs=['figures/X__Original__PIANO__UMAP__batch.png'],
+    passes_valid_file=False,
 )
 
 # scVI mode, settings left to the script: ZINB, as piano.model.SCVI, and the command line's scVI-mode defaults (one
@@ -396,8 +401,9 @@ def data_paths(tmp_path_factory):
 def script_args(configuration, data_paths, outdir):
     """The arguments of a script run: data, output, common and the configuration's flags."""
     train_paths = [data_paths[name] for name in configuration.train_files]
-    return ['--adata_train_list', *train_paths, '--adata_valid', data_paths[configuration.valid_file], '--outdir',
-            str(outdir), *COMMON_FLAGS, *configuration.flags]
+    valid_args = ['--adata_valid', data_paths[configuration.valid_file]] if configuration.passes_valid_file else []
+    return ['--adata_train_list', *train_paths, *valid_args, '--outdir', str(outdir), *COMMON_FLAGS,
+            *configuration.flags]
 
 
 @pytest.fixture(scope='module')
@@ -959,3 +965,75 @@ def test_a_flag_and_its_alias_are_a_usage_error_before_any_file_is_read(tmp_path
     assert 'usage:' in result.stderr
     assert f"argument {alias}: not allowed with argument {flag}" in result.stderr
     assert not (tmp_path / 'outdir').exists()
+
+
+# ---------------------------------------------------------------------------
+# Required flags and the default validation file: a run without --adata_train_list, --outdir or --umap_labels is a
+# usage error before any file is read; without --adata_valid it validates on its first training file
+# ---------------------------------------------------------------------------
+REQUIRED_FLAGS = ['--adata_train_list', '--outdir', '--umap_labels']
+
+
+def without_flag(args, flag):
+    """The arguments without flag and its values (the arguments up to the next flag)."""
+    start = args.index(flag)
+    end = next((i for i in range(start + 1, len(args)) if args[i].startswith('--')), len(args))
+    return args[:start] + args[end:]
+
+
+@pytest.mark.parametrize('flag', REQUIRED_FLAGS)
+def test_missing_required_flag_is_a_usage_error_before_any_file_is_read(tmp_path, script_env, flag):
+    # The training file does not exist, so a run that went past parsing would fail on reading it instead (exit code 1).
+    # The run's folder is tmp_path (piano imported from the checkout), so a run without --outdir writes nothing else
+    args = ['--adata_train_list', str(tmp_path / 'missing.h5ad'), '--outdir', str(tmp_path / 'outdir'), '--umap_labels',
+            'batch', '--memory_mode', 'CPU']
+    env = {**script_env, 'PYTHONPATH': os.pathsep.join([REPO_ROOT, script_env['PYTHONPATH']])}
+    result = subprocess.run(CLI_ENTRY_POINTS['piano'] + without_flag(args, flag), cwd=tmp_path, capture_output=True,
+                            text=True, timeout=600, env=env)
+
+    # A usage error naming the missing flag
+    assert result.returncode == 2, result.stderr[-2000:]
+    assert flag in result.stderr, result.stderr[-2000:]
+
+
+def test_without_adata_valid_the_first_training_file_is_validated_and_read_once(tmp_path, data_paths, script_env):
+    # A fresh interpreter in which piano's file reader records the files read, and the model class records the cells of
+    # the script's validation AnnData (adata_valid in the caller's frame) and stops the script, so nothing is trained
+    args = ['--adata_train_list', data_paths['train_1'], data_paths['train_2'], '--outdir', str(tmp_path / 'outdir'),
+            '--umap_labels', 'batch', '--batch_key', 'batch', '--memory_mode', 'CPU', *COMMON_FLAGS]
+    code = f'''
+        import json, runpy, sys
+        import piano.model
+        import piano.utils.io
+
+        class ModelCalled(Exception):
+            pass
+
+        files_read = []
+        read_adata = piano.utils.io.read_adata
+
+        def record_read(path, *args, **kwargs):
+            files_read.append(path)
+            return read_adata(path, *args, **kwargs)
+
+        def record_validation_cells(*args, **kwargs):
+            adata_valid = sys._getframe(1).f_locals['adata_valid']
+            print(json.dumps({{'files_read': files_read, 'valid_cells': list(map(str, adata_valid.obs_names))}}))
+            raise ModelCalled
+
+        piano.utils.io.read_adata = record_read
+        piano.model.PIANO = piano.model.SCVI = record_validation_cells
+        sys.argv = {['entry_point', *args]!r}
+        try:
+            {RUN_ENTRY_POINTS['piano']}
+        except ModelCalled:
+            pass
+    '''
+    result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,
+                            timeout=600, env=script_env)
+    assert result.returncode == 0, result.stderr[-3000:]
+    recorded = json.loads(result.stdout.strip().splitlines()[-1])
+
+    # Each training file is read once, and no other file: the validation data are the first file's, already read
+    assert recorded['files_read'] == [data_paths['train_1'], data_paths['train_2']]
+    assert recorded['valid_cells'] == list(ad.read_h5ad(data_paths['train_1']).obs_names)

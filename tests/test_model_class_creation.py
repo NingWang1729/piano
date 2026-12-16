@@ -21,6 +21,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # without a GPU. Small explicit settings, so each model builds in well under a second on the CPU.
 
 import os
+import re
 import resource
 import subprocess
 import sys
@@ -225,7 +226,8 @@ def test_default_memory_mode_without_gpu_does_not_warn(class_name, no_gpu):
 def test_unknown_memory_mode_raises_at_creation(class_name, memory_mode):
     # Earlier piano versions accepted it until the data were prepared: "Only GPU, SparseGPU, SparseCPU, CPU, and
     # backed modes are supported"
-    with pytest.raises(ValueError, match=f"memory_mode must be one of .* not '{memory_mode}'"):
+    # The message names the setting and the value as passed
+    with pytest.raises(ValueError, match=rf"memory_mode .*{re.escape(repr(memory_mode))}"):
         make_model(class_name, memory_mode=memory_mode)
 
 

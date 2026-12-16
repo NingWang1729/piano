@@ -142,7 +142,7 @@ def canonical_memory_mode(memory_mode):
     """
     canonical_names = {mode.lower(): mode for mode in MEMORY_MODES}
     if not isinstance(memory_mode, str) or memory_mode.lower() not in canonical_names:
-        raise ValueError(f"memory_mode must be one of {MEMORY_MODES} (in any case), not '{memory_mode}'")
+        raise ValueError(f"memory_mode must be one of {MEMORY_MODES} (in any case), not {memory_mode!r}")
     return canonical_names[memory_mode.lower()]
 
 
@@ -165,7 +165,7 @@ def canonical_parameterization(parameterization):
     A parameterization without a model raises here, rather than training a different model than requested.
     """
     if not isinstance(parameterization, str) or parameterization.lower() not in PARAMETERIZATIONS:
-        raise ValueError(f"parameterization must be one of {PARAMETERIZATIONS} (in any case), not '{parameterization}'")
+        raise ValueError(f"parameterization must be one of {PARAMETERIZATIONS} (in any case), not {parameterization!r}")
     return parameterization.lower()
 
 
@@ -209,7 +209,7 @@ def check_exact_needs_scvi_mode(mode, exact):
                          "leave exact=False")
 
 
-def validate_layer_fits_memory_mode(layer, memory_mode):
+def check_layer_fits_memory_mode(layer, memory_mode):
     """Raise if memory_mode cannot read counts from layer: backed mode reads them from X on disk."""
     if layer is not None and memory_mode == 'backed':
         raise ValueError(
@@ -218,7 +218,7 @@ def validate_layer_fits_memory_mode(layer, memory_mode):
         )
 
 
-def validate_sparse_covariates_fit_memory_mode(sparse_continuous_covariate_keys, memory_mode):
+def check_sparse_covariates_fit_memory_mode(sparse_continuous_covariate_keys, memory_mode):
     """
     Raise an error if sparse continuous covariates are used in a memory mode other than SparseCPU.
 
@@ -773,7 +773,7 @@ class DataConfig:
         # The covariate keys as tuples (None, no covariates, as an empty one) before anything reads them
         _store_canonical_group_values(self, DATA_CANONICAL_RULES)
         _check_layer_name(self.layer)
-        validate_layer_fits_memory_mode(self.layer, self.memory_mode)
+        check_layer_fits_memory_mode(self.layer, self.memory_mode)
         _check_num_workers(self.num_workers, self.memory_mode)
         _store_builtins(self)
 
@@ -868,7 +868,7 @@ class Config:
             self._check_exact_settings()
         self._check_stratified_sampling()
         self._check_covariate_kinds()
-        validate_sparse_covariates_fit_memory_mode(self.data.sparse_continuous_covariate_keys, self.data.memory_mode)
+        check_sparse_covariates_fit_memory_mode(self.data.sparse_continuous_covariate_keys, self.data.memory_mode)
         _check_checkpoint_epochs(self.output.checkpoint_epochs, self.training.max_epochs)
         _check_checkpoint_epochs_have_outdir(self.output.outdir, self.output.checkpoint_epochs)
         self._store_canonical_values()

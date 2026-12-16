@@ -647,8 +647,8 @@ def test_sparse_continuous_covariates_outside_sparse_cpu_raise_at_construction(m
 def test_unknown_parameterization_raises_at_construction(parameterization):
     # Earlier piano versions only warned and trained the ksi-psi model (None failed in .lower() with an
     # AttributeError)
-    with pytest.raises(ValueError, match=rf"parameterization must be one of \('ksi-psi', 'mu-theta'\) \(in any case\), "
-                                         rf"not '{parameterization}'"):
+    # The message names the setting and the value as passed
+    with pytest.raises(ValueError, match=rf"parameterization .*{re.escape(repr(parameterization))}"):
         make_model(parameterization=parameterization)
 
 
