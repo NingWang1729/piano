@@ -21,66 +21,19 @@ The current version of the pre-print can be found on [bioRxiv](https://www.biorx
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## Installation:
-Create an uv environment as follows (strongly recommended):
-```
-# Install uv if not already installed
-curl -LsSf https://astral.sh/uv/install.sh | sh
-echo 'cache-dir = "/path/to/cache/directory/uv_cache"' >>~/.config/uv/uv.toml
-
-# Create uv environment
-uv venv --python 3.11.14
+With [uv](https://docs.astral.sh/uv/) (recommended):
+```bash
+uv venv --python 3.11
 source .venv/bin/activate
-uv pip install piano-integration[rapids]
-
-# If not using rapids single cell, use the following:
-uv pip install piano-integration
-
-If you have issues with installation, you can add the following flag: ` --index-strategy unsafe-best-match`, e.g.
-`uv pip install piano-integration[rapids] --index-strategy unsafe-best-match`
-`uv pip install piano-integration --index-strategy unsafe-best-match`
-`uv pip install piano-integration[all] --index-strategy unsafe-best-match`
-
-# Alternative installation methods:
-`uv pip install .[rapids]`  # Using rapids
-`uv pip install .`  # Not using rapids
-`uv pip install -r requirements_rapids.txt --index-strategy unsafe-best-match`  # Including rapids
-`uv pip install -r requirements_lite.txt --index-strategy unsafe-best-match`  # Minimal installation
-`uv pip install -r requirements.txt --index-strategy unsafe-best-match`  # Containing all optional libraries
+uv pip install "piano-integration[rapids]"  # GPU neighbors and UMAP for the command line; or "piano-integration[all]"
 ```
-
-Or, create a conda environment as follows (much slower than uv):
-```
-# Install miniconda if not already installed
-mkdir -p ~/miniconda3
-wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O ~/miniconda3/miniconda.sh
-bash ~/miniconda3/miniconda.sh -b -u -p ~/miniconda3
-rm ~/miniconda3/miniconda.sh
-
-# Create conda environment in a new terminal
-conda create -n piano python=3.11.14 -y
+Or with conda:
+```bash
+conda create -n piano python=3.11 -y
 conda activate piano
-pip install piano-integration[rapids]
-
-# Similar options are available as those listed above for uv
+pip install "piano-integration[rapids]"
 ```
-
-### C++ compiler for CPU training:
-With `compile_model=True` (or the default None, except in exact scVI mode), training on the CPU compiles the training
-step with torch.compile, which needs a C++ compiler; without one, creating a model raises a `RuntimeError`.
-- Linux: `g++` (usually installed already; on a cluster, e.g. `module load gcc`).
-- macOS: the Xcode Command Line Tools (`xcode-select --install`), which provide `clang++`.
-- Windows: MSVC (`cl`, from Visual Studio's C++ build tools).
-
-Or pass `compile_model=False` (`--compile_model False` on the command line) to train without compiling.
-
-### Triton (torch.compile) compilation for ARM architectures:
-```
-# Instructions for compiling triton from scratch
-git clone https://github.com/triton-lang/triton.git
-cd triton
-uv pip install -r python/requirements.txt # Using uv installed for ARM
-uv pip install -e .
-```
+[Installation](https://github.com/NingWang1729/piano/blob/master/docs/installation.md) lists the extras, installing from source, the C++ compiler that CPU training needs, and Triton on ARM.
 
 ## Quick start:
 PIANO's model classes, `piano.model.PIANO` (PIANO's own model) and `piano.model.SCVI` (scvi-tools' SCVI model, trained by PIANO), follow the API of scvi-tools' `scvi.model`. They take an AnnData of raw counts (in `adata.X` or a layer) and train on all of its genes, so select genes first:
