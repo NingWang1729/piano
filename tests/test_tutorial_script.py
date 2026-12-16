@@ -18,10 +18,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Tests of the example script run_piano_integration.py, which users copy and edit: it uses only piano's public API
 # (import piano, then names from piano.__all__ and piano.model.__all__), importing it runs nothing, and it runs end to
-# end in both modes, writing the model, checkpoints, latents and plots (and with --counterfactual in PIANO mode the
-# counterfactual counts) into --outdir. The end-to-end runs use a copy of the script with its size keywords shrunk (as
-# the README examples' tests do), in a subprocess on the CPU; each takes tens of seconds, most of it importing scanpy,
-# UMAP and numba. Files go to pytest's tmp_path.
+# end in both modes, writing the model, checkpoints, latents, and plots (and with --counterfactual in PIANO mode the
+# counterfactual counts) into --outdir. The end-to-end runs use a copy of the script with its size keywords shrunk, in a
+# subprocess on the CPU; each takes tens of seconds, most of it importing scanpy, UMAP, and numba. Files go to
+# pytest's tmp_path.
 
 import ast
 import collections
@@ -39,7 +39,6 @@ from scipy.sparse import csr_matrix
 
 import piano
 import piano.model
-from test_migration_docs import ShrinkExample
 
 # Repository root: the subprocesses run there, so they import this checkout of piano
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -111,6 +110,20 @@ def shrunk_keywords(tree):
                                if keyword.arg in TINY_SETTINGS)
 
 
+class ShrinkKeywords(ast.NodeTransformer):
+    """Replaces the values of the size keywords with tiny ones, leaving every other keyword and call as written."""
+
+    def __init__(self, sizes):
+        self.sizes = sizes
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        for keyword in node.keywords:
+            if keyword.arg in self.sizes:
+                keyword.value = ast.Constant(self.sizes[keyword.arg])
+        return node
+
+
 def write_tiny_script(directory):
     """
     Write the script with TINY_SETTINGS to directory and return its path; the test fails unless each keyword is in the
@@ -119,7 +132,7 @@ def write_tiny_script(directory):
     with open(SCRIPT) as file:
         tree = ast.parse(file.read())
     assert shrunk_keywords(tree) == EXPECTED_KEYWORDS
-    tree = ShrinkExample(TINY_SETTINGS, {}).visit(tree)
+    tree = ShrinkKeywords(TINY_SETTINGS).visit(tree)
     ast.fix_missing_locations(tree)
     path = directory / 'tiny_run_piano_integration.py'
     path.write_text(ast.unparse(tree))

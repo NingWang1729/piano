@@ -40,8 +40,8 @@ SCVI_TOOLS_NETWORK = {'n_layers': 1, 'n_hidden': 128, 'n_latent': 10}
 # validation cells
 TRAIN = {'max_epochs': 3, 'batch_size': 64, 'accelerator': 'cpu'}
 
-# The README's swap example (4 x 512 network, 32 latent dimensions, up to 2048 epochs), shrunk: a small network and a
-# few epochs, with early stopping and the example's batch size
+# The migration guide's worked example (4 x 512 network, 32 latent dimensions, up to 2048 epochs), shrunk: a small
+# network and a few epochs, with early stopping and the example's batch size
 SWAP_EXAMPLE_MODEL = {'n_layers': 2, 'n_hidden': 16, 'n_latent': 4, 'gene_likelihood': 'zinb'}
 SWAP_EXAMPLE_TRAIN = {'max_epochs': 4, 'batch_size': 128, 'early_stopping': True}
 
@@ -186,7 +186,8 @@ def assert_same_as_scvi_tools(model, reference):
 
 
 # ---------------------------------------------------------------------------
-# The README's swap example: scvi-tools' script with piano.model.SCVI, setup_anndata's arguments in the constructor
+# The migration guide's worked example: scvi-tools' script with piano.model.SCVI, setup_anndata's arguments in the
+# constructor
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('accelerator', ['cpu', pytest.param('gpu', marks=GPU)])
 def test_swap_example_in_exact_mode_equals_scvi_tools(tmp_path, monkeypatch, accelerator):
