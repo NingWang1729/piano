@@ -26,6 +26,7 @@ from torch.distributions import NegativeBinomial, Normal
 from torch.distributions.kl import _kl_normal_normal
 
 from piano.models.base_modules import ModuleDevice, grad_reverse
+from piano.utils.data import batch_on_device
 
 
 def _zinb_log_prob(total_count, logits, gate_logits, x):
@@ -355,7 +356,7 @@ class Etude(ModuleDevice, nn.Module):
         latent_space_representations_list = []
         with torch.no_grad():
             for batch in dataloader:
-                batch = batch.to(device=self.device, non_blocking=True) # For non-GPU memory modes
+                batch = batch_on_device(batch, self.device)  # Copies; widens counts sent as stored (on a GPU)
                 posterior_latent = self.get_batch_latent_representation(
                     batch,
                     mc_samples=mc_samples,
@@ -419,7 +420,7 @@ class Etude(ModuleDevice, nn.Module):
                 mask = torch.as_tensor(mask, dtype=torch.float32, device=self.device)
                 counterfactuals = torch.as_tensor(counterfactuals, dtype=torch.float32, device=self.device)
             for batch in dataloader:
-                batch = batch.to(device=self.device, non_blocking=True) # For non-GPU memory modes
+                batch = batch_on_device(batch, self.device)  # Copies; widens counts sent as stored (on a GPU)
                 if counterfactuals is not None:
                     mask_matrix = mask.unsqueeze(0).expand(batch.shape[0], -1)
                     counterfactuals_matrix = counterfactuals.unsqueeze(0).expand(batch.shape[0], -1)

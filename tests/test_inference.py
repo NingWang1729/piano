@@ -138,11 +138,14 @@ def model_encodings(config):
     return encode_covariates([make_adata()], config, model_implementation(config.model).encode_categorical)
 
 
-def loader_over(inference, config, batch_size=3):
-    """Return an inference loader over make_adata as a query of a model with config, in its memory mode, without workers."""
+def loader_over(inference, config, device, batch_size=3):
+    """
+    Return an inference loader over make_adata as a query of a model with config on device, in its memory mode,
+    without workers.
+    """
     memory_mode = config.data.memory_mode
     dataset = inference.query_dataset(make_adata(), memory_mode, config, model_encodings(config))
-    return inference.inference_loader(dataset, batch_size, memory_mode, 0)
+    return inference.inference_loader(dataset, batch_size, memory_mode, 0, device)
 
 
 def cpu_query_dataset(inference, memory_mode='CPU'):
@@ -475,18 +478,18 @@ def test_inference_loader_workers(num_workers, memory_mode, expected, inference)
     # CPU dataset serves every memory mode
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        loader = inference.inference_loader(cpu_query_dataset(inference), 3, memory_mode, num_workers)
+        loader = inference.inference_loader(cpu_query_dataset(inference), 3, memory_mode, num_workers, 'cpu')
     assert loader.num_workers == expected
 
 
 def test_inference_loader_warns_of_workers_in_a_gpu_memory_mode(inference):
     with pytest.warns(UserWarning, match="using num_workers=0 for this call instead of num_workers=4"):
-        inference.inference_loader(cpu_query_dataset(inference), 3, 'GPU', 4)
+        inference.inference_loader(cpu_query_dataset(inference), 3, 'GPU', 4, 'cpu')
 
 
 def test_inference_loader_reads_every_cell_once_in_order(inference):
     dataset = cpu_query_dataset(inference)
-    loader = inference.inference_loader(dataset, 3, 'CPU', 0)
+    loader = inference.inference_loader(dataset, 3, 'CPU', 0, 'cpu')
     batches = [batch.cpu().numpy() for batch in loader]
     # Minibatches of batch_size, the last one smaller (not dropped), in the cells' order (not shuffled)
     assert [len(batch) for batch in batches] == [3, 3, 2]
@@ -495,14 +498,14 @@ def test_inference_loader_reads_every_cell_once_in_order(inference):
 
 def test_inference_loader_keeps_workers_in_a_cpu_memory_mode(inference):
     dataset = cpu_query_dataset(inference)
-    assert inference.inference_loader(dataset, 3, 'CPU', 2).num_workers == 2
+    assert inference.inference_loader(dataset, 3, 'CPU', 2, 'cpu').num_workers == 2
 
 
 @GPU
 def test_inference_loader_uses_no_workers_in_a_gpu_memory_mode(inference):
     dataset = cpu_query_dataset(inference, 'GPU')
     with pytest.warns(UserWarning, match='num_workers=0'):
-        assert inference.inference_loader(dataset, 3, 'GPU', 2).num_workers == 0
+        assert inference.inference_loader(dataset, 3, 'GPU', 2, 'cpu').num_workers == 0
 
 
 # ---------------------------------------------------------------------------
@@ -518,7 +521,8 @@ def test_latent_representation_equals_the_model_classes(name, mc_samples, infere
     expected = model.get_latent_representation(make_adata(), give_mean=mc_samples == 0, batch_size=3,
                                                mc_samples=mc_samples)
     torch.manual_seed(0)
-    latents = inference.latent_representation(model.module, loader_over(inference, config), config, mc_samples)
+    loader = loader_over(inference, config, model.module.device)
+    latents = inference.latent_representation(model.module, loader, config, mc_samples)
     assert latents.dtype == np.float32 and latents.shape == (8, MODEL_SMALL['n_latent'])
     np.testing.assert_array_equal(latents, expected)
 
@@ -541,8 +545,8 @@ def test_counterfactual_counts_equal_the_model_classes(settings, covariates, mc_
     if covariates is not None:
         mask, values = inference.counterfactual_mask_and_values(covariates, model_encodings(config))
     torch.manual_seed(0)
-    counts = inference.counterfactual_counts(model.module, loader_over(inference, config), config, mask, values,
-                                             mc_samples)
+    loader = loader_over(inference, config, model.module.device)
+    counts = inference.counterfactual_counts(model.module, loader, config, mask, values, mc_samples)
     assert counts.shape == (8, len(GENES))
     np.testing.assert_array_equal(counts, expected)
 
