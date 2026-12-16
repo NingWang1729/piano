@@ -172,6 +172,12 @@ def test_batch_key_also_in_categorical_covariate_keys_warns_and_is_used_once(cat
     assert not [warning for warning in caught if BATCH_KEY_WARNING in str(warning.message)]
 
     np.testing.assert_array_equal(reconstruction(repeated), reconstruction(once))
+    # Coverage: the batch column is encoded once, first, and the adversary predicts each covariate's labels once
+    assert repeated.settings['categorical_covariate_keys'] == ('batch', 'donor')
+    encodings = repeated._model_state.encodings
+    assert list(encodings.categorical) == ['batch', 'donor']
+    assert repeated.module.batch_classifier[-1].out_features == encodings.n_categorical_dims
+    assert encodings.n_categorical_dims == once._model_state.encodings.n_categorical_dims
 
 
 # ---------------------------------------------------------------------------

@@ -33,6 +33,8 @@ the same code, with the same messages. Checks that need the AnnDatas (columns, c
 """
 
 import dataclasses
+import functools
+import math
 import numbers
 import os
 import warnings
@@ -40,10 +42,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 import numpy as np
+import pandas as pd
 
 from piano._warnings import warn
 from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, scvi_max_epochs
-from piano.models.scvi_models import EtudeSCVI
 
 # Modes a model trains in (mode=..., any case): PIANO's model, or scVI's
 MODES = ('piano', 'scvi')
@@ -52,8 +54,16 @@ MEMORY_MODES = ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed')
 # Float32 matmul precisions piano accepts (torch.set_float32_matmul_precision): 'highest' is full FP32, 'high' allows
 # TF32 on Ampere and newer GPUs. 'medium' (bf16, which changes results also on the CPU) is not offered
 MATMUL_PRECISIONS = ('highest', 'high')
+# Largest seed numpy's legacy generator (and scvi.settings.seed) accepts; the model classes seed it with this value
+MAX_SEED = 2**32 - 1
 # PIANO mode's NB parameterizations
 PARAMETERIZATIONS = ('ksi-psi', 'mu-theta')
+# The count distributions (likelihoods) of the models, and scvi-tools' others, which piano could have later
+DISTRIBUTIONS = ('nb', 'zinb')
+SCVI_ONLY_DISTRIBUTIONS = ('poisson', 'normal')
+# scVI mode's inverse dispersions, and scvi-tools' others, which scVI mode could have later
+DISPERSIONS = ('gene-batch', 'gene')
+SCVI_ONLY_DISPERSIONS = ('gene-label', 'gene-cell')
 # The losses of PIANO mode's training epochs, which early stopping can monitor (PIANO's early_stopping_monitor)
 LOSS_KEYS = ('total', 'elbo', 'nll', 'kld', 'adv', 'ref')
 # The losses the model classes' PIANO early stopping can monitor, by early_stopping_monitor's name, mapped to the
@@ -138,12 +148,14 @@ def canonical_memory_mode(memory_mode):
 
 def canonical_dispersion(dispersion):
     """
-    Return the canonical (lowercase) spelling of a dispersion given in any case ('Gene' gives 'gene'), raising for one
-    EtudeSCVI does not have (NotImplementedError for scvi-tools' others, ValueError otherwise).
+    Return the canonical (lowercase) spelling of a dispersion given in any case ('Gene' gives 'gene').
+
+    scvi-tools' other dispersions raise NotImplementedError, and any other value a ValueError.
     """
-    if not isinstance(dispersion, str):
-        raise ValueError(f'dispersion must be one of {EtudeSCVI.DISPERSIONS} (in any case), not {dispersion!r}')
-    EtudeSCVI._check_dispersion(dispersion.lower())
+    if isinstance(dispersion, str) and dispersion.lower() in SCVI_ONLY_DISPERSIONS:
+        raise NotImplementedError(f"dispersion={dispersion.lower()!r} is not supported yet: use one of {DISPERSIONS}")
+    if not isinstance(dispersion, str) or dispersion.lower() not in DISPERSIONS:
+        raise ValueError(f'dispersion must be one of {DISPERSIONS} (in any case), not {dispersion!r}')
     return dispersion.lower()
 
 
@@ -157,12 +169,18 @@ def canonical_parameterization(parameterization):
     return parameterization.lower()
 
 
-def canonical_distribution(distribution):
-    """Return the canonical (lowercase) spelling of a count distribution, raising for one the models do not have."""
-    distribution = distribution.lower()
-    if distribution not in ('nb', 'zinb'):
-        raise NotImplementedError('ERROR: Only NB and ZINB distributions are currently supported')
-    return distribution
+def canonical_distribution(name, value):
+    """
+    Return the canonical (lowercase) spelling of a count distribution given in any case ('NB' gives 'nb').
+
+    scvi-tools' other likelihoods ('poisson', 'normal') raise NotImplementedError, and any other value a ValueError.
+    Both errors show name (the argument as typed) and the distributions piano has.
+    """
+    if isinstance(value, str) and value.lower() in SCVI_ONLY_DISTRIBUTIONS:
+        raise NotImplementedError(f"{name}={value!r} is not supported yet: use 'nb' or 'zinb'")
+    if not isinstance(value, str) or value.lower() not in DISTRIBUTIONS:
+        raise ValueError(f"{name} must be 'nb' or 'zinb' (in any case), not {value!r}")
+    return value.lower()
 
 
 def canonical_matmul_precision(matmul_precision):
@@ -172,14 +190,16 @@ def canonical_matmul_precision(matmul_precision):
     return matmul_precision.lower()
 
 
-def canonical_early_stopping_metric(early_stopping_metric):
+def check_early_stopping_metric(metric):
     """
-    Return the canonical (lowercase) name of an early stopping metric given in any case ('REF' gives 'ref').
-    An unknown name raises here, before training, rather than after a whole epoch.
+    Raise a RuntimeError unless metric is one of the training plan's losses (LOSS_KEYS), which its early stopping reads.
+
+    The model classes translate early_stopping_monitor into this name, so an unknown one is a bug in piano; it raises
+    when the training plan is built, rather than after a whole epoch.
     """
-    if not isinstance(early_stopping_metric, str) or early_stopping_metric.lower() not in LOSS_KEYS:
-        raise ValueError(f"early_stopping_metric must be one of {LOSS_KEYS} (in any case), not '{early_stopping_metric}'")
-    return early_stopping_metric.lower()
+    if metric not in LOSS_KEYS:
+        raise RuntimeError(f"The training plan's early stopping metric must be one of {LOSS_KEYS}, not {metric!r}: "
+                           "this is a bug in piano, please report it")
 
 
 def check_exact_needs_scvi_mode(mode, exact):
@@ -189,7 +209,7 @@ def check_exact_needs_scvi_mode(mode, exact):
                          "leave exact=False")
 
 
-def check_layer_memory_mode(layer, memory_mode):
+def validate_layer_fits_memory_mode(layer, memory_mode):
     """Raise if memory_mode cannot read counts from layer: backed mode reads them from X on disk."""
     if layer is not None and memory_mode == 'backed':
         raise ValueError(
@@ -198,7 +218,7 @@ def check_layer_memory_mode(layer, memory_mode):
         )
 
 
-def check_sparse_continuous_covariate_keys(sparse_continuous_covariate_keys, memory_mode):
+def validate_sparse_covariates_fit_memory_mode(sparse_continuous_covariate_keys, memory_mode):
     """
     Raise an error if sparse continuous covariates are used in a memory mode other than SparseCPU.
 
@@ -210,6 +230,12 @@ def check_sparse_continuous_covariate_keys(sparse_continuous_covariate_keys, mem
             f"sparse_continuous_covariate_keys is only supported in SparseCPU memory mode, not in {memory_mode} mode: "
             "use memory_mode='SparseCPU', or leave sparse_continuous_covariate_keys empty"
         )
+
+
+def validate_column_name(name, value):
+    """Raise a ValueError naming name unless value is the name of an obs column (a str), or None for none."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{name} must be the name of an obs column (a str) or None, not {value!r}")
 
 
 def _check_layer_name(layer):
@@ -234,37 +260,83 @@ def _check_num_workers(num_workers, memory_mode):
         )
 
 
-def _check_decoder_dropout_rate(decoder_dropout_rate):
-    """Raise unless decoder_dropout_rate is None (same as dropout_rate) or a dropout probability in [0, 1]."""
-    if decoder_dropout_rate is None:
-        return
-    # bool is a subclass of int, but True is not a probability; NaN fails both comparisons
-    is_number = isinstance(decoder_dropout_rate, numbers.Real) and not isinstance(decoder_dropout_rate, bool)
-    if not is_number or not 0 <= decoder_dropout_rate <= 1:
-        raise ValueError(
-            f"decoder_dropout_rate must be None or a number in [0, 1], not {decoder_dropout_rate!r}: "
-            "use None for the decoder to use dropout_rate too"
-        )
-
-
-def _check_max_epochs(max_epochs):
-    """Raise an error if training would run no epochs, which leaves no trained weights to save."""
-    if max_epochs < 1:
-        raise ValueError(f"max_epochs must be at least 1, not {max_epochs}")
-
-
-def _check_annealing_epochs(name, n_epochs):
-    """
-    Raise an error for a negative number of annealing epochs, given as the setting name; 0 means no annealing (maximum
-    weight from the start).
-    """
-    if n_epochs < 0:
-        raise ValueError(f"{name} must be 0 (no annealing) or more, not {n_epochs}")
-
-
 def is_integer(value):
     """Return True if value is an integer (Python's or numpy's), not a bool (which Python counts as an integer)."""
     return isinstance(value, numbers.Integral) and not isinstance(value, (bool, np.bool_))
+
+
+def is_number(value):
+    """
+    Return True if value is a real number: an int, a float, or a numpy integer or floating scalar.
+
+    Bools (also numpy's) are no numbers here, although Python counts True as 1. Other number types, such as
+    fractions.Fraction, are refused too, as a saved model could not hold them.
+    """
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_))
+
+
+def validate_number(name, value, *, above=None, at_least=None, below=None, at_most=None, allow_none=False):
+    """
+    Raise a ValueError naming name unless value is a finite number within the bounds given.
+
+    above and at_least are lower bounds that value must exceed or reach, and below and at_most upper bounds it must
+    stay under or reach at most. numpy's numbers and ints are taken. With allow_none, None is taken too, as the
+    setting's default. One message, which states the bounds, serves every value refused, so it always names the fix.
+    """
+    if value is None and allow_none:
+        return
+    # NaN and the infinities are numbers but not finite ones; the bounds are compared only for a finite number
+    fits = is_number(value) and math.isfinite(value) and (
+        (above is None or value > above) and (at_least is None or value >= at_least)
+        and (below is None or value < below) and (at_most is None or value <= at_most))
+    if not fits:
+        raise ValueError(f"{name} must be {_shown_bounds(above, at_least, below, at_most)}, not {value!r}")
+
+
+def _shown_bounds(above, at_least, below, at_most):
+    """
+    Return the text of validate_number's bounds in a message, such as 'a number in [0, 1)' (an interval is finite),
+    'a finite number above 0', 'a finite number of at least 0' or, without bounds, 'a finite number'.
+    """
+    has_lower = at_least is not None or above is not None
+    has_upper = below is not None or at_most is not None
+    if has_lower and has_upper:
+        lower = f'[{at_least}' if at_least is not None else f'({above}'
+        upper = f'{below})' if below is not None else f'{at_most}]'
+        return f'a number in {lower}, {upper}'
+
+    # One bound or none
+    if at_least is not None:
+        return f'a finite number of at least {at_least}'
+    if above is not None:
+        return f'a finite number above {above}'
+    if below is not None:
+        return f'a finite number below {below}'
+    if at_most is not None:
+        return f'a finite number of at most {at_most}'
+    return 'a finite number'
+
+
+def _shown_integer(value):
+    """Return the text of the integer value in a message, with the largest seed written as 2**32 - 1."""
+    return '2**32 - 1' if value == MAX_SEED else str(value)
+
+
+def validate_integer(name, value, minimum, maximum=None, allow_none=False):
+    """
+    Raise a ValueError naming name unless value is an integer from minimum up to maximum (None: no maximum).
+
+    numpy's integers are taken. Floats are refused, even whole ones, as are bools. With allow_none, None is taken too,
+    as the setting's default.
+    """
+    if value is None and allow_none:
+        return
+    if maximum is not None and not (is_integer(value) and minimum <= value <= maximum):
+        raise ValueError(f"{name} must be an integer from {minimum} to {_shown_integer(maximum)}, not {value!r}")
+    if not is_integer(value):
+        raise ValueError(f"{name} must be an integer, not {value!r}")
+    if value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}, not {value!r}")
 
 
 def _check_checkpoint_epochs(checkpoint_epochs, max_epochs):
@@ -293,9 +365,16 @@ def _check_checkpoint_epochs(checkpoint_epochs, max_epochs):
         raise ValueError(f"checkpoint_epochs must not repeat an epoch: {shown!r}")
 
 
-def check_is_bool(name, value):
-    """Raise if the setting name is not a bool (e.g. the string 'False', which would count as true)."""
-    if not isinstance(value, bool):
+def validate_bool(name, value, allow_none=False):
+    """
+    Raise a ValueError naming name unless value is True or False.
+
+    numpy's bools are taken. Other values are refused, such as the str 'False', which would count as true, or 0 and 1.
+    With allow_none, None is taken too, as the setting's default.
+    """
+    if value is None and allow_none:
+        return
+    if not isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} must be True or False, not {value!r}")
 
 
@@ -309,22 +388,23 @@ def _check_checkpoint_epochs_have_outdir(outdir, checkpoint_epochs):
 
 
 def _check_exact_random_seed(random_seed):
-    """Raise unless random_seed is a seed scvi-tools accepts (scvi.settings.seed): an integer from 0 to 2**32 - 1."""
-    if not is_integer(random_seed) or not 0 <= random_seed < 2**32:
-        raise ValueError(f"exact=True reproduces a seeded scvi-tools run, so random_seed must be an integer from 0 to "
-                         f"2**32 - 1 (scvi.settings.seed), not {random_seed!r}")
+    """Raise a ValueError for random_seed=None, since exact scVI mode reproduces a seeded scvi-tools run."""
+    # The model classes turn None into piano.settings.seed, but a Config built directly keeps it. Exact training would
+    # then skip the reseeding (reseed_for_training), split the cells with an unseeded generator (scvi_split) and seed
+    # the CUDA generator with None (exact_random_state), so it would match no scvi-tools run, which always has a seed
+    if random_seed is None:
+        raise ValueError("exact=True reproduces a seeded scvi-tools run, so it needs a random_seed: give an integer "
+                         "from 0 to 2**32 - 1")
 
 
 def _is_train_fraction(train_size):
     """
-    Return True if train_size is a number above 0 and at most 1. Only int, float and numpy integer and floating scalars
-    count as numbers: bools (also numpy's) are refused, unlike in scvi-tools, which reads True as 1.0, and so are other
-    number types (e.g. fractions.Fraction), which a saved model could not load.
+    Return True if train_size is a number (is_number) above 0 and at most 1.
+
+    Bools are refused, unlike in scvi-tools, which reads True as 1.0.
     """
-    # bool is a subclass of int; np.bool_ is not a numpy integer
-    is_number = isinstance(train_size, (int, float, np.integer, np.floating)) and not isinstance(train_size, bool)
     # NaN fails the comparison too
-    return is_number and 0 < train_size <= 1
+    return is_number(train_size) and 0 < train_size <= 1
 
 
 def _check_scvi_train_size(train_size):
@@ -354,30 +434,260 @@ def _check_scvi_fixed_settings(group):
             )
 
 
+def _check_listed_once(name, keys, kind):
+    """
+    Raise a ValueError naming the first key that keys lists more than once; name is the setting or argument as typed.
+
+    Each covariate enters the model once, so a repetition is refused rather than resolved silently. kind names what a
+    key is ('column', or a sparse covariate's pair) in the message.
+    """
+    seen = set()
+    for key in keys:
+        if key in seen:
+            raise ValueError(f"{name} lists {key!r} more than once: list each {kind} once")
+        seen.add(key)
+
+
+def canonical_covariate_keys(name, keys):
+    """
+    Return the covariate keys as a tuple of builtin str, and () for None.
+
+    keys is a list, tuple, pandas Index or one-dimensional numpy array of column names. A bare str raises a ValueError
+    that names the list it should be, since it would be read as one column per character. Keys that are not str raise
+    too, and so does a key listed twice. The messages name name (the setting or argument as typed).
+    """
+    if keys is None:
+        return ()
+    if isinstance(keys, str):
+        raise ValueError(f"{name} must be a list of column names, such as [{keys!r}], not the str {keys!r}")
+    is_list_like = isinstance(keys, (list, tuple, pd.Index)) or (isinstance(keys, np.ndarray) and keys.ndim == 1)
+    if not is_list_like:
+        raise ValueError(f"{name} must be a list of column names (str), not {keys!r}")
+    for key in keys:
+        if not isinstance(key, str):
+            raise ValueError(f"{name} must hold column names (str), not {key!r}")
+    # numpy's str elements become builtin str
+    keys = tuple(str(key) for key in keys)
+    _check_listed_once(name, keys, 'column')
+    return keys
+
+
+def canonical_sparse_covariate_pairs(name, pairs):
+    """
+    Return the sparse continuous covariate keys as a tuple of (category column, value column) tuples, and () for None.
+
+    pairs is a list or tuple of pairs, each a list or tuple of two column names (str). Other values, and a pair listed
+    twice, raise a ValueError naming the setting name.
+    """
+    if pairs is None:
+        return ()
+    message = (f"{name} must be a list of (category column, value column) pairs, such as [('cell_type', 'score')], "
+               f"not {pairs!r}")
+    if not isinstance(pairs, (list, tuple)):
+        raise ValueError(message)
+    for pair in pairs:
+        is_pair = isinstance(pair, (list, tuple)) and len(pair) == 2
+        if not is_pair or not all(isinstance(key, str) for key in pair):
+            raise ValueError(message)
+    pairs = tuple((str(category), str(value)) for category, value in pairs)
+    _check_listed_once(name, pairs, '(category column, value column) pair')
+    return pairs
+
+
+def check_covariate_kinds(batch_key, categorical_keys, continuous_keys, sparse_pairs, flag_prefix=''):
+    """
+    Raise a ValueError naming the first column given both as a categorical covariate and as a continuous one.
+
+    The categorical columns are batch_key (None: none) and categorical_keys; the continuous ones are continuous_keys and
+    the value columns of sparse_pairs. A pair's category column only says which covariate its value belongs to, so it
+    may also be a categorical covariate. The message names the settings with flag_prefix ('--' for flags).
+    """
+    # Each continuous column with the setting that first lists it
+    continuous = {}
+    for key in continuous_keys:
+        continuous.setdefault(key, 'continuous_covariate_keys')
+    for _, value_column in sparse_pairs:
+        continuous.setdefault(value_column, "sparse_continuous_covariate_keys (as a pair's value column)")
+
+    categorical = [] if batch_key is None else [('batch_key', batch_key)]
+    categorical += [('categorical_covariate_keys', key) for key in categorical_keys]
+    for name, column in categorical:
+        if column in continuous:
+            raise ValueError(f"{flag_prefix}{name} and {flag_prefix}{continuous[column]} both name {column!r}: list it "
+                             "as one kind of covariate only, categorical or continuous")
+
+
+def canonical_output_folder(name, folder):
+    """
+    Return the folder for training files as a str, with a leading '~' expanded to the home folder, and None for None.
+
+    folder is a str or an os.PathLike, such as a pathlib.Path; None writes no files. The empty str and other values
+    raise a ValueError naming name.
+    """
+    if folder is None:
+        return None
+    if not isinstance(folder, (str, os.PathLike)):
+        raise ValueError(f"{name} must be a folder (a str or a path) or None, not {folder!r}")
+    folder = os.fspath(folder)
+    if folder == '':
+        raise ValueError(f"{name} must be a folder or None, not '': give a folder for the files, or None to write none")
+    return os.path.expanduser(folder)
+
+
+# ---------------------------------------------------------------------------
+# The value rules of each group's settings, by field name. Each rule takes the name its message shows and the value,
+# and raises for a value the setting cannot take. A group checks its own values first, before any rule that reads them
+# (_validate_values); the model classes check the arguments a user types against the same rules, under the typed names
+# (validate_setting)
+# ---------------------------------------------------------------------------
+MODEL_VALUE_RULES = {
+    'exact': validate_bool,
+    # The network's size: None until build_config fills in the mode's default
+    'n_hidden': functools.partial(validate_integer, minimum=1, allow_none=True),
+    'n_layers': functools.partial(validate_integer, minimum=1, allow_none=True),
+    'latent_size': functools.partial(validate_integer, minimum=1, allow_none=True),
+    # Dropout probabilities: 1 would drop every unit
+    'dropout_rate': functools.partial(validate_number, at_least=0, below=1),
+    'decoder_dropout_rate': functools.partial(validate_number, at_least=0, below=1),
+    # The network's numerical constants, None until build_config fills in the mode's default. Batch normalization's
+    # term added to the variance, and epsilon (the floor of PIANO's posterior standard deviation, added to scVI's
+    # posterior variance): 0 could divide by zero
+    'batchnorm_eps': functools.partial(validate_number, above=0, allow_none=True),
+    'epsilon': functools.partial(validate_number, above=0, allow_none=True),
+    # The share of each minibatch in batch normalization's running statistics: torch takes any float (None, a
+    # cumulative average, is not offered), but only [0, 1] mixes the old and new statistics
+    'batchnorm_momentum': functools.partial(validate_number, at_least=0, at_most=1, allow_none=True),
+    # None until build_config fills in the mode's default
+    'adversarial': functools.partial(validate_bool, allow_none=True),
+}
+DATA_VALUE_RULES = {
+    'batch_key': validate_column_name,
+    'copy_adata': validate_bool, 'shuffle': validate_bool, 'drop_last': validate_bool,
+    'num_workers': functools.partial(validate_integer, minimum=0),
+    # None: no stratified sampling
+    'samples_per_class': functools.partial(validate_integer, minimum=1, allow_none=True),
+}
+TRAINING_VALUE_RULES = {
+    'max_epochs': functools.partial(validate_integer, minimum=1),
+    'batch_size': functools.partial(validate_integer, minimum=1),
+    # 0: no warm-up, the maximum weight from the start. The adversary's is None in scVI mode, which has no adversary
+    'n_annealing_epochs': functools.partial(validate_integer, minimum=0),
+    'n_adv_annealing_epochs': functools.partial(validate_integer, minimum=0, allow_none=True),
+    'patience': functools.partial(validate_integer, minimum=0),
+    'lr': functools.partial(validate_number, above=0),
+    'weight_decay': functools.partial(validate_number, at_least=0),
+    'min_kld_weight': functools.partial(validate_number, at_least=0),
+    'max_kld_weight': functools.partial(validate_number, at_least=0),
+    'min_adv_weight': functools.partial(validate_number, at_least=0),
+    'max_adv_weight': functools.partial(validate_number, at_least=0),
+    'min_delta': functools.partial(validate_number, at_least=0),
+    # A seed numpy's legacy generator and scvi-tools take; None until the model classes resolve it
+    'random_seed': functools.partial(validate_integer, minimum=0, maximum=MAX_SEED, allow_none=True),
+    'early_stopping': validate_bool,
+    # None: the mode's default (compile_model) or False (deterministic)
+    'compile_model': functools.partial(validate_bool, allow_none=True),
+    'deterministic': functools.partial(validate_bool, allow_none=True),
+}
+OUTPUT_VALUE_RULES = {
+    'print_epoch_lines': validate_bool, 'show_minibatch_progress': validate_bool, 'print_notes': validate_bool,
+}
+# The rules that also give a setting's canonical value, which the group stores (_store_canonical_group_values)
+MODEL_CANONICAL_RULES = {'distribution': canonical_distribution}
+DATA_CANONICAL_RULES = {
+    'categorical_covariate_keys': canonical_covariate_keys, 'continuous_covariate_keys': canonical_covariate_keys,
+    'sparse_continuous_covariate_keys': canonical_sparse_covariate_pairs,
+}
+OUTPUT_CANONICAL_RULES = {'outdir': canonical_output_folder}
+# The settings whose rule is validate_number, which hold a float
+NUMBER_SETTINGS = tuple(name for rules in (MODEL_VALUE_RULES, TRAINING_VALUE_RULES) for name, rule in rules.items()
+                        if getattr(rule, 'func', None) is validate_number)
+VALUE_RULES = {
+    **MODEL_VALUE_RULES, **MODEL_CANONICAL_RULES, **DATA_VALUE_RULES, **DATA_CANONICAL_RULES, **TRAINING_VALUE_RULES,
+    **OUTPUT_VALUE_RULES, **OUTPUT_CANONICAL_RULES,
+}
+
+
+def validate_setting(setting, value, shown_name):
+    """
+    Raise if value breaks the value rule of the setting (VALUE_RULES), naming the setting shown_name.
+
+    shown_name is the name the user typed, such as a model class's argument. A setting without a value rule passes.
+    """
+    if setting in VALUE_RULES:
+        VALUE_RULES[setting](shown_name, value)
+
+
+# The weights that warm up from a minimum to a maximum, as the settings (minimum, maximum)
+WARMED_UP_WEIGHTS = (('min_kld_weight', 'max_kld_weight'), ('min_adv_weight', 'max_adv_weight'))
+
+
+def falling_weight_texts(training, settings, shown_weight):
+    """
+    Return the warning texts for the warmed-up weights of training that settings set to fall over their warm-up.
+
+    settings are the settings that a call (build_config, Config.replace, train()) sets: it warns only about the weights
+    it sets. A weight falls when its minimum is above its maximum, which is taken but rarely meant.
+    shown_weight(setting, value) is how a text shows each setting, by the name the caller takes it under.
+    """
+    texts = []
+    for minimum, maximum in WARMED_UP_WEIGHTS:
+        low, high = getattr(training, minimum), getattr(training, maximum)
+        if (minimum in settings or maximum in settings) and low > high:
+            texts.append(f"{shown_weight(minimum, low)} is above {shown_weight(maximum, high)}: the weight falls from "
+                         "the first to the second over its warm-up; give a minimum at most the maximum for a weight "
+                         "that rises or stays the same")
+    return texts
+
+
+def shown_weight(setting, value, marked, mark, shown_names=MappingProxyType({})):
+    """
+    Return 'name=value' for a weight setting in falling_weight_texts, followed by ' (mark)' if setting is in marked.
+
+    The name is shown_names' for the setting, or the setting's own. marked are the settings the call did not give, such
+    as those left at their defaults.
+    """
+    name = shown_names.get(setting, setting)
+    return f"{name}={value!r}{f' ({mark})' if setting in marked else ''}"
+
+
+def _validate_values(group, rules):
+    """Raise for the first field of the settings group whose value breaks its rule in rules, naming the field."""
+    for name, rule in rules.items():
+        rule(name, getattr(group, name))
+
+
+def _store_canonical_group_values(group, canonical_rules):
+    """
+    Set each field of the frozen settings group named in canonical_rules to the canonical value its rule gives.
+
+    A rule raises, naming the field, for a value the setting cannot take.
+    """
+    for name, canonical in canonical_rules.items():
+        object.__setattr__(group, name, canonical(name, getattr(group, name)))
+
+
 # ---------------------------------------------------------------------------
 # Builtin values: what a group stores, so saved settings hold plain Python values
 # ---------------------------------------------------------------------------
-def _as_builtin(value):
-    """value with numpy scalars as Python's (np.int64(3) gives 3, np.float32 a float, np.bool_ a bool)."""
+def _as_builtin(name, value):
+    """
+    Return value with numpy scalars as Python's (np.int64(3) gives 3, np.float32 a float, np.bool_ a bool).
+
+    The number setting name (NUMBER_SETTINGS) holds a float, also when given an int.
+    """
+    if name in NUMBER_SETTINGS and value is not None:
+        return float(value)
     return value.item() if isinstance(value, np.generic) else value
 
 
-def _as_tuple(values):
-    """A list (or tuple) of values as a tuple, its numpy scalars and inner lists (pairs) as builtins; None stays None."""
-    if values is None:
-        return None
-    return tuple(_as_tuple(value) if isinstance(value, (list, tuple)) else _as_builtin(value) for value in values)
-
-
-def _store_builtins(group, tuple_fields=()):
+def _store_builtins(group):
     """
-    Set each field of the frozen group to its builtin value (_as_builtin), the fields named in tuple_fields to tuples
-    (_as_tuple). object.__setattr__ is the documented way for a frozen dataclass to set its own fields in __post_init__.
+    Set each field of the frozen group to its builtin value (_as_builtin).
+
+    object.__setattr__ is the documented way for a frozen dataclass to set its own fields in __post_init__.
     """
     for group_field in dataclasses.fields(group):
-        value = getattr(group, group_field.name)
-        stored = _as_tuple(value) if group_field.name in tuple_fields else _as_builtin(value)
-        object.__setattr__(group, group_field.name, stored)
+        object.__setattr__(group, group_field.name, _as_builtin(group_field.name, getattr(group, group_field.name)))
 
 
 # ---------------------------------------------------------------------------
@@ -403,18 +713,18 @@ class ModelConfig:
     batchnorm_momentum: float
     epsilon: float
     # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): scVI mode requires their defaults
-    decoder_dropout_rate: float | None = 0.0
+    decoder_dropout_rate: float = 0.0
 
     def __post_init__(self):
         object.__setattr__(self, 'mode', canonical_mode(self.mode))
+        _validate_values(self, MODEL_VALUE_RULES)
+        _store_canonical_group_values(self, MODEL_CANONICAL_RULES)
         check_exact_needs_scvi_mode(self.mode, self.exact)
         # The mode's rules first, as they name the mode: a value another mode takes gets the mode's message
         if self.mode == 'piano':
             self._check_piano_settings()
         else:
             self._check_scvi_settings()
-        _check_decoder_dropout_rate(self.decoder_dropout_rate)
-        object.__setattr__(self, 'distribution', canonical_distribution(self.distribution))
         object.__setattr__(self, 'parameterization', canonical_parameterization(self.parameterization))
         object.__setattr__(self, 'dispersion', canonical_dispersion(self.dispersion))
         _store_builtins(self)
@@ -459,14 +769,13 @@ class DataConfig:
 
     def __post_init__(self):
         object.__setattr__(self, 'memory_mode', canonical_memory_mode(self.memory_mode))
+        _validate_values(self, DATA_VALUE_RULES)
+        # The covariate keys as tuples (None, no covariates, as an empty one) before anything reads them
+        _store_canonical_group_values(self, DATA_CANONICAL_RULES)
         _check_layer_name(self.layer)
-        check_layer_memory_mode(self.layer, self.memory_mode)
+        validate_layer_fits_memory_mode(self.layer, self.memory_mode)
         _check_num_workers(self.num_workers, self.memory_mode)
-        # None (no covariates) is stored as an empty tuple
-        for name in ('categorical_covariate_keys', 'continuous_covariate_keys', 'sparse_continuous_covariate_keys'):
-            object.__setattr__(self, name, getattr(self, name) or ())
-        _store_builtins(self, tuple_fields=(
-            'categorical_covariate_keys', 'continuous_covariate_keys', 'sparse_continuous_covariate_keys'))
+        _store_builtins(self)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -498,11 +807,10 @@ class TrainingConfig:
     early_stopping_monitor: str | None = None
 
     def __post_init__(self):
+        _validate_values(self, TRAINING_VALUE_RULES)
         # None means not requested, the same as False, and is stored as False
         if self.deterministic is None:
             object.__setattr__(self, 'deterministic', False)
-        _check_max_epochs(self.max_epochs)
-        _check_annealing_epochs('n_annealing_epochs', self.n_annealing_epochs)
         object.__setattr__(self, 'matmul_precision', canonical_matmul_precision(self.matmul_precision))
         _store_builtins(self)
 
@@ -528,10 +836,8 @@ class OutputConfig:
     print_notes: bool = True
 
     def __post_init__(self):
-        for name in ('print_epoch_lines', 'show_minibatch_progress', 'print_notes'):
-            check_is_bool(name, getattr(self, name))
-        if self.outdir is not None:
-            object.__setattr__(self, 'outdir', os.fspath(self.outdir))
+        _validate_values(self, OUTPUT_VALUE_RULES)
+        _store_canonical_group_values(self, OUTPUT_CANONICAL_RULES)
         _store_builtins(self)
 
 
@@ -561,10 +867,20 @@ class Config:
         if self.model.exact:
             self._check_exact_settings()
         self._check_stratified_sampling()
-        check_sparse_continuous_covariate_keys(self.data.sparse_continuous_covariate_keys, self.data.memory_mode)
+        self._check_covariate_kinds()
+        validate_sparse_covariates_fit_memory_mode(self.data.sparse_continuous_covariate_keys, self.data.memory_mode)
         _check_checkpoint_epochs(self.output.checkpoint_epochs, self.training.max_epochs)
         _check_checkpoint_epochs_have_outdir(self.output.outdir, self.output.checkpoint_epochs)
         self._store_canonical_values()
+
+    def _check_covariate_kinds(self):
+        """Raise for a column given both as a categorical and as a continuous covariate (check_covariate_kinds)."""
+        data = self.data
+        # batch_key is the batch, a categorical covariate, only in scVI mode; in PIANO mode it has no effect (noted at
+        # creation), as PIANO's own batch is among the categorical covariates
+        batch_key = data.batch_key if self.model.mode == 'scvi' else None
+        check_covariate_kinds(batch_key, data.categorical_covariate_keys, data.continuous_covariate_keys,
+                              data.sparse_continuous_covariate_keys)
 
     def _check_scvi_settings(self):
         """
@@ -590,9 +906,8 @@ class Config:
         _check_scvi_fixed_settings(self.training)
 
     def _check_piano_settings(self):
-        """Raise for a train_size, which PIANO mode cannot apply, and a negative adversary warm-up."""
+        """Raise for a train_size, which PIANO mode cannot apply."""
         _check_piano_train_size(self.training.train_size)
-        _check_annealing_epochs('n_adv_annealing_epochs', self.training.n_adv_annealing_epochs)
 
     def _check_exact_settings(self):
         """Raise for settings that exact scVI mode cannot honor (it reproduces a seeded, uncompiled scvi-tools run)."""
@@ -647,6 +962,22 @@ class Config:
         """
         A new Config with the settings named by changes (any field of any group) changed, checked as at creation.
         Raises TypeError for an unknown name; a check that raises leaves this Config as it was (it is frozen).
+
+        Once every check has passed, it warns for a weight that changes sets to fall over its warm-up (a minimum above
+        its maximum; falling_weight_texts), marking the one it leaves unchanged.
+        """
+        config = self.replace_quietly(**changes)
+        unchanged = {setting for pair in WARMED_UP_WEIGHTS for setting in pair if setting not in changes}
+        for text in falling_weight_texts(config.training, changes,
+                                         functools.partial(shown_weight, marked=unchanged, mark='unchanged')):
+            warn(text)
+        return config
+
+    def replace_quietly(self, **changes):
+        """
+        A new Config as replace() gives, without its warning about falling weights.
+
+        For a caller that warns once its own later checks have passed, such as train(), so that it warns once.
         """
         changes_by_group = {group: {} for group in GROUPS}
         for name, value in changes.items():
@@ -667,12 +998,16 @@ class Config:
         return Config(**{group: cls(**values[group]) for group, cls in GROUPS.items()})
 
 
+def is_setting(name):
+    """Return True if a settings group holds the setting name."""
+    return any(name in cls.__dataclass_fields__ for cls in GROUPS.values())
+
+
 def _group_of(name):
     """The group (Config's field name) that holds the setting name, raising TypeError for an unknown name."""
-    for group, cls in GROUPS.items():
-        if name in cls.__dataclass_fields__:
-            return group
-    raise TypeError(f"Config.replace() got an unexpected setting {name!r}")
+    if not is_setting(name):
+        raise TypeError(f"Config.replace() got an unexpected setting {name!r}")
+    return next(group for group, cls in GROUPS.items() if name in cls.__dataclass_fields__)
 
 
 # ---------------------------------------------------------------------------
@@ -688,6 +1023,17 @@ def implementation_name(model_config):
 def _group_arguments(cls, arguments):
     """The arguments that are fields of the settings group cls."""
     return {name: value for name, value in arguments.items() if name in cls.__dataclass_fields__}
+
+
+def _check_known_settings(arguments):
+    """
+    Raise a TypeError for the first name in arguments that no settings group holds, as Config.replace does.
+
+    build_config would otherwise drop it, and build the model without it.
+    """
+    for name in arguments:
+        if not is_setting(name):
+            raise TypeError(f"build_config() got an unexpected setting {name!r}")
 
 
 def _scvi_default_max_epochs(n_cells):
@@ -708,9 +1054,11 @@ def build_config(n_cells, **arguments):
     Settings left as None take the implementation's defaults (DEFAULTS_BY_IMPLEMENTATION); in scVI mode max_epochs comes
     from n_cells (scvi_max_epochs). adversarial is turned off without categorical covariates, where it has no effect.
     The notes are the warnings that must be given once, at creation (the caller warns them after its AnnData checks):
-    batch_key unused in PIANO mode, scVI's 1-epoch default, adversarial turned off, and stratify_column without
-    samples_per_class.
+    batch_key unused in PIANO mode, scVI's 1-epoch default, adversarial turned off, stratify_column without
+    samples_per_class, and a weight that falls over its warm-up (falling_weight_texts). A name that no settings group
+    holds raises a TypeError, as in Config.replace.
     """
+    _check_known_settings(arguments)
     # The network's settings first: they name the implementation, whose defaults fill in the others
     model = ModelConfig(**_group_arguments(ModelConfig, arguments))
     defaults = DEFAULTS_BY_IMPLEMENTATION[implementation_name(model)]
@@ -722,8 +1070,9 @@ def build_config(n_cells, **arguments):
     if model.mode == 'scvi' and filled['max_epochs'] is None:
         filled['max_epochs'], epoch_notes = _scvi_default_max_epochs(n_cells)
         notes.extend(epoch_notes)
-    has_categorical_covariates = bool(filled['categorical_covariate_keys']) or (
-        model.mode == 'scvi' and filled['batch_key'] is not None)
+    # The keys as their tuple, as DataConfig holds them: a pandas Index or numpy array has no truth value
+    categorical_keys = canonical_covariate_keys('categorical_covariate_keys', filled['categorical_covariate_keys'])
+    has_categorical_covariates = len(categorical_keys) > 0 or (model.mode == 'scvi' and filled['batch_key'] is not None)
     if filled['adversarial'] and not has_categorical_covariates:
         notes.append("adversarial=True has no effect without categorical_covariate_keys, so adversarial training is "
                      "turned off")
@@ -733,6 +1082,10 @@ def build_config(n_cells, **arguments):
     if config.data.stratify_column is not None and config.data.samples_per_class is None:
         notes.append(f"stratify_column '{config.data.stratify_column}' is set but samples_per_class is None, so training "
                      "uses all cells without stratification")
+    # The weights not given, or given as None, took the mode's defaults or their fields' defaults
+    defaulted = {name for pair in WARMED_UP_WEIGHTS for name in pair if arguments.get(name) is None}
+    notes.extend(falling_weight_texts(config.training, arguments,
+                                      functools.partial(shown_weight, marked=defaulted, mark='the default')))
     return config, tuple(notes)
 
 

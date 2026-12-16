@@ -40,7 +40,7 @@ import torch
 from torch.cuda import nvtx
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 
-from piano.core.config import LOSS_KEYS, canonical_early_stopping_metric
+from piano.core.config import LOSS_KEYS, check_early_stopping_metric
 from piano.core.random_state import exact_random_state
 from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_split
 from piano.core.torch_settings import scvi_tools_backend_settings
@@ -194,7 +194,8 @@ class PianoTrainingPlan(TrainingPlan):
 
     def __init__(self, run, early_stopping_metric):
         super().__init__(run, early_stopping_metric)
-        self.early_stopping_metric = canonical_early_stopping_metric(early_stopping_metric)
+        check_early_stopping_metric(early_stopping_metric)
+        self.early_stopping_metric = early_stopping_metric
         device = run.device
         # Each minibatch's weights, filled in place on the training device (no new tensor per minibatch)
         self._kld_weight = torch.zeros((), dtype=torch.float32, device=device)

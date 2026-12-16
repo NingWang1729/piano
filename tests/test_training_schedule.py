@@ -170,6 +170,6 @@ def test_training_without_annealing_uses_maximum_weights(capsys):
 def test_negative_annealing_epochs_raise_before_training():
     # Previously accepted silently, giving weights outside the range from min to max weight
     model = make_model(make_adata())
-    with pytest.raises(ValueError, match='n_annealing_epochs must be 0'):
+    with pytest.raises(ValueError, match='n_epochs_kl_warmup must be'):
         model.train(max_epochs=1, batch_size=32, accelerator='cpu', plan_kwargs={'n_epochs_kl_warmup': -1})
     assert not model.is_trained

@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from piano.utils.covariates import encode_categorical_covariates
+from piano.utils.covariates import encode_categorical_covariates, encode_continuous_covariates
 
 # Columns of each kind a categorical covariate can be; the labels are str() of their values (see covariates.py)
 COLUMNS = {
@@ -55,3 +55,20 @@ def test_encoding_gives_string_labels_in_sorted_order_without_warnings(kind):
     assert all(type(label) is str for label in encoding['key'])
     assert all(isinstance(code, (int, np.integer)) for code in encoding['key'].values())
     assert np.allclose(counterfactual, [1 / len(labels)] * len(labels))
+
+
+# ---------------------------------------------------------------------------
+# Covariates the obs cannot encode raise a ValueError naming them (also under python -O, which drops asserts)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('encode', [encode_categorical_covariates, encode_continuous_covariates])
+def test_covariate_missing_from_obs_raises_naming_it(encode):
+    obs_list = [pd.DataFrame({'key': [1.0, 2.0]}), pd.DataFrame({'other': [1.0, 2.0]})]
+    # The covariate and the obs that lacks it
+    with pytest.raises(ValueError, match=r"'key'.*obs\[1\]"):
+        encode(obs_list, ['key'])
+
+
+@pytest.mark.parametrize('values', [[None, np.nan], ['Unknown', None]])
+def test_categorical_covariate_without_labels_raises_naming_it(values):
+    with pytest.raises(ValueError, match="'key'"):
+        encode_categorical_covariates(pd.DataFrame({'key': values}), ['key'])

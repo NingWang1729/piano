@@ -20,8 +20,11 @@ import numpy as np
 import pandas as pd
 
 from piano._warnings import warn
+from piano.core.config import validate_bool
 from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
-from piano.model._base import _VAEModel, _settings_from_constructor_arguments
+from piano.model._base import (
+    _VAEModel, _settings_from_constructor_arguments, _validate_constructor_arguments, _with_canonical_covariate_keys,
+)
 from piano.utils.data import count_batches
 
 # The constructor arguments of scvi-tools' that only select options piano does not have, checked and left out of the
@@ -65,13 +68,14 @@ class SCVI(_VAEModel):
     :param batch_key: The batch column of obs; None: all cells in one batch.
     :param labels_key: Accepted for scvi-tools scripts; it has no effect here (warns).
     :param size_factor_key: Only None (NotImplementedError otherwise).
-    :param categorical_covariate_keys: Other categorical covariates (obs columns). 'Unknown' and missing values: no
-        label, see above.
-    :param continuous_covariate_keys: Continuous covariates (obs columns, raw values).
+    :param categorical_covariate_keys: Other categorical covariates, a list (or list-like) of obs columns, each listed
+        once. 'Unknown' and missing values: no label, see above.
+    :param continuous_covariate_keys: Continuous covariates (raw values), a list (or list-like) of obs columns, each
+        listed once and none also a categorical covariate or batch_key.
     :param n_hidden: Units per hidden layer.
     :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.
-    :param dropout_rate: Dropout of the encoder layers.
+    :param dropout_rate: Dropout of the encoder layers, a number in [0, 1).
     :param batchnorm_eps: PIANO extension: the batch normalization layers' eps, added to the variance, a number above 0;
         None (default): scvi-tools' 1e-3.
     :param batchnorm_momentum: PIANO extension: the weight of each new minibatch in the batch normalization layers'
@@ -83,8 +87,8 @@ class SCVI(_VAEModel):
         but no longer match scvi-tools.
     :param dispersion: 'gene' (one inverse dispersion per gene) or 'gene-batch' (per gene and batch); scvi-tools'
         'gene-label' and 'gene-cell' raise NotImplementedError.
-    :param distribution: The count distribution, 'zinb' or 'nb' (alias gene_likelihood); None: 'zinb'. 'poisson' and
-        'normal' raise NotImplementedError.
+    :param distribution: The count distribution, 'zinb' or 'nb' in any case (alias gene_likelihood); None: 'zinb'.
+        'poisson' and 'normal' raise NotImplementedError.
     :param use_observed_lib_size: Only True. latent_distribution: only 'normal'.
     :param exact: Train bit-identically to scvi-tools 1.4.2 (slower: uncompiled, FP32); see README, "Exact scVI mode".
     :param copy_adata: False (default): training shares the counts of adata in memory, so they must not change while
@@ -126,14 +130,16 @@ class SCVI(_VAEModel):
                  n_latent=None, gene_likelihood=None):
         # First, so that locals() holds only the arguments
         init_args = self._get_init_args(locals())
-        # Every argument but scvi-tools' options checked below, which have no setting
-        model_settings = _settings_from_constructor_arguments(
-            {name: value for name, value in init_args.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS},
-            self._setting_defaults)
-        self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution,
-                                              model_settings['distribution'])
+        # Every value first, before any rule or warning reads one
+        _validate_constructor_arguments(init_args)
+        self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution)
         if labels_key is not None:
             warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion")
+        # Every argument but scvi-tools' options checked above, which have no setting
+        arguments = _with_canonical_covariate_keys(init_args)
+        model_settings = _settings_from_constructor_arguments(
+            {name: value for name, value in arguments.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS},
+            self._setting_defaults)
         super().__init__(adata, init_args, model_settings)
         # The KL weights that scvi-tools logs into history's kl_weight entry, over all train() calls: (epoch, weight)
         # pairs, one for each epoch that holds a logged training step (scvi-tools logs the weight once every 10 steps,
@@ -142,24 +148,20 @@ class SCVI(_VAEModel):
         self._kl_weight_history_rows = []
 
     @staticmethod
-    def _check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution, distribution):
+    def _check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution):
         """
         Raise NotImplementedError for scvi-tools' model options that piano does not have, ValueError for unknown ones.
         """
         if size_factor_key is not None:
             raise NotImplementedError("size_factor_key is not supported yet: the library size is each cell's total "
                                       "count")
+        validate_bool('use_observed_lib_size', use_observed_lib_size)
         if not use_observed_lib_size:
             raise NotImplementedError("use_observed_lib_size=False is not supported yet: leave it True")
         if latent_distribution == 'ln':
             raise NotImplementedError("latent_distribution='ln' is not supported yet: use 'normal'")
         if latent_distribution != 'normal':
             raise ValueError(f"latent_distribution must be 'normal', not {latent_distribution!r}")
-        if distribution in ('poisson', 'normal'):
-            raise NotImplementedError(f"distribution (or gene_likelihood)={distribution!r} is not supported yet: use "
-                                      "'zinb' or 'nb'")
-        if distribution not in ('zinb', 'nb'):
-            raise ValueError(f"distribution (or gene_likelihood) must be 'zinb' or 'nb', not {distribution!r}")
 
     @staticmethod
     def _default_max_epochs(n_cells):

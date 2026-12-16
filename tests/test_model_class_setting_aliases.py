@@ -79,7 +79,8 @@ def named_by_field(result, alias, setting):
     """
     kind, value = result
     error_type, message = value if kind == 'raised' else (None, '')
-    if kind == 'accepted' or setting in message:
+    # The setting's name may be part of the alias (patience in early_stopping_patience), so it is looked for elsewhere
+    if kind == 'accepted' or setting in message.replace(alias, ''):
         return result
     return kind, (error_type, message.replace(alias, setting))
 
@@ -129,12 +130,11 @@ def test_constructor_refuses_a_setting_and_its_alias(name, setting):
 @pytest.mark.parametrize('value', ['poisson', 'zip'])
 @pytest.mark.parametrize('name', list(CLASSES))
 def test_unsupported_distributions_raise_alike_by_either_name(name, value):
-    errors = []
-    for argument in ('distribution', 'gene_likelihood'):
-        with pytest.raises((NotImplementedError, ValueError)) as info:
-            make_model(name, **{argument: value})
-        errors.append((type(info.value), str(info.value)))
-    assert errors[0] == errors[1]
+    # The same error, which names the argument as given
+    by_field_name = outcome(lambda: make_model(name, distribution=value))
+    by_alias = outcome(lambda: make_model(name, gene_likelihood=value))
+    assert by_field_name[0] == 'raised'
+    assert named_by_field(by_alias, 'gene_likelihood', 'distribution') == by_field_name
 
 
 # Values each name of a setting is given, valid and invalid, None included

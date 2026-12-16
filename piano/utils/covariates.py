@@ -17,6 +17,7 @@ def encode_categorical_covariates(obs_list: pd.DataFrame | Iterable[pd.DataFrame
         batch: ['A', 'B', 'C'] -> {'A': 0, 'B': 1, 'C': 2, 'Unknown': -1}
         Equivalent one hot encoding for the decoder and GLM (covariate used in covariate matrix): A: [1, 0, 0]
     Missing values (NaN, None, pd.NA) are not categories: their cells are encoded as unlabeled (categorical_labels).
+    Raises a ValueError for a key that is no column of an obs, or that has no labeled values.
     """
     if not isinstance(obs_list, list):
         obs_list = [obs_list]
@@ -27,11 +28,15 @@ def encode_categorical_covariates(obs_list: pd.DataFrame | Iterable[pd.DataFrame
         # Retrieve set of labels across all datasets
         labels = set()
         for idx, obs in enumerate(obs_list):
-            assert categorical_covariate_key in obs.columns, f"Error: Categorical covariate {categorical_covariate_key} not found in obs[{idx}]: {obs}"
+            if categorical_covariate_key not in obs.columns:
+                raise ValueError(f"Categorical covariate {categorical_covariate_key!r} is not a column of obs[{idx}]: "
+                                 "add the column, or leave it out of categorical_covariate_keys")
             # Missing values are left out, so they never become categories such as 'nan', 'None' or '<NA>'
             labels |= set([str(_) for _ in obs[categorical_covariate_key].dropna().unique()])
         labels -= {UNLABELED}
-        assert len(labels) > 0, f"Error: Categorical covariate {categorical_covariate_key} has no labeled values besides possibly unlabeled: {UNLABELED}"
+        if not labels:
+            raise ValueError(f"Categorical covariate {categorical_covariate_key!r} has no labeled values, only missing "
+                             f"or '{UNLABELED}' ones: label some cells, or leave it out of categorical_covariate_keys")
 
         # Encode from string to integer encodings (for PyTorch)
         sorted_labels = sorted(labels)
@@ -128,6 +133,7 @@ def encode_continuous_covariates(obs_list: pd.DataFrame | Iterable[pd.DataFrame]
     This function z-scores continuous covariates.
     It is not recommended to be used in the PIANO pipeline; rather, the user should normalize continuous covariates ahead of time.
     This avoids the pipeline forcing a normalization that the user does not intend to perform.
+    Raises a ValueError for a key that is no column of an obs.
     """
     if not isinstance(obs_list, list):
         obs_list = [obs_list]
@@ -137,7 +143,9 @@ def encode_continuous_covariates(obs_list: pd.DataFrame | Iterable[pd.DataFrame]
     for continuous_covariate_key in continuous_covariate_keys:
         means, variances, n_cells = [], [], []
         for idx, obs in enumerate(obs_list):
-            assert continuous_covariate_key in obs.columns, f"Error: Continuous covariate {continuous_covariate_key} not found in obs[{idx}]: {obs}"
+            if continuous_covariate_key not in obs.columns:
+                raise ValueError(f"Continuous covariate {continuous_covariate_key!r} is not a column of obs[{idx}]: "
+                                 "add the column, or leave it out of continuous_covariate_keys")
             data = obs[continuous_covariate_key].values.astype(np.float32)
             means.append(data.mean())
             variances.append(data.var())

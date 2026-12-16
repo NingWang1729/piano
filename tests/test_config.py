@@ -107,6 +107,7 @@ SPELLINGS = {
     'dispersion': ('scvi', 'GENE', 'gene'),
     'parameterization': ('piano', 'Mu-Theta', 'mu-theta'),
     'matmul_precision': ('piano', 'HIGHEST', 'highest'),
+    'distribution': ('scvi', 'ZINB', 'zinb'),
 }
 
 
@@ -130,6 +131,231 @@ def test_lists_are_stored_as_tuples_of_ints_and_train_size_as_a_float(tmp_path):
     config, _ = small_config('scvi', categorical_covariate_keys=['donor'])
     assert config.data.categorical_covariate_keys == ('donor',)
     assert list(config.categorical_covariate_keys) == ['batch', 'donor']
+
+
+@pytest.mark.parametrize('make_keys', [list, tuple, np.array])
+def test_covariate_keys_are_stored_as_tuples_of_str(make_keys):
+    config, _ = small_config(categorical_covariate_keys=make_keys(['batch', 'donor']),
+                             continuous_covariate_keys=make_keys(['depth']))
+    assert config.data.categorical_covariate_keys == ('batch', 'donor')
+    assert config.data.continuous_covariate_keys == ('depth',)
+    assert all(type(key) is str for key in (*config.data.categorical_covariate_keys,
+                                            *config.data.continuous_covariate_keys))
+
+
+@pytest.mark.parametrize('name, value, message', [
+    ('categorical_covariate_keys', 'batch',
+     r"categorical_covariate_keys must be a list of column names, such as \['batch'\]"),
+    ('continuous_covariate_keys', [1], r'continuous_covariate_keys must hold column names \(str\), not 1'),
+    ('sparse_continuous_covariate_keys', [('cell_type', 'score', 'depth')],
+     r'sparse_continuous_covariate_keys must be a list of \(category column, value column\) pairs'),
+])
+def test_covariate_keys_that_are_no_list_of_names_raise_naming_the_setting(name, value, message):
+    with pytest.raises(ValueError, match=message):
+        small_config(**{name: value})
+
+
+@pytest.mark.parametrize('name, value, key', [
+    ('categorical_covariate_keys', ['batch', 'donor', 'batch'], "'batch'"),
+    ('continuous_covariate_keys', ('depth', 'depth'), "'depth'"),
+    ('sparse_continuous_covariate_keys', [('cell_type', 'score'), ('cell_type', 'score')], r"\('cell_type', 'score'\)"),
+])
+def test_covariate_key_listed_twice_raises_naming_the_setting_and_key(name, value, key):
+    with pytest.raises(ValueError, match=rf'{name}\b.*{key}'):
+        small_config(memory_mode='SparseCPU', **{name: value})
+
+
+@pytest.mark.parametrize('mode, changes, categorical, continuous', [
+    ('piano', {'continuous_covariate_keys': ['batch']}, 'categorical_covariate_keys', 'continuous_covariate_keys'),
+    ('piano', {'memory_mode': 'SparseCPU', 'sparse_continuous_covariate_keys': [('cell_type', 'batch')]},
+     'categorical_covariate_keys', 'sparse_continuous_covariate_keys'),
+    ('scvi', {'continuous_covariate_keys': ['batch']}, 'batch_key', 'continuous_covariate_keys'),
+])
+def test_column_given_as_both_kinds_of_covariate_raises_naming_it(mode, changes, categorical, continuous):
+    # Each mode's batch column, 'batch', is a categorical covariate (scVI mode: its batch)
+    with pytest.raises(ValueError, match=rf"{categorical}\b.*{continuous}\b.*'batch'"):
+        small_config(mode, **changes)
+
+
+def test_piano_mode_batch_key_among_continuous_covariates_builds():
+    # PIANO mode's settings have no batch_key (noted at creation), so 'depth' enters the model once, as continuous
+    small_config(batch_key='depth', continuous_covariate_keys=['depth'])
+
+
+def test_batch_key_that_is_no_str_raises_naming_it():
+    with pytest.raises(ValueError, match=r'batch_key.*\b5\b'):
+        small_config('scvi', batch_key=5)
+
+
+def test_sparse_pair_category_column_may_be_a_categorical_covariate():
+    # Coverage: a pair's category column only says which covariate its value belongs to
+    small_config(memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('batch', 'score')])
+
+
+# The settings each value rule covers, and the values it takes besides its own kind, by kind of rule. Each table's rows
+# are checked the same way: a wrong value raises naming the setting, and the boundary values (None included where the
+# setting takes it) build
+BOOL_SETTINGS = {
+    'exact': (), 'adversarial': (None,), 'early_stopping': (), 'compile_model': (None,), 'deterministic': (None,),
+    'print_epoch_lines': (), 'show_minibatch_progress': (), 'print_notes': (), 'copy_adata': (), 'shuffle': (),
+    'drop_last': (),
+}
+
+
+@pytest.mark.parametrize('value', ['False', 0, 1])
+@pytest.mark.parametrize('name', BOOL_SETTINGS)
+def test_bool_setting_that_is_no_bool_raises_naming_the_setting(name, value):
+    with pytest.raises(ValueError, match=f'{name} must be True or False'):
+        small_config(**{name: value})
+
+
+@pytest.mark.parametrize('name', BOOL_SETTINGS)
+def test_bool_setting_takes_bools_and_its_none(name):
+    for value in (False, np.False_, *BOOL_SETTINGS[name]):
+        small_config(**{name: value})
+
+
+# Integer settings: (minimum, maximum or None, whether None is taken)
+INT_SETTINGS = {
+    'n_hidden': (1, None, True), 'n_layers': (1, None, True), 'latent_size': (1, None, True),
+    'num_workers': (0, None, False), 'samples_per_class': (1, None, True), 'max_epochs': (1, None, False),
+    'batch_size': (1, None, False), 'n_annealing_epochs': (0, None, False), 'n_adv_annealing_epochs': (0, None, True),
+    'patience': (0, None, False), 'random_seed': (0, 2**32 - 1, True),
+}
+# Values that are no int: a float (even a whole one), a str, and a bool (Python's or numpy's)
+NOT_INTS = [2.0, 2.5, '2', True, np.True_]
+
+
+def int_setting_changes(name, value):
+    """Return the settings that build a small model with the integer setting name at value."""
+    # Stratified sampling needs its column
+    return {name: value, **({'stratify_column': 'batch'} if name == 'samples_per_class' else {})}
+
+
+@pytest.mark.parametrize('name', INT_SETTINGS)
+def test_int_setting_that_is_no_int_raises_naming_the_setting(name):
+    for value in NOT_INTS:
+        with pytest.raises(ValueError, match=f'{name} must be an integer'):
+            small_config(**int_setting_changes(name, value))
+
+
+@pytest.mark.parametrize('name', INT_SETTINGS)
+def test_int_setting_outside_its_range_raises_naming_the_setting(name):
+    minimum, maximum, _ = INT_SETTINGS[name]
+    outside = [minimum - 1] if maximum is None else [minimum - 1, maximum + 1]
+    for value in outside:
+        with pytest.raises(ValueError, match=f'{name} must be'):
+            small_config(**int_setting_changes(name, value))
+
+
+@pytest.mark.parametrize('name', INT_SETTINGS)
+def test_int_setting_takes_its_bounds_numpy_integers_and_its_none(name):
+    minimum, maximum, takes_none = INT_SETTINGS[name]
+    values = [minimum, np.int64(minimum + 1), *([] if maximum is None else [maximum]), *([None] if takes_none else [])]
+    for value in values:
+        config, _ = small_config(**int_setting_changes(name, value))
+        if value is not None:
+            stored = get_field(config, name)
+            assert type(stored) is int and stored == value
+
+
+# 'REF': the plan took the metric in any case before
+@pytest.mark.parametrize('metric', ['REF', 'unweighted_loss_train', None])
+def test_unknown_early_stopping_metric_raises_naming_no_argument(metric):
+    # The model classes name the metric through early_stopping_monitor; the plan takes only LOSS_KEYS' own spelling
+    from piano.core.config import check_early_stopping_metric
+
+    with pytest.raises(RuntimeError, match=re.escape(repr(metric))) as error:
+        check_early_stopping_metric(metric)
+    assert 'early_stopping_metric' not in str(error.value)
+
+
+@pytest.mark.parametrize('metric', ['total', 'elbo', 'nll', 'kld', 'adv', 'ref'])
+def test_early_stopping_metric_takes_the_loss_keys(metric):
+    from piano.core.config import check_early_stopping_metric
+
+    check_early_stopping_metric(metric)
+
+
+def test_exact_mode_without_a_seed_raises_naming_random_seed():
+    # The model classes always pass a seed; a Config built directly may not, and exact training cannot reproduce
+    # scvi-tools without one
+    with pytest.raises(ValueError, match='random_seed'):
+        small_config('exact', random_seed=None)
+
+
+# Number settings: (values that raise for their bounds, boundary values taken, whether None is taken)
+NUMBER_SETTINGS = {
+    'dropout_rate': ([-0.1, 1.0], [0, 0.99], False), 'decoder_dropout_rate': ([-0.1, 1.0], [0, 0.99], False),
+    'lr': ([0, -1e-3], [1e-12], False), 'weight_decay': ([-1e-6], [0], False),
+    'min_kld_weight': ([-0.1], [0], False), 'max_kld_weight': ([-0.1], [0], False),
+    'min_adv_weight': ([-0.1], [0], False), 'max_adv_weight': ([-0.1], [0], False), 'min_delta': ([-1.0], [0], False),
+    # The network's constants take None until build_config fills in the mode's default
+    'batchnorm_eps': ([0, -1e-5], [1e-12], True), 'epsilon': ([0, -1e-5], [1e-12], True),
+    'batchnorm_momentum': ([-0.1, 1.1], [0, 1], True),
+}
+
+
+@pytest.mark.parametrize('name', NUMBER_SETTINGS)
+def test_number_setting_that_is_no_finite_number_raises_naming_the_setting(name):
+    for value in ['0.1', True, np.True_, np.nan, np.inf]:
+        with pytest.raises(ValueError, match=f'{name} must be a (finite )?number'):
+            small_config(**{name: value})
+
+
+@pytest.mark.parametrize('name', NUMBER_SETTINGS)
+def test_number_setting_outside_its_range_raises_naming_the_setting(name):
+    for value in NUMBER_SETTINGS[name][0]:
+        with pytest.raises(ValueError, match=f'{name} must be'):
+            small_config(**{name: value})
+
+
+def test_batchnorm_momentum_above_one_raises_naming_its_range():
+    # The share of each minibatch in the running statistics: only [0, 1] mixes the old and new statistics
+    with pytest.raises(ValueError, match=re.escape('batchnorm_momentum must be a number in [0, 1], not 1.1')):
+        small_config(batchnorm_momentum=1.1)
+
+
+@pytest.mark.parametrize('name', NUMBER_SETTINGS)
+def test_number_setting_takes_its_bounds_as_floats_and_its_none(name):
+    from piano.core.config import PIANO_DEFAULTS
+
+    _, taken, takes_none = NUMBER_SETTINGS[name]
+    for value in [*taken, np.float32(taken[-1]), *([None] if takes_none else [])]:
+        stored = get_field(small_config(**{name: value})[0], name)
+        # None takes the mode's default
+        expected = PIANO_DEFAULTS[name] if value is None else float(value)
+        assert type(stored) is float and stored == expected
+
+
+@pytest.mark.parametrize('value, error', [
+    ('bogus', ValueError), (5, ValueError), (None, ValueError), ('Poisson', NotImplementedError),
+])
+def test_unknown_distribution_raises_naming_the_distributions(value, error):
+    with pytest.raises(error, match=r"distribution.*'nb'.*'zinb'"):
+        small_config(distribution=value)
+
+
+@pytest.mark.parametrize('value', ['', 5])
+def test_outdir_that_is_no_folder_raises_naming_outdir(value):
+    with pytest.raises(ValueError, match='outdir must be a folder'):
+        small_config(outdir=value)
+
+
+def test_outdir_under_home_is_expanded(monkeypatch, tmp_path):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    config, _ = small_config(outdir='~/results')
+    assert config.output.outdir == str(tmp_path / 'results')
+
+
+def test_sparse_covariate_pairs_read_back_from_json_lists_as_tuples():
+    from piano.core.config import Config
+
+    config, _ = small_config(memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('cell_type', 'score')])
+    # JSON gives the pairs back as lists of lists
+    as_lists = json.loads(json.dumps(config.as_dict()))
+    assert as_lists['data']['sparse_continuous_covariate_keys'] == [['cell_type', 'score']]
+    assert Config.from_dict(as_lists).data.sparse_continuous_covariate_keys == (('cell_type', 'score'),)
 
 
 def test_numpy_values_and_paths_are_stored_as_builtins(tmp_path):
@@ -175,7 +401,7 @@ def test_replace_routes_each_setting_to_its_group():
 # Changes that raise a ValueError, with the mode they need and the message (build_config gives the same ones)
 INVALID_CHANGES = [
     ('piano', {'max_epochs': 0}, 'max_epochs must be at least 1, not 0'),
-    ('piano', {'n_annealing_epochs': -1}, 'n_annealing_epochs must be 0 (no annealing) or more, not -1'),
+    ('piano', {'n_annealing_epochs': -1}, 'n_annealing_epochs must be at least 0, not -1'),
     ('piano', {'train_size': 0.5},
      "train_size is for mode='scvi': PIANO mode trains on all cells and holds none out for validation, so it cannot "
      "take train_size=0.5: leave train_size as None or set mode='scvi'"),
@@ -195,6 +421,75 @@ def test_replace_raises_and_keeps_the_config(mode, changes, expected, tmp_path):
     with pytest.raises(ValueError, match=re.escape(expected)):
         config.replace(**changes)
     assert config == before
+
+
+# ---------------------------------------------------------------------------
+# A minimum weight above its maximum: a creation note of build_config, a warning of Config.replace
+# ---------------------------------------------------------------------------
+def falling_weight_messages(record):
+    """The texts among the warnings record that are about a minimum weight above its maximum."""
+    return [str(warning.message) for warning in record if ' is above max_' in str(warning.message)]
+
+
+def matches_one_to_one(texts, patterns):
+    """Whether there is one text per pattern, each matching its pattern (names, values and markers, not wording)."""
+    return len(texts) == len(patterns) and all(re.search(pattern, text) for pattern, text in zip(patterns, texts))
+
+
+def test_build_config_notes_a_minimum_weight_above_its_maximum_naming_the_default():
+    # max_kld_weight=None takes PIANO mode's 1.0
+    _, notes = small_config(min_kld_weight=1.5, max_kld_weight=None)
+    falling = [note for note in notes if 'is above' in note]
+    assert matches_one_to_one(falling, [r'min_kld_weight=1\.5\b.*max_kld_weight=1\.0 \(the default\)']), falling
+
+
+def test_build_config_marks_a_maximum_weight_left_out_as_the_default():
+    # max_adv_weight not given at all takes its field's default, 0.5
+    from piano.core.config import build_config
+    arguments = config_arguments(**{**MODES['piano'], **SMALL, 'min_adv_weight': 0.8})
+    del arguments['max_adv_weight']
+    _, notes = build_config(N_CELLS, **arguments)
+    falling = [note for note in notes if 'is above' in note]
+    assert matches_one_to_one(falling, [r'min_adv_weight=0\.8\b.*max_adv_weight=0\.5 \(the default\)']), falling
+
+
+def test_build_config_notes_each_falling_weight():
+    _, notes = small_config(min_kld_weight=0.8, max_kld_weight=0.2, min_adv_weight=0.9, max_adv_weight=0.1)
+    falling = [note for note in notes if 'is above' in note]
+    assert matches_one_to_one(falling, [r'min_kld_weight=0\.8\b.*max_kld_weight=0\.2\b',
+                                        r'min_adv_weight=0\.9\b.*max_adv_weight=0\.1\b']), falling
+
+
+def test_build_config_does_not_note_a_minimum_weight_at_its_maximum():
+    _, notes = small_config(min_kld_weight=0.5, max_kld_weight=0.5, min_adv_weight=0.2, max_adv_weight=0.7)
+    assert not [note for note in notes if 'is above' in note]
+
+
+def test_replace_warns_once_for_a_minimum_weight_above_its_maximum_naming_the_unchanged_one():
+    config, _ = small_config(min_kld_weight=0.5)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        changed = config.replace(max_kld_weight=0.2)
+    messages = falling_weight_messages(record)
+    assert matches_one_to_one(messages, [r'min_kld_weight=0\.5 \(unchanged\).*max_kld_weight=0\.2\b']), messages
+    assert changed.training.max_kld_weight == 0.2
+
+
+def test_replace_warns_only_for_the_weights_it_changes():
+    # The falling KL weight was noted at creation; a change of another setting checks no weight
+    config, _ = small_config(min_kld_weight=0.8, max_kld_weight=0.2)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        config.replace(lr=0.01, min_adv_weight=0.3)
+    assert falling_weight_messages(record) == []
+
+
+def test_replace_does_not_warn_for_a_minimum_weight_at_its_maximum():
+    config, _ = small_config()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        config.replace(min_kld_weight=0.5, max_kld_weight=0.5)
+    assert falling_weight_messages(record) == []
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +523,14 @@ def test_build_config_takes_scvi_epochs_from_the_number_of_cells(n_cells, max_ep
     assert [('epochs is 1' in note) for note in notes] == ([True] if max_epochs == 1 else [])
     config, _ = build_config(n_cells, **config_arguments(**MODES['scvi'], max_epochs=7))
     assert config.training.max_epochs == 7
+
+
+def test_build_config_raises_for_an_unknown_setting():
+    # As Config.replace: a name no group holds would otherwise be dropped, and the model built without it
+    from piano.core.config import build_config
+
+    with pytest.raises(TypeError, match="'no_such_setting'"):
+        build_config(N_CELLS, **config_arguments(no_such_setting=1))
 
 
 # Creation notes: (settings, the word each note names, or None for no note)

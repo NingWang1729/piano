@@ -17,12 +17,15 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 from piano._warnings import warn
-from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS
+from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS, check_covariate_kinds, validate_integer
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
-    counterfactual_mask_and_values, inference_memory_mode, validate_counterfactual_query,
+    counterfactual_mask_and_values, inference_batch_size, inference_memory_mode, validate_counterfactual_query,
 )
-from piano.model._base import PLAN_KWARGS_SETTINGS, _VAEModel, _is_real_number, _settings_from_constructor_arguments
+from piano.model._base import (
+    PLAN_KWARGS_SETTINGS, _VAEModel, _settings_from_constructor_arguments,
+    _validate_constructor_arguments, _with_canonical_covariate_keys,
+)
 
 # The adversary's schedule in train()'s plan_kwargs, by field name. scvi-tools has no adversary, so these have no
 # scvi-tools aliases
@@ -46,14 +49,6 @@ def _check_constructor_keywords(keywords):
     else:
         fix = f"pass train(plan_kwargs={{{name!r}: {value!r}}}) instead"
     raise TypeError(f"{name} is a training setting, which the constructor does not take: {fix}")
-
-
-def _check_decoder_dropout_probability(decoder_dropout_rate):
-    """Raise a ValueError unless decoder_dropout_rate is a dropout probability, a number in [0, 1)."""
-    # NaN fails the comparisons
-    if not _is_real_number(decoder_dropout_rate) or not 0 <= decoder_dropout_rate < 1:
-        raise ValueError(f"decoder_dropout_rate must be a number in [0, 1), not {decoder_dropout_rate!r}: give the "
-                         "dropout probability of the decoder's hidden layers (0.0 for none)")
 
 
 class PIANO(_VAEModel):
@@ -90,15 +85,16 @@ class PIANO(_VAEModel):
     :param batch_key: Accepted for scripts written for scVI: the batch column of obs, which becomes the first
         categorical covariate; None: none. Also listed in categorical_covariate_keys, it is used once, first, with a
         warning.
-    :param categorical_covariate_keys: Other categorical covariates (obs columns). 'Unknown' and missing values: no
-        label, see above.
-    :param continuous_covariate_keys: Continuous covariates (obs columns).
-    :param sparse_continuous_covariate_keys: Sparse continuous covariates, (category column, value column) pairs; need
-        memory_mode='SparseCPU'.
+    :param categorical_covariate_keys: Other categorical covariates, a list (or list-like) of obs columns, each listed
+        once. 'Unknown' and missing values: no label, see above.
+    :param continuous_covariate_keys: Continuous covariates, a list (or list-like) of obs columns, each listed once
+        and none also a categorical covariate or batch_key.
+    :param sparse_continuous_covariate_keys: Sparse continuous covariates, (category column, value column) pairs, each
+        listed once and no value column also a categorical covariate or batch_key; need memory_mode='SparseCPU'.
     :param n_hidden: Units per hidden layer.
     :param latent_size: Latent dimensions (alias n_latent); None: 32.
     :param n_layers: Hidden layers of the encoder and decoder.
-    :param dropout_rate: Dropout of the encoder layers.
+    :param dropout_rate: Dropout of the encoder layers, a number in [0, 1).
     :param decoder_dropout_rate: Dropout of the decoder's hidden layers, a number in [0, 1); 0.0 (default) has none.
     :param batchnorm_eps: The batch normalization layers' eps, added to the variance, a number above 0; None (default):
         1e-5, torch's default.
@@ -107,7 +103,8 @@ class PIANO(_VAEModel):
         average (torch's momentum=None) is not available.
     :param epsilon: The floor of the latent posterior's standard deviation, a number above 0; None (default): 1e-5.
         piano.model.SCVI instead adds its epsilon to the posterior variance (default 1e-4, scvi-tools' var_eps).
-    :param distribution: The count distribution, 'nb' or 'zinb' (alias gene_likelihood); None: 'nb'.
+    :param distribution: The count distribution, 'nb' or 'zinb' in any case (alias gene_likelihood); None: 'nb'.
+        'poisson' and 'normal' raise NotImplementedError.
     :param parameterization: 'ksi-psi' or 'mu-theta', the parameterization of the likelihood.
     :param adversarial: Train the adversary on the categorical covariates (without batch_key or
         categorical_covariate_keys it has nothing to predict, so it is turned off, with a warning). The adversary's
@@ -156,11 +153,16 @@ class PIANO(_VAEModel):
         init_args = self._get_init_args(locals())
         del init_args['other_keywords']
         _check_constructor_keywords(other_keywords)
-        _check_decoder_dropout_probability(decoder_dropout_rate)
+        # Every value first, before any rule or warning reads one
+        _validate_constructor_arguments(init_args)
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")
-        categorical_keys = self._covariate_keys_with_batch_key_first(batch_key, categorical_covariate_keys)
+        arguments = _with_canonical_covariate_keys(init_args)
+        # Before batch_key joins the categorical covariates, so that an error names it as typed
+        check_covariate_kinds(batch_key, arguments['categorical_covariate_keys'],
+                              arguments['continuous_covariate_keys'], arguments['sparse_continuous_covariate_keys'])
+        categorical_keys = self._covariate_keys_with_batch_key_first(batch_key, arguments['categorical_covariate_keys'])
         if adversarial and not categorical_keys:
             # Warned here, naming PIANO's arguments; the settings, built with adversarial=False, then have nothing to
             # note
@@ -168,7 +170,7 @@ class PIANO(_VAEModel):
                  "off: give batch_key or categorical_covariate_keys, or pass adversarial=False")
             adversarial = False
         # Every argument as a setting, but batch_key (in the categorical covariates, first) and dispersion (None)
-        arguments = {name: value for name, value in init_args.items() if name not in ('batch_key', 'dispersion')}
+        arguments = {name: value for name, value in arguments.items() if name not in ('batch_key', 'dispersion')}
         model_settings = {**_settings_from_constructor_arguments(arguments, self._setting_defaults),
                           'categorical_covariate_keys': categorical_keys, 'adversarial': adversarial}
         super().__init__(adata, init_args, model_settings)
@@ -271,12 +273,14 @@ class PIANO(_VAEModel):
             A sparse continuous covariate takes a dict {category: value}, e.g. {'A': 0.05, 'B': 0.5}, and sets its other
             categories to 0; an empty dict or None sets all of them to 0. Query cells whose category was not seen in
             training must have that covariate replaced this way.
-        :param batch_size: Cells per minibatch.
+        :param batch_size: Cells per minibatch, an integer of at least 1; None: the mode's default (4096), as in
+            get_latent_representation.
         :param mc_samples: 0: decode each cell's posterior mean; a positive number averages that many draws from each
             cell's posterior (from torch's global generator, so they differ from call to call).
         :param memory_mode: Where this call reads its cells from, as in get_latent_representation; None (default): the
             model's memory mode.
         """
+        validate_integer('batch_size', batch_size, 1, allow_none=True)
         if adata is None:
             self._check_has_adata('get the counterfactuals of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')
@@ -292,7 +296,7 @@ class PIANO(_VAEModel):
         if adata is not None:
             validate_counterfactual_query(adata, covariates, memory_mode, config, encodings)
 
-        loader = self._inference_loader(adata, batch_size, memory_mode)
+        loader = self._inference_loader(adata, inference_batch_size(batch_size, config), memory_mode)
         # covariates=None decodes the cells' own covariates (a reconstruction): no mask and values
         mask, values = None, None
         if covariates is not None:

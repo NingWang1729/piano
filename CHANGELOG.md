@@ -95,7 +95,8 @@ leads with the model classes. In short (the detailed entries follow):
   type or out of range raise a `ValueError`.
 - `piano.model.PIANO(decoder_dropout_rate=0.0)` sets the dropout of the decoder's hidden layers, as `dropout_rate`
   does for the encoder: a number in [0, 1) (others, None included, raise a `ValueError`); the default 0.0 trains as
-  before. The command-line scripts take it as `--decoder_dropout_rate` (PIANO mode only).
+  before. The command-line scripts take it as `--decoder_dropout_rate` (PIANO mode only), and stop with a usage error
+  for a value outside [0, 1) before reading any data.
 - `piano.highly_variable_genes` takes scanpy's `layer`, `flavor` ('seurat_v3' or 'seurat_v3_paper', in any case) and
   `check_values`, and returns and writes the same columns and `uns['hvg']` as `scanpy.pp.highly_variable_genes`, so it
   can replace it on raw counts, for one AnnData or several. 'seurat_v3_paper' orders genes by the number of batches in
@@ -177,6 +178,59 @@ leads with the model classes. In short (the detailed entries follow):
   `min_adv_weight`, `max_adv_weight` and `n_adv_annealing_epochs`. Each `train()` call starts from PIANO's defaults.
   `min_adv_weight`, `max_adv_weight` and `n_adv_annealing_epochs` given to the constructor raise a `TypeError` naming
   the `plan_kwargs` key.
+- The arguments of `piano.model.SCVI` and `PIANO` are checked when they are given, before anything else happens, and
+  each error names the argument as typed:
+  - `train()` checks every argument, also against the other settings and the cells, before it warns that it uses the
+    CPU, sets torch's determinism flags or moves the model, so a call that raises leaves these as they were; an error
+    about a `plan_kwargs` key or a trainer keyword names that key (e.g. `n_epochs_kl_warmup`). `load()` likewise warns
+    about the CPU only once the model has loaded, after its memory-mode warning.
+  - `train(plan_kwargs=...)` must be None or a dict: another value, such as False, 0, '' or a str of keys, raises a
+    `ValueError` rather than counting as no keys.
+  - Covariate keys are a list, tuple, pandas Index or one-dimensional numpy array of column names, which the settings
+    hold as a tuple of str; a single str raises a `ValueError` naming the list it should be (e.g. `['batch']`), and a
+    set, whose order varies between runs (0.2.3 took one), raises a `ValueError` too; `sparse_continuous_covariate_keys`
+    must be (category column, value column) pairs.
+  - A covariate key listed twice in `categorical_covariate_keys` or `continuous_covariate_keys`, or a pair listed
+    twice in `sparse_continuous_covariate_keys`, raises a `ValueError` naming it, also in `python -m piano` before any
+    data are read. PIANO's `batch_key` listed once more among the categorical covariate keys is still used once, with
+    a warning.
+  - A column given both as a categorical covariate (`batch_key` of either model class or of scVI mode's settings, or
+    `categorical_covariate_keys`) and as a continuous one (`continuous_covariate_keys` or the value column of a
+    `sparse_continuous_covariate_keys` pair) raises a `ValueError` naming it, also in `python -m piano` before any data
+    are read. `batch_key` must be a column name (a str) or None.
+  - True/false arguments must be True or False (numpy's bools are taken): `exact`, `adversarial`, `compile_model`,
+    `deterministic` (None still means False), `use_observed_lib_size`, `copy_adata`, `train(early_stopping=...)`,
+    `train(shuffle=..., drop_last=...)` (`drop_last=None` still means the mode's default),
+    `get_latent_representation(give_mean=..., return_dist=...)` and `save(overwrite=..., save_anndata=...)`. A str
+    such as 'False', or 0 and 1, raise a `ValueError`.
+  - `train(enable_progress_bar=...)` must be True or False too; None raises a `ValueError` rather than turning the
+    training output off.
+  - Integer arguments must be integers (numpy's included; floats, even whole ones, and bools raise a `ValueError`)
+    within their ranges: `n_hidden`, `n_layers` and `latent_size` (or its alias `n_latent`) at least 1, `num_workers`
+    at least 0, `samples_per_class` at least 1, `random_seed` from 0 to 2**32 - 1 in every mode, and in `train()`
+    `max_epochs` and `batch_size` at least 1, and `n_annealing_epochs` and `patience` (or their aliases) and PIANO's
+    `n_adv_annealing_epochs` at least 0.
+  - Number arguments must be finite numbers (ints and numpy's numbers are taken and held as floats; a str or a bool
+    raises a `ValueError`) within their ranges: `dropout_rate` and PIANO's `decoder_dropout_rate` from 0 up to, but not
+    including, 1 (`dropout_rate=1` is no longer taken), `batchnorm_eps` and `epsilon` above 0, `batchnorm_momentum`
+    from 0 to 1, and in `train()` `lr` above 0, and `weight_decay`, `min_kld_weight`, `max_kld_weight`, `min_delta`
+    (or their aliases) and PIANO's `min_adv_weight` and `max_adv_weight` at least 0.
+  - A minimum weight (`min_kld_weight` or its alias `min_kl_weight`, PIANO's `min_adv_weight`) above its maximum
+    warns, naming both and which of them is the default, once every check has passed, and then trains with the falling
+    weight. It warns once per call that sets the weight: `train()` or a command-line run, and `build_config` (as a
+    creation note) or `Config.replace`.
+  - `distribution` (or its alias `gene_likelihood`) takes 'nb' and 'zinb' in any case in both classes; other values
+    raise a `ValueError`, and scvi-tools' 'poisson' and 'normal' a `NotImplementedError`, each naming the argument as
+    typed, 'nb' and 'zinb'.
+  - `train(accelerator=...)` and `load(accelerator=...)` take the accelerator in any case ('CPU' is 'cpu', also in
+    refusing a GPU memory mode, and 'AUTO' chooses no device). An accelerator piano does not know, such as 'Banana',
+    now raises a `ValueError` listing 'auto', 'gpu', 'cuda' and 'cpu' (previously a `NotImplementedError`); only
+    scvi-tools' other accelerators ('tpu', 'mps', 'hpu') still raise `NotImplementedError`. Both errors show the
+    value as typed.
+  - `train(checkpoint_dir=...)` expands a leading '~' to the home folder, and '' or a value that is no str or path
+    raises a `ValueError` (None writes no files).
+  - The minibatch size of `get_latent_representation(batch_size=...)` and `PIANO.get_counterfactual(batch_size=...)`
+    must be an integer of at least 1, or None for the mode's default.
 - `train()` of piano's model classes prints one line per epoch to stdout, flushed: `Epoch n/N:` (counted from 1 within
   each call, N = `max_epochs`), the epoch's losses (`piano.model.SCVI`: the training loss, its reconstruction and KL
   parts, and the validation ELBO on epochs that score it, with early stopping or `checkpoint_epochs`;
@@ -212,6 +266,15 @@ leads with the model classes. In short (the detailed entries follow):
   3 x 256 network and 32 latent dimensions, not the command line's scVI mode. Both modes pick the device's memory mode
   (`memory_mode=None`) and load data without workers. In the other entries of this release, "the command-line scripts"
   means `python -m piano`.
+- `python -m piano` refuses a covariate key listed twice, or a column given as both kinds of covariate, with a usage
+  error before reading any data (0.2.3 took either).
+- `piano.encode_categorical_covariates` and `piano.encode_continuous_covariates` raise a `ValueError` naming the fix
+  for a covariate that is no column of an obs, or a categorical covariate without labeled values (previously an
+  `AssertionError`, which `python -O` skipped).
+- `python -m piano` stops before reading any data, with a usage error naming the flag (an alias flag by the alias), for
+  numbers out of their range that 0.2.3 trained on or failed on during training, such as `--batch_size 0`,
+  `--n_hidden 0`, a negative `--n_annealing_epochs`, `--lr 0` or a negative `--lr`, `--weight_decay` or
+  `--max_kld_weight`.
 - The command-line scripts' scVI mode (`--mode scvi`) now defaults to the ZINB likelihood, as `piano.model.SCVI` and
   scvi-tools do (previously 'nb'); pass `--distribution nb` for the old default. The scripts pass each setting by
   piano's name, and accept scvi-tools' names as alias flags (`--n_latent`, `--gene_likelihood`, `--max_kl_weight`,

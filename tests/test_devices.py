@@ -244,8 +244,8 @@ INVALID_DEVICES = ("devices must be 'auto', 1 (a number of devices, as in scvi-t
                    "as [0], not {!r}")
 INVALID_LOAD_DEVICE = "device must be 'auto' or a GPU index such as 0, not {!r}"
 NO_GPU_FOR_ACCELERATOR = "accelerator={!r} needs a CUDA GPU, but none is available: use accelerator='cpu' (or 'auto')"
-UNSUPPORTED_ACCELERATOR = "accelerator='tpu' is not supported yet: use 'auto', 'gpu' or 'cpu'"
-INVALID_ACCELERATOR = "accelerator must be 'auto', 'gpu', 'cuda' or 'cpu', not 5"
+UNSUPPORTED_ACCELERATOR = "accelerator={!r} is not supported yet: use 'auto', 'gpu', 'cuda' or 'cpu'"
+INVALID_ACCELERATOR = "accelerator must be 'auto', 'gpu', 'cuda' or 'cpu' (in any case), not {!r}"
 AUTO_WITHOUT_GPU_WARNING = ("No CUDA GPU is available: using the CPU, which is much slower to train on. Pass "
                             "accelerator='cpu' to use the CPU without this warning")
 
@@ -257,8 +257,12 @@ TRAIN_DEVICE_ERRORS = [
     ('cpu', 0, ValueError, INVALID_DEVICES.format(0)),
     ('cpu', 'cuda', ValueError, INVALID_DEVICES.format('cuda')),
     ('cpu', [0], ValueError, "devices=[0] names a GPU, but the accelerator is the CPU: use devices='auto' or 1"),
-    ('tpu', 'auto', NotImplementedError, UNSUPPORTED_ACCELERATOR),
-    (5, 'auto', ValueError, INVALID_ACCELERATOR),
+    ('tpu', 'auto', NotImplementedError, UNSUPPORTED_ACCELERATOR.format('tpu')),
+    # Errors show the value as typed
+    ('TPU', 'auto', NotImplementedError, UNSUPPORTED_ACCELERATOR.format('TPU')),
+    ('mps', 'auto', NotImplementedError, UNSUPPORTED_ACCELERATOR.format('mps')),
+    ('Banana', 'auto', ValueError, INVALID_ACCELERATOR.format('Banana')),
+    (5, 'auto', ValueError, INVALID_ACCELERATOR.format(5)),
     ('gpu', 'auto', ValueError, NO_GPU_FOR_ACCELERATOR.format('gpu')),
     ('cuda', [0], ValueError, NO_GPU_FOR_ACCELERATOR.format('cuda')),
 ]
@@ -268,8 +272,12 @@ LOAD_DEVICE_ERRORS = [
     ('cpu', '0', ValueError, "device='0' names a GPU, but the accelerator is the CPU: use device='auto'"),
     ('cpu', -1, ValueError, INVALID_LOAD_DEVICE.format(-1)),
     ('cpu', 'cuda:0', ValueError, INVALID_LOAD_DEVICE.format('cuda:0')),
-    ('tpu', 'auto', NotImplementedError, UNSUPPORTED_ACCELERATOR),
-    (5, 'auto', ValueError, INVALID_ACCELERATOR),
+    ('tpu', 'auto', NotImplementedError, UNSUPPORTED_ACCELERATOR.format('tpu')),
+    # Errors show the value as typed
+    ('TPU', 'auto', NotImplementedError, UNSUPPORTED_ACCELERATOR.format('TPU')),
+    ('mps', 'auto', NotImplementedError, UNSUPPORTED_ACCELERATOR.format('mps')),
+    ('Banana', 'auto', ValueError, INVALID_ACCELERATOR.format('Banana')),
+    (5, 'auto', ValueError, INVALID_ACCELERATOR.format(5)),
     ('gpu', 'auto', ValueError, NO_GPU_FOR_ACCELERATOR.format('gpu')),
     ('cuda', 0, ValueError, NO_GPU_FOR_ACCELERATOR.format('cuda')),
 ]
@@ -308,10 +316,22 @@ def test_load_raises_the_device_errors(accelerator, device, error, message, save
             == (error, message))
 
 
-def test_auto_accelerator_without_a_gpu_warns(device_rules, no_gpu):
-    expected = ('cpu', [(UserWarning, AUTO_WITHOUT_GPU_WARNING)])
-    assert recorded_messages(lambda: device_rules.load_device('auto', 'auto')) == expected
-    assert recorded_messages(lambda: device_rules.train_device('auto', 'auto')) == expected
+@pytest.mark.parametrize('accelerator, canonical', [('CPU', 'cpu'), ('Auto', 'auto'), ('GPU', 'gpu'), ('Cuda', 'cuda')])
+def test_accelerator_in_any_case_has_one_spelling(accelerator, canonical, device_rules):
+    assert device_rules.canonical_accelerator(accelerator) == canonical
+
+
+def test_accelerator_that_is_no_str_raises(device_rules):
+    assert raised(lambda: device_rules.canonical_accelerator(5)) == (ValueError, INVALID_ACCELERATOR.format(5))
+
+
+def test_auto_accelerator_without_a_gpu_gives_the_cpu_and_warns_only_when_asked(device_rules, no_gpu):
+    # The device rules resolve without warning; train() and load() warn once their checks have passed
+    assert recorded_messages(lambda: device_rules.load_device('auto', 'auto')) == ('cpu', [])
+    assert recorded_messages(lambda: device_rules.train_device('auto', 'auto')) == ('cpu', [])
+    expected = (None, [(UserWarning, AUTO_WITHOUT_GPU_WARNING)])
+    assert recorded_messages(lambda: device_rules.warn_cpu_without_gpu('auto')) == expected
+    assert recorded_messages(lambda: device_rules.warn_cpu_without_gpu('cpu')) == (None, [])
 
 
 def auto_warnings(record):

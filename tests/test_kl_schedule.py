@@ -203,7 +203,7 @@ def test_scvi_mode_settings_refuse_n_adv_annealing_epochs():
 
 def test_negative_n_adv_annealing_epochs_raise():
     model = make_model()
-    with pytest.raises(ValueError, match='n_adv_annealing_epochs must be 0'):
+    with pytest.raises(ValueError, match='n_adv_annealing_epochs must be at least 0'):
         train_recording_weights(model, 1, adversary={'n_adv_annealing_epochs': -1})
     assert not model.is_trained
 
