@@ -3,6 +3,13 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
+## [Unreleased]
+
+### Changed
+
+- PIANO needs torch 2.3 or later (before, the requirement said 2.2). PIANO reads the counts it stores as uint16 with
+  `torch.uint16`, which torch added in 2.3.
+
 ## [0.3.0] - 2026-12-16
 
 ### Summary
