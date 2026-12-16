@@ -672,7 +672,8 @@ class _VAEModel:
         chooses_device = _chooses_device(accelerator, devices)
         if not chooses_device and self._chosen_accelerator_devices is not None:
             accelerator, devices = self._chosen_accelerator_devices
-        # The device, resolved without its warning, which comes once every check has passed
+        # The device, resolved without its warning, which comes once every check has passed; the default GPU stays
+        # 'cuda', resolved only when the network moves there, after the determinism flags
         device = train_device(accelerator, devices)
         device_memory_mode = memory_mode_for_device(self._requested_memory_mode, accelerator, device)
         self._check_device_memory_mode_matches_training(device_memory_mode)
