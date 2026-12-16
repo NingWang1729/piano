@@ -90,7 +90,8 @@ class SCVI(_VAEModel):
     :param distribution: The count distribution, 'zinb' or 'nb' in any case (alias gene_likelihood); None: 'zinb'.
         'poisson' and 'normal' raise NotImplementedError.
     :param use_observed_lib_size: Only True. latent_distribution: only 'normal'.
-    :param exact: Train bit-identically to scvi-tools 1.4.2 (slower: uncompiled, FP32); see README, "Exact scVI mode".
+    :param exact: Train bit-identically to scvi-tools 1.4.2 (slower: uncompiled, FP32); see
+        docs/scvi_tools_migration.md, "Exact mode".
     :param copy_adata: False (default): training shares the counts of adata in memory, so they must not change while
         the model trains; True: the model copies them (more memory). With memory_mode='backed' it has no effect, with a
         warning.
