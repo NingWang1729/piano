@@ -150,7 +150,7 @@ stated otherwise. The docstrings of `SCVI` and `SCVI.train` list the supported a
 | `best_epoch` (PIANO extension) | the epoch of `model_best.pt` (None without `checkpoint_epochs`) | the epoch of the final weights |
 | `settings` (PIANO extension: the model's settings, read-only, by piano's names, as saves store them) | yes | yes; batch as the first categorical covariate key |
 | `get_latent_representation(memory_mode=...)`, `get_counterfactual(memory_mode=...)` (PIANO extension, note 5) | yes (latents) | yes |
-| `load_weights(path)` (PIANO extension, note 6) | yes | yes |
+| `load_weights(path, accelerator, device)` (PIANO extension, note 6) | yes | yes |
 | `save`, `load` | yes; folders saved by scvi-tools raise | the same |
 | `get_normalized_expression` | not yet | raises, pointing to `get_counterfactual` |
 | `get_counterfactual` (PIANO's own) | no | batch-corrected or counterfactual expected counts |
@@ -171,6 +171,7 @@ Notes:
 5. This `memory_mode` says where the call reads its cells from. None, the default, means the model's memory mode.
    Without a GPU, GPU modes fall back to CPU ones, with a warning.
 6. A weights file from training's `checkpoint_dir`, or a file saved with `torch.save(model.module.state_dict(), path)`.
+   As in `load()`, `accelerator` and `device` choose the model's device, which by default is a GPU if there is one.
 
 Errors: scvi-tools options that PIANO does not have yet raise a `NotImplementedError` that names what to use. So do
 unknown `train()` keywords. Unknown constructor or `get_latent_representation()` keywords raise a `TypeError`.

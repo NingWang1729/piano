@@ -118,7 +118,8 @@ class PIANO(_VAEModel):
         memory_mode='backed' it has no effect, with a warning.
     :param memory_mode: Where the training data are held ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'); None picks
         'GPU' when training on a GPU and 'CPU' on the CPU.
-    :param num_workers: DataLoader workers (CPU memory modes only, as in piano.model.SCVI).
+    :param num_workers: DataLoader worker processes; 'auto' (default) picks them for each run, as in piano.model.SCVI.
+        A number is used as given, in the CPU memory modes only.
     :param compile_model: Compile the training step with torch.compile; None: compiles.
     :param matmul_precision: 'high' (TF32 on Ampere and newer GPUs, faster) or 'highest' (FP32).
     :param deterministic: Use torch's deterministic algorithms. train() sets torch's flags, process-wide. Off by
@@ -146,7 +147,7 @@ class PIANO(_VAEModel):
                  n_hidden=256, latent_size=None, n_layers=3, dropout_rate=0.1, decoder_dropout_rate=0.0,
                  batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
                  distribution=None, parameterization='ksi-psi', adversarial=True, stratify_column=None,
-                 samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None, num_workers=0,
+                 samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None, num_workers='auto',
                  compile_model=None, matmul_precision='high', deterministic=False, random_seed=None, n_latent=None,
                  gene_likelihood=None, **other_keywords):
         # First, so that locals() holds only the arguments; other_keywords are only refused, never recorded

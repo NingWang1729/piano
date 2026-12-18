@@ -41,6 +41,7 @@ from torch.cuda import nvtx
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 
 from piano.core.config import LOSS_KEYS, check_early_stopping_metric
+from piano.core.devices import loader_num_workers
 from piano.core.random_state import exact_random_state
 from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_split
 from piano.core.torch_settings import scvi_tools_backend_settings
@@ -111,6 +112,17 @@ class TrainingPlan(ABC):
 
     def __init__(self, run, early_stopping_metric):
         self.run = run
+        # The loaders' DataLoader workers: the num_workers setting, with 'auto' resolved for the network's device. The
+        # settings refuse a number above 0 in a GPU memory mode, and 'auto' gives 0 there
+        data = run.config.data
+        self.num_workers = loader_num_workers(data.num_workers, data.memory_mode, run.device)
+        # Workers are kept across epochs, which saves starting them each epoch, except with deterministic=True. Without
+        # a generator of its own (deterministic=False), the loader draws a seed from torch's global generator, which
+        # the sampler also shuffles with, once per pass, and kept workers draw it only once: the batch order from the
+        # second epoch on then depends on whether there are workers. With deterministic=True the loader draws from its
+        # own seeded generator, so the batch order does not depend on the workers; starting them anew each epoch, as a
+        # loader without workers does, also makes every pass draw the same with and without workers
+        self.persistent_workers = self.num_workers > 0 and not run.config.training.deterministic
         # The call's results, filled in by the plan while it trains
         self.best_epoch = None
         self.history = None
@@ -227,7 +239,8 @@ class PianoTrainingPlan(TrainingPlan):
         self.n_cells = self.n_batches * training.batch_size if data.drop_last else sampler.total_samples
 
         note(self.run.config.output,
-             f'Training started using device={self.run.device} and memory_mode={data.memory_mode} with up to '
+             f'Training started using device={self.run.device} and memory_mode={data.memory_mode} '
+             f'(num_workers={self.num_workers}) with up to '
              f'{training.max_epochs} epochs and random seed {training.random_seed}')
         optimizer = self.optimizer()
         self.run.network.train()  # Set to training mode, as opposed to .eval()
@@ -245,13 +258,12 @@ class PianoTrainingPlan(TrainingPlan):
             self.run.dataset, batch_size=training.batch_size, device=sampler_device(data.memory_mode),
             shuffle=data.shuffle, drop_last=data.drop_last, samples_per_class=data.samples_per_class,
         )
-        # num_workers is 0 in GPU memory modes: the settings (piano.core.config) refuse anything else. The sampler
-        # draws from the dataset (its class labels); the loader reads the dataset, or its StoredBatches view when
-        # 'CPU' and 'SparseCPU' feed a GPU (loader_dataset)
+        # The sampler draws from the dataset (its class labels); the loader reads the dataset, or its StoredBatches view
+        # when 'CPU' and 'SparseCPU' feed a GPU (loader_dataset)
         return DataLoader(
             loader_dataset(self.run.dataset, data.memory_mode, self.run.device), batch_size=None,
-            num_workers=data.num_workers, sampler=sampler, worker_init_fn=worker_init_fn, generator=generator,
-            persistent_workers=data.num_workers > 0,
+            num_workers=self.num_workers, sampler=sampler, worker_init_fn=worker_init_fn, generator=generator,
+            persistent_workers=self.persistent_workers,
             pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
         )
 
@@ -377,7 +389,8 @@ class ScviTrainingPlan(TrainingPlan):
         self.run.network.train()
         optimizer = self.optimizer()
         note(output, f'Training in scVI mode on {len(self.train_indices)} cells ({len(self.validation_indices)} for '
-                     f'validation) using device={self.run.device} and memory_mode={data.memory_mode} with up to '
+                     f'validation) using device={self.run.device} and memory_mode={data.memory_mode} '
+                     f'(num_workers={self.num_workers}) with up to '
                      f'{training.max_epochs} epochs and random seed {training.random_seed}')
         return TrainingSetup(train_loader, optimizer)
 
@@ -399,9 +412,9 @@ class ScviTrainingPlan(TrainingPlan):
         sampler = TensorBatchSampler(subset, batch_size=self.run.config.training.batch_size,
                                      device=sampler_device(data.memory_mode), shuffle=shuffle, drop_last=drop_last)
         return DataLoader(
-            loader_dataset(subset, data.memory_mode, self.run.device), batch_size=None, num_workers=data.num_workers,
+            loader_dataset(subset, data.memory_mode, self.run.device), batch_size=None, num_workers=self.num_workers,
             sampler=sampler, worker_init_fn=worker_init_fn, generator=generator,
-            persistent_workers=data.num_workers > 0,
+            persistent_workers=self.persistent_workers,
             pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
         )
 
@@ -582,7 +595,7 @@ class ExactScviTrainingPlan(ScviTrainingPlan):
         subset = SubsetAnnDataset(self.run.dataset, indices, device=sampler_device(data.memory_mode))
         order = RandomSampler(subset) if shuffle else SequentialSampler(subset)
         return DataLoader(
-            loader_dataset(subset, data.memory_mode, self.run.device), batch_size=None, num_workers=data.num_workers,
+            loader_dataset(subset, data.memory_mode, self.run.device), batch_size=None, num_workers=self.num_workers,
             sampler=BatchSampler(order, batch_size=self.run.config.training.batch_size, drop_last=drop_last),
             persistent_workers=False,
             pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy

@@ -193,15 +193,49 @@ on a GPU and 'CPU' when training on the CPU.
   with only its genes. This holds for training and for queries.
 - A view of a backed AnnData that drops, reorders, or renames cells raises a `ValueError`. Write such a subset to a new
   file instead, e.g. with `adata = adata[cells].copy(filename='subset.h5ad')`, which returns the subset backed.
-- `num_workers` sets the number of DataLoader worker processes. It is allowed only in the CPU memory modes. In 'GPU'
-  or 'SparseGPU', or with `memory_mode=None` on a machine with a GPU, it raises a `ValueError`.
-- An inference call that reads its cells in a GPU memory mode uses 0 workers. It warns if `num_workers` is above 0.
+- An inference call that reads its cells in a GPU memory mode uses 0 workers. It warns if `num_workers` is a number
+  above 0.
 - The inference methods take their own `memory_mode`, which says where that call reads its cells from. None, the
   default, means the model's memory mode. Without a GPU, GPU modes fall back to CPU ones, with a warning.
 
+### DataLoader workers
+
+`num_workers` sets how many worker processes read the training data while the model trains. The default, 'auto',
+picks the number for each run from the device the model trains on, the memory mode, and the number of CPUs the
+process may run on (its CPU affinity). On a cluster, that is the CPUs the job was given, not all the CPUs of the
+machine. A container's CPU quota is not counted, so in a container limited to a few CPUs, pass a number.
+
+| Training device | Memory mode | `num_workers='auto'` uses |
+|---|---|---|
+| CPU | any | 0 |
+| GPU | 'GPU', 'SparseGPU', or 'CPU' | 0 |
+| GPU | 'SparseCPU' | 2 with 12 or more CPUs, else 0 |
+| GPU | 'backed' | 1 fewer than the CPUs, at least 2 and at most 32; 0 with a single CPU |
+
+Workers help only when building a minibatch takes long enough to keep the GPU waiting. On the CPU they would take CPUs
+away from training itself. The GPU memory modes hold the data on the GPU, which worker processes cannot use, and
+'CPU' builds its minibatches quickly enough on its own. 'SparseCPU' builds dense rows from sparse ones, which gains a
+little from a couple of workers on a machine with many CPUs and is slower with workers on one with few. Backed mode
+reads every minibatch from disk, so it trains much faster with about one worker per CPU. It leaves one CPU to the
+training process itself.
+
+A number, such as `num_workers=4`, is used as given and overrides 'auto'. A number above 0 is allowed only in the CPU
+memory modes. In 'GPU' or 'SparseGPU', or with `memory_mode=None` on a machine with a GPU, it raises a `ValueError`.
+Inference calls resolve 'auto' the same way, from the call's memory mode and the device the model is on. They start
+their workers anew for each call, which takes a moment, so a model meant for many small queries in backed mode on a
+GPU is faster built with `num_workers=0`. The model's settings keep 'auto', and so does a saved model. The command
+line prints the number used in the line that starts training.
+
+The number of workers can change the order in which the cells are drawn. By default, with `deterministic=False`,
+the workers are kept from one epoch to the next, which saves the time to start them. The order of the batches after
+the first epoch then depends on whether there are workers. So the same seed can train a slightly different model on
+machines with different numbers of CPUs, since 'auto' picks the workers from the CPUs. With `deterministic=True`,
+the loader seeds its own random generator and starts the workers anew each epoch, and the same seed trains the same
+model with any number of workers.
+
 ## Devices
 
-- The model stays on the CPU until `train()`.
+- The model stays on the CPU until `train()` or `load_weights()` moves it.
 - `accelerator` is 'auto', 'gpu', 'cuda', or 'cpu', and case doesn't matter. Other values raise a `ValueError`, and
   scvi-tools' 'tpu', 'mps', and 'hpu' raise a `NotImplementedError`.
 - `accelerator='auto'` without a GPU uses the CPU, with a warning. `accelerator='gpu'` without a GPU raises a
@@ -211,8 +245,8 @@ on a GPU and 'CPU' when training on the CPU.
 - A device you choose in `train()` with `accelerator` or `devices` sticks. Later `train()` calls that leave both at
   'auto' train with the same accelerator and devices. Without a choice, each call trains on the default device. A
   call that raises keeps the earlier choice.
-- A save keeps no device choice. But a device you choose with `load()`'s `accelerator` or `device` sticks in the same
-  way.
+- A save keeps no device choice. But a device you choose with the `accelerator` or `device` of `load()` or
+  `load_weights()` sticks in the same way.
 
 ## Training
 
@@ -383,6 +417,10 @@ This fine-tunes the model. The optimizer, the KL and adversary warm-ups, and the
 are counted from 1. If the file does not fit the model, `load_weights` raises a `ValueError` before it changes any
 weight. The file does not fit if its tensors don't, or if a `var_names.csv` beside it lists other genes. Resuming
 training exactly where it stopped is not supported yet.
+
+Like `load()`, `load_weights` moves the model to a GPU if there is one, so inference after it runs there. Pass
+`accelerator='cpu'` to put the model on the CPU. A device chosen earlier, in `train()`, `load()`, or `load_weights()`,
+is kept when both arguments are left at 'auto'.
 
 ## Reproducibility
 

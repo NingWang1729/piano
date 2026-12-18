@@ -97,8 +97,11 @@ class SCVI(_VAEModel):
         warning.
     :param memory_mode: Where the training data are held ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'); None picks
         'GPU' when training on a GPU and 'CPU' on the CPU.
-    :param num_workers: DataLoader workers (CPU memory modes only: with memory_mode=None on a machine with a CUDA GPU,
-        num_workers > 0 raises a ValueError at construction; pass memory_mode='CPU').
+    :param num_workers: DataLoader worker processes. 'auto' (default) picks them for each run from the training device,
+        the memory mode, and the CPUs the process may use: none on the CPU, and on a GPU some only in 'SparseCPU' with
+        many CPUs and in 'backed' (see docs/usage.md). A number is used as given, in the CPU memory modes only: with
+        memory_mode=None on a machine with a CUDA GPU, num_workers > 0 raises a ValueError at construction; pass
+        memory_mode='CPU'.
     :param compile_model: Compile the training step with torch.compile; None: compiles unless exact.
     :param matmul_precision: 'highest' (FP32, as scvi-tools) or 'high' (TF32 on Ampere and newer GPUs, faster).
     :param deterministic: Use torch's deterministic algorithms. train() sets torch's flags, process-wide, in every
@@ -126,7 +129,7 @@ class SCVI(_VAEModel):
                  n_hidden=256, latent_size=None, n_layers=3, dropout_rate=0.1, batchnorm_eps=None,
                  batchnorm_momentum=None, epsilon=None, dispersion='gene', distribution=None,
                  use_observed_lib_size=True, latent_distribution='normal',
-                 exact=False, copy_adata=False, memory_mode=None, num_workers=0, compile_model=None,
+                 exact=False, copy_adata=False, memory_mode=None, num_workers='auto', compile_model=None,
                  matmul_precision='highest', deterministic=False, random_seed=None,
                  n_latent=None, gene_likelihood=None):
         # First, so that locals() holds only the arguments

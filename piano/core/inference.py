@@ -37,7 +37,7 @@ from piano.core.adata_checks import (
     warn_unseen_sparse_categories,
 )
 from piano.core.config import canonical_memory_mode, is_integer
-from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mode
+from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, is_auto, loader_num_workers
 from piano.core.model_factory import model_implementation
 from piano.core.torch_settings import matmul_precision
 from piano.core.training_data import make_dataset, sampler_device
@@ -134,28 +134,30 @@ def inference_batch_size(batch_size, config):
     return batch_size
 
 
-def _inference_num_workers(num_workers, memory_mode):
+def _inference_num_workers(num_workers, memory_mode, device):
     """
     Return the number of DataLoader workers for an inference loader over a dataset in memory_mode (the one it actually
-    uses, after any CPU fallback): 0 in a GPU memory mode, with a warning if num_workers > 0, else num_workers.
+    uses, after any CPU fallback), for a model on device: 0 in a GPU memory mode, with a warning if num_workers > 0;
+    else num_workers, with 'auto' resolved as for training (piano.core.devices.auto_num_workers).
     """
-    # GPU and SparseGPU datasets hold CUDA tensors, which forked worker processes cannot use
-    if memory_mode in ('GPU', 'SparseGPU') and num_workers > 0:
+    # GPU and SparseGPU datasets hold CUDA tensors, which forked worker processes cannot use. 'auto' gives 0 there
+    # without a warning, as it asks for no particular number
+    if memory_mode in ('GPU', 'SparseGPU') and not is_auto(num_workers) and num_workers > 0:
         warn(
             f"memory_mode='{memory_mode}' holds the data on the GPU, which worker processes cannot use: using "
             f"num_workers=0 for this call instead of num_workers={num_workers}"
         )
         return 0
-    return num_workers
+    return loader_num_workers(num_workers, memory_mode, device)
 
 
 def inference_loader(dataset, batch_size, memory_mode, num_workers, device):
     """
     A DataLoader for latents or counterfactuals over every cell of dataset (built in memory_mode) once, in order, in
-    minibatches of batch_size cells (the last one smaller), with num_workers worker processes, or none in a GPU memory
-    mode (_inference_num_workers), for a model on device.
+    minibatches of batch_size cells (the last one smaller), with num_workers worker processes ('auto': as many as
+    training would use), or none in a GPU memory mode (_inference_num_workers), for a model on device.
     """
-    workers = _inference_num_workers(num_workers, memory_mode)
+    workers = _inference_num_workers(num_workers, memory_mode, device)
     # The sampler gives each minibatch's indices at once, on the memory mode's device, and the dataset reads them in
     # one call, so the DataLoader itself batches nothing (batch_size=None)
     sampler = TensorBatchSampler(dataset, batch_size=batch_size, device=sampler_device(memory_mode), shuffle=False,

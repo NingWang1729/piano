@@ -17,6 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import importlib
+import os
 import warnings
 
 import anndata as ad
@@ -485,6 +486,28 @@ def test_inference_loader_workers(num_workers, memory_mode, expected, inference)
 def test_inference_loader_warns_of_workers_in_a_gpu_memory_mode(inference):
     with pytest.warns(UserWarning, match="using num_workers=0 for this call instead of num_workers=4"):
         inference.inference_loader(cpu_query_dataset(inference), 3, 'GPU', 4, 'cpu')
+
+
+@pytest.mark.parametrize('memory_mode, device, expected', [
+    ('SparseCPU', 'cuda', 2), ('SparseCPU', 'cuda:0', 2), ('SparseCPU', 'cpu', 0), ('CPU', 'cuda', 0),
+    ('backed', 'cpu', 0),
+])
+def test_inference_loader_resolves_auto_for_the_models_device(memory_mode, device, expected, inference, monkeypatch):
+    # The same rule as training, with the call's memory mode and the device of the model's network. The loader is
+    # only built, not read, so no GPU is needed
+    monkeypatch.setattr(os, 'sched_getaffinity', lambda pid: set(range(16)), raising=False)
+    loader = inference.inference_loader(cpu_query_dataset(inference), 3, memory_mode, 'auto', device)
+    assert loader.num_workers == expected
+
+
+@pytest.mark.parametrize('memory_mode', ['GPU', 'SparseGPU'])
+def test_inference_loader_takes_auto_in_a_gpu_memory_mode_without_a_warning(memory_mode, inference):
+    # 'auto' asks for no number of workers, so using none in GPU memory changes nothing the caller asked for
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        loader = inference.inference_loader(cpu_query_dataset(inference), 3, memory_mode, 'auto', 'cuda')
+    assert loader.num_workers == 0
+    assert record == []
 
 
 def test_inference_loader_reads_every_cell_once_in_order(inference):

@@ -90,6 +90,12 @@ LOAD_ON_CPU_MEMORY_MODE_WARNING = (
     "CPU: it now uses memory_mode='{fallback_memory_mode}'. To keep memory_mode='{memory_mode}', load it on a machine "
     "with a CUDA GPU, without accelerator='cpu'. A save of this model keeps memory_mode='{fallback_memory_mode}'."
 )
+# The same switch when load_weights(accelerator='cpu') moves a model to the CPU, filled in as the one above
+LOAD_WEIGHTS_ON_CPU_MEMORY_MODE_WARNING = (
+    "This model was built with memory_mode='{memory_mode}', which holds the data on a GPU, but load_weights() moved "
+    "it to the CPU: it now uses memory_mode='{fallback_memory_mode}'. To keep memory_mode='{memory_mode}', call "
+    "load_weights() without accelerator='cpu'. A save of this model keeps memory_mode='{fallback_memory_mode}'."
+)
 # The fix that the errors for a save in an earlier format or with other settings give, since no other piano version
 # loads these saves
 RETRAIN_FIX = "Train the model again with this version and save it"
@@ -452,9 +458,9 @@ class _VAEModel:
         Build the model on adata, with its genes, covariates and initial weights.
 
         The weights are drawn from the setting random_seed, or from piano.settings.seed if it is None. The constructor
-        writes nothing into adata and no files, and copies no data to a GPU. The model stays on the CPU until train()
-        moves it. Python's, numpy's and torch's CPU random generators, and the CUDA ones once CUDA is in use, are left
-        as they were. So are torch's determinism flags, which train() sets.
+        writes nothing into adata and no files, and copies no data to a GPU. The model stays on the CPU until train() or
+        load_weights() moves it. Python's, numpy's and torch's CPU random generators, and the CUDA ones once CUDA is in
+        use, are left as they were. So are torch's determinism flags, which train() sets.
 
         :param init_args: The subclass's constructor arguments, which save() records.
         :param model_settings: The settings these arguments give, under the settings' names, memory_mode and random_seed
@@ -465,8 +471,8 @@ class _VAEModel:
         self._init_args = init_args
         # Each epoch's metrics over all train() calls, {name: [value per epoch]}; None before training
         self._history = None
-        # The (accelerator, devices) the user last chose, in load() or in a train() call that succeeded, under train()'s
-        # argument names; None if never chosen
+        # The (accelerator, devices) the user last chose, in load(), load_weights(), or a train() call that succeeded,
+        # under train()'s argument names; None if never chosen
         self._chosen_accelerator_devices = None
         # The requested memory mode (piano.core.devices): None asks for the device's default; train() turns it into the
         # device memory mode (memory_mode_for_device)
@@ -567,7 +573,8 @@ class _VAEModel:
             memory_mode=None picks 'CPU', and an explicit 'GPU' or 'SparseGPU' with accelerator='cpu' raises a
             ValueError. A device chosen with accelerator or devices sticks: later calls that leave both at 'auto' train
             with the same accelerator and devices. Without a choice, each call trains on the default device, as in
-            scvi-tools. A call that raises keeps the earlier choice. A device chosen in load() sticks in the same way.
+            scvi-tools. A call that raises keeps the earlier choice. A device chosen in load() or load_weights() sticks
+            in the same way.
         :param devices: 'auto' or 1 (one device, as in scvi-tools: the current GPU), or [i] for GPU i. Several devices
             (an integer above 1, -1, a longer list) raise NotImplementedError; 0 and other values a ValueError.
         :param batch_size: Cells per training minibatch; one that leaves an epoch without minibatches raises a
@@ -629,7 +636,8 @@ class _VAEModel:
         On a loaded model, train() trains it for more epochs, starting from its saved weights, on the AnnData given to
         load() (or the saved one; without either, train() raises a ValueError; so do labels of a categorical covariate
         it was not trained on). A save holds no training data, so the first train() after load() may use any
-        accelerator, which later calls must then keep. A save keeps no choice, but a device chosen in load() sticks.
+        accelerator, which later calls must then keep. A save keeps no choice, but a device chosen in load() or
+        load_weights() sticks.
         Each epoch's line shows "Epoch n/N", n counted from 1 within this call and N = max_epochs (lines that end before
         N mean early stopping), the epoch's losses (SCVI: the training loss, its reconstruction and KL parts, and the
         validation ELBO on epochs that score it, i.e. with early_stopping or checkpoint_epochs; PIANO: the total, ELBO,
@@ -1008,7 +1016,7 @@ class _VAEModel:
         return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers,
                                 self._model_state.network.device)
 
-    def load_weights(self, path):
+    def load_weights(self, path, accelerator='auto', device='auto'):
         """
         Replace the model's weights with those of the weights file path, for inference and further training.
 
@@ -1019,15 +1027,40 @@ class _VAEModel:
         covariates nor the settings that hold no tensor (the dropout rates, the batch normalization constants and
         epsilon), so these cannot be checked and must be those this model was built with. A file that does not fit
         raises a ValueError before any weight changes, as do a missing or unreadable file and one holding other objects
-        than tensors (it is read with torch.load(weights_only=True)). The weights go to the model's device.
+        than tensors (it is read with torch.load(weights_only=True)).
 
         Only the weights are loaded. A later train() starts from them as a second train() call starts from the current
         weights: its optimizer state, KL and adversary warm-ups and random state start again, so it fine-tunes the
         loaded weights rather than resuming the run that wrote them. Afterwards is_trained is True, while best_epoch,
         train_indices and validation_indices are None, since no train() call of this model gave these weights; history
         is unchanged.
+
+        The model moves to the device that accelerator and device name, as in load(), so that inference runs there.
+        Moving it to a GPU starts CUDA, as load() does.
+
+        :param accelerator: 'auto' (a CUDA GPU if there is one, else the CPU with a warning), 'gpu' or 'cuda' (a
+            ValueError without a CUDA GPU) or 'cpu', in any case. With 'cpu', a model built with memory_mode 'GPU' or
+            'SparseGPU' switches to 'CPU' or 'SparseCPU', with a warning, as in load().
+        :param device: 'auto' (the current GPU), or a GPU index such as 0. A device chosen with accelerator or device
+            sticks: later train() and load_weights() calls that leave both at 'auto' use it. With both at 'auto', a
+            device chosen earlier in train(), load(), or load_weights() is kept.
+        :raises ValueError: Also raised when the device's memory mode cannot use the training data that an earlier
+            train() call built, for example accelerator='cpu' after training in a GPU memory mode. Nothing changes
+            before it is raised.
         """
+        accelerator = canonical_accelerator(accelerator)
         path = os.fspath(path)
+        # Check the device first, as load() does, so a request this machine cannot run raises before the file is read
+        # (the result is unused). Then, as in train(), a call that chooses no device uses the last one chosen, which is
+        # held in train()'s (accelerator, devices) form
+        load_device(accelerator, device)
+        devices = _devices_for_load_device(device)
+        chooses_device = _chooses_device(accelerator, devices)
+        if not chooses_device and self._chosen_accelerator_devices is not None:
+            accelerator, devices = self._chosen_accelerator_devices
+        # The default GPU stays 'cuda', resolved only when the network moves there
+        target_device = train_device(accelerator, devices)
+        self._check_load_weights_device_fits_training_data(accelerator, target_device)
         self._check_weights_path_is_no_folder(path)
         # read_weights_only's errors name the file and their own fix
         weights = read_weights_only(path)
@@ -1035,8 +1068,33 @@ class _VAEModel:
         # The genes first: a file of a run on other genes would also fail the shapes, with a less clear fix
         self._check_genes_file_matches(os.path.join(os.path.dirname(path), 'var_names.csv'), path)
         _check_weights_fit_network(weights, network, path)
+
+        # Every check has passed, so changes start here. The network moves first, so a failed move (e.g. out of GPU
+        # memory) leaves the weights as they were
+        network.to(target_device)
         network.load_state_dict(weights, strict=True)
         self._model_state.keep_loaded_weights()
+        # Only accelerator='cpu' needs it: with 'auto' on a machine without a GPU, the constructor already fell back
+        if accelerator == 'cpu':
+            self._fall_back_requested_memory_mode_on_cpu(target_device, LOAD_WEIGHTS_ON_CPU_MEMORY_MODE_WARNING)
+        if chooses_device:
+            self._chosen_accelerator_devices = (accelerator, devices)
+        warn_cpu_without_gpu(accelerator)
+
+    def _check_load_weights_device_fits_training_data(self, accelerator, device):
+        """
+        Raise a ValueError if load_weights() would put the model on a device whose memory mode cannot use the training
+        data an earlier train() call built and kept.
+
+        accelerator and device are the call's, after an earlier choice was applied. The memory mode is the one train()
+        would then use: the requested one, after the CPU fallback that accelerator='cpu' makes.
+        """
+        if self._training_data is None:  # A loaded model without an AnnData has no training data
+            return
+        requested = self._requested_memory_mode
+        if accelerator == 'cpu' and has_cpu_fallback(requested):
+            requested = cpu_fallback(requested)
+        self._check_device_memory_mode_matches_training(memory_mode_for_device(requested, accelerator, device))
 
     def _check_weights_path_is_no_folder(self, path):
         """Raise a ValueError if path is a folder, such as one that save() wrote, naming load() for those."""
@@ -1160,7 +1218,8 @@ class _VAEModel:
             build a new model (it starts from new weights).
         :param device: 'auto' (the current GPU), or a GPU index such as 0. The model is loaded to this device; train()
             may still choose another. A device chosen with accelerator or device sticks: later train() calls that leave
-            accelerator and devices at 'auto' train on it. With both at 'auto', train() uses its default device.
+            accelerator and devices at 'auto' train on it, and later load_weights() calls that leave both at 'auto'
+            keep it. With both at 'auto', train() uses its default device.
         :param prefix: The prefix given to save().
         """
         accelerator = canonical_accelerator(accelerator)
@@ -1187,7 +1246,7 @@ class _VAEModel:
         # The tensors were read to the CPU, so a model saved with its network on a GPU loads without one
         model._model_state.network.to(device).eval()
         model._use_cpu_memory_mode_without_gpu()
-        model._fall_back_requested_memory_mode_on_cpu(device)
+        model._fall_back_requested_memory_mode_on_cpu(device, LOAD_ON_CPU_MEMORY_MODE_WARNING)
         if adata is None and _files.holds_saved_anndata(info, prefix):
             adata = model._read_saved_adata(dir_path, prefix)
         model._set_adata(adata)
@@ -1232,19 +1291,22 @@ class _VAEModel:
         if not torch.cuda.is_available() and has_cpu_fallback(memory_mode):
             self._model_state.config = self._model_state.config.replace(memory_mode=cpu_fallback(memory_mode))
 
-    def _fall_back_requested_memory_mode_on_cpu(self, device):
+    def _fall_back_requested_memory_mode_on_cpu(self, device, warning):
         """
-        Switch a requested GPU memory mode to its CPU fallback, with a warning, when the model is loaded on the CPU.
+        Switch a requested GPU memory mode to its CPU fallback, with the warning given, when load() or load_weights()
+        puts the model on the CPU.
 
-        The device is the CPU with load(accelerator='cpu'), which later train() calls keep, or without a CUDA GPU. A GPU
-        memory mode cannot hold the data there, and train(accelerator='cpu') would raise for it with a fix (the
-        constructor's memory_mode) that a loaded model cannot take.
+        The device is the CPU with load(accelerator='cpu') or load_weights(accelerator='cpu'), which later train() calls
+        keep, or without a CUDA GPU. A GPU memory mode cannot hold the data there, and train(accelerator='cpu') would
+        raise for it with a fix (the constructor's memory_mode) that a loaded model cannot take. After
+        load_weights(accelerator='cpu'), the switch spares the user that error on the next train() call.
+
+        :param warning: The warning's text, with {memory_mode} and {fallback_memory_mode} to fill in.
         """
         requested = self._requested_memory_mode
         if torch.device(device).type == 'cpu' and has_cpu_fallback(requested):
             self._requested_memory_mode = cpu_fallback(requested)
-            warn(LOAD_ON_CPU_MEMORY_MODE_WARNING.format(memory_mode=requested,
-                                                        fallback_memory_mode=self._requested_memory_mode))
+            warn(warning.format(memory_mode=requested, fallback_memory_mode=self._requested_memory_mode))
 
     @classmethod
     def _check_saved_class(cls, saved_class, dir_path):
@@ -1348,7 +1410,7 @@ class _VAEModel:
 
     @property
     def device(self):
-        """The device of the model's weights (the CPU until train() moves them)."""
+        """The device of the model's weights (the CPU until train(), load(), or load_weights() moves them)."""
         return self._model_state.network.device
 
     @property
