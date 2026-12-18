@@ -62,7 +62,7 @@ def make_random_csr(n_rows, n_cols, density=0.05, seed=0):
 CASES = [
     pytest.param(
         dict(n_rows=256, n_cols=50_000, density=0.03),
-        torch.uint16 if hasattr(torch, "uint16") else torch.int16,
+        torch.uint16,
         id="uint16_indices",
     ),
     pytest.param(
