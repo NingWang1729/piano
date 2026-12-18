@@ -72,7 +72,8 @@ uv pip install -r requirements.txt --index-strategy unsafe-best-match         # 
 
 On the CPU, training can compile the training step with torch.compile, which needs a C++ compiler. It is compiled with
 `compile_model=True`, and also with the default, None, except in exact mode. If there is no compiler, creating a model
-raises a `RuntimeError`, and so does training on the CPU on a machine with a GPU.
+on a machine without a GPU raises a `RuntimeError`, and so does every training run that compiles on the CPU,
+including one after `load()`.
 
 | System | Compiler |
 |---|---|
