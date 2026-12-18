@@ -63,9 +63,9 @@ def make_model(mode='piano', **kwargs):
                              **kwargs)
 
 
-def train(model):
-    """Train model for 2 epochs in batches of BATCH_SIZE, on the device train() picks."""
-    model.train(max_epochs=2, batch_size=BATCH_SIZE)
+def train(model, accelerator='auto'):
+    """Train model for 2 epochs in batches of BATCH_SIZE, on the device accelerator picks."""
+    model.train(max_epochs=2, batch_size=BATCH_SIZE, accelerator=accelerator)
 
 
 @pytest.fixture
@@ -125,7 +125,7 @@ with warnings.catch_warnings(record=True) as record:
     warnings.simplefilter('always')
     model = make_model(mode={mode!r}, memory_mode={memory_mode!r}, compile_model=True)
 compile_model = model.settings['compile_model']
-train(model)
+train(model, accelerator={accelerator!r})
 latent = np.asarray(model.get_latent_representation())
 print(json.dumps({{
     'warnings': [str(warning.message) for warning in record], 'compile_model': compile_model,
@@ -140,7 +140,8 @@ def test_compile_model_compiles_training_on_cpu(tmp_path, mode, memory_mode):
     # Previously the training step was compiled only with a CUDA GPU, and memory_mode='GPU' falling back to 'CPU' also
     # turned compile_model off. A fresh inductor cache in tmp_path makes the run compile for real (a cache shared with
     # other runs could hold kernels built for another thread count)
-    code = TRAIN_COMPILED_ON_CPU.format(tests_dir=TESTS_DIR, tmp_path=str(tmp_path), mode=mode, memory_mode=memory_mode)
+    code = TRAIN_COMPILED_ON_CPU.format(tests_dir=TESTS_DIR, tmp_path=str(tmp_path), mode=mode, memory_mode=memory_mode,
+                                        accelerator='auto')
     result = subprocess.run([sys.executable, '-c', code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=600,
                             env={**os.environ, 'CUDA_VISIBLE_DEVICES': '',
                                  'TORCHINDUCTOR_CACHE_DIR': str(tmp_path / 'inductor_cache')})
@@ -149,6 +150,22 @@ def test_compile_model_compiles_training_on_cpu(tmp_path, mode, memory_mode):
 
     fallback_warnings = [message for message in run['warnings'] if "using memory_mode='CPU'" in message]
     assert len(fallback_warnings) == (1 if memory_mode == 'GPU' else 0)
+    assert (run['compile_model'], run['device']) == (True, 'cpu')
+    assert run['graphs'] > 0
+    assert run['latent_shape'] == [N_CELLS, 4]
+    assert run['latent_finite']
+
+
+def test_compile_model_compiles_training_on_cpu_with_gpu_visible(tmp_path):
+    # Coverage: train(accelerator='cpu') with CUDA left visible passes the C++ compiler check and compiles on the CPU.
+    # On a GPU machine the network starts on the CPU and stays there; on a CPU-only machine this is the run above
+    code = TRAIN_COMPILED_ON_CPU.format(tests_dir=TESTS_DIR, tmp_path=str(tmp_path), mode='piano', memory_mode='CPU',
+                                        accelerator='cpu')
+    result = subprocess.run([sys.executable, '-c', code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=600,
+                            env={**os.environ, 'TORCHINDUCTOR_CACHE_DIR': str(tmp_path / 'inductor_cache')})
+    assert result.returncode == 0, result.stderr[-3000:]
+    run = json.loads(result.stdout.strip().splitlines()[-1])
+
     assert (run['compile_model'], run['device']) == (True, 'cpu')
     assert run['graphs'] > 0
     assert run['latent_shape'] == [N_CELLS, 4]
@@ -174,6 +191,34 @@ def test_load_without_cpp_compiler_keeps_compile_model_for_inference(no_gpu, res
         loaded = piano.model.PIANO.load(str(tmp_path / 'model'), adata=make_adata(), accelerator='cpu')
         assert loaded.settings['compile_model'] is True
         assert np.asarray(loaded.get_latent_representation(make_adata())).shape == (N_CELLS, 4)
+
+
+# Training on the CPU checks for the compiler wherever the network is. The model is built while the compiler is still
+# there (creation checks for it without a GPU), so the network is on the CPU when the compiler goes missing. Before,
+# train() checked only when the network moved from a GPU to the CPU, so these runs (after load() on any machine, on a
+# new model on a GPU machine) skipped the check and failed inside torch.compile at the first step, with torch's error
+@pytest.mark.parametrize('mode', ['piano', 'scvi'])
+def test_train_on_cpu_without_cpp_compiler_raises_before_training(mode, fresh_compiler_state, restore_determinism):
+    model = make_model(mode=mode, memory_mode='CPU', compile_model=True)
+    assert model.device.type == 'cpu'
+
+    # torch's config patch, as in no_cpp_compiler
+    with torch._inductor.config.patch({'cpp.cxx': ('no_such_cpp_compiler',)}):
+        with pytest.raises(RuntimeError, match='compile_model=True'):
+            model.train(max_epochs=1, batch_size=BATCH_SIZE, accelerator='cpu')
+    assert not model.is_trained
+
+
+def test_train_after_load_on_cpu_without_cpp_compiler_raises(fresh_compiler_state, restore_determinism, tmp_path):
+    # Saved untrained (compiles nothing) while the compiler is still there; load(accelerator='cpu') keeps the network on
+    # the CPU, and train() trains there
+    make_model(memory_mode='CPU', compile_model=True).save(str(tmp_path / 'model'))
+
+    with torch._inductor.config.patch({'cpp.cxx': ('no_such_cpp_compiler',)}):
+        loaded = piano.model.PIANO.load(str(tmp_path / 'model'), adata=make_adata(), accelerator='cpu')
+        with pytest.raises(RuntimeError, match='compile_model=True'):
+            loaded.train(max_epochs=1, batch_size=BATCH_SIZE)
+    assert not loaded.is_trained
 
 
 # A test using no_cpp_compiler, then one checking that torch's C++ compiler setting is back, run by pytest in a fresh

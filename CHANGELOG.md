@@ -22,6 +22,12 @@ All notable changes to PIANO are listed here, newest first, in the style of
   line has no flag for the number of workers. With deterministic training, a 'CPU' model is the same with or without
   workers. The model classes take `num_workers`, which is 0 by default as before.
 
+### Fixed
+
+- Training on the CPU with `compile_model=True` and no C++ compiler raises PIANO's error naming the fix before
+  training starts, on every machine. Before, `train()` after `load()`, and `train(accelerator='cpu')` on a new model on
+  a machine with a GPU, skipped the compiler check and failed inside torch.compile at the first step.
+
 ## [0.3.0] - 2026-12-16
 
 ### Summary

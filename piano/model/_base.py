@@ -805,11 +805,11 @@ class _VAEModel:
         """
         Raise if device is a CUDA device this machine lacks, or if CPU training must compile without a C++ compiler.
 
-        The compiler check is the one creation makes without a GPU: it applies with compile_model when training moves
-        the network to the CPU.
+        The compiler check is the one creation makes without a GPU. It runs on every call that trains on the CPU with
+        compile_model, wherever the network is.
         """
         check_cuda_device_exists(device)
-        if config.training.compile_model and torch.device(device).type == 'cpu' and self.device.type != 'cpu':
+        if config.training.compile_model and torch.device(device).type == 'cpu':
             check_cpp_compiler()
 
     def _train_network(self, config):
