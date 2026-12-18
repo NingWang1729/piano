@@ -245,7 +245,8 @@ def warn_cpu_without_gpu(accelerator):
     """
     Warn that the model uses the CPU if accelerator is 'auto' and this machine has no CUDA GPU.
 
-    train() and load() call this once every check of the call has passed, so a call that raises gives no warning.
+    train(), load(), and load_weights() call this once every check of the call has passed, so a call that raises gives
+    no warning.
     """
     if accelerator == 'auto' and not torch.cuda.is_available():
         warn("No CUDA GPU is available: using the CPU, which is much slower to train on. Pass accelerator='cpu' to use "

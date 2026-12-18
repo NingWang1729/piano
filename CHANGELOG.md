@@ -7,6 +7,13 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ### Changed
 
+- `load_weights(path)` takes `accelerator='auto'` and `device='auto'`, as `load()` does, and moves the model to the
+  device they name. By default it keeps a device chosen earlier in `train()` or `load()`, and otherwise picks a CUDA
+  GPU if there is one, or else the CPU, with a warning. Before, the model stayed where it was, so a model built and
+  given weights with `load_weights` ran inference on the CPU even on a GPU machine. `accelerator='cpu'` puts it on
+  the CPU, and switches a 'GPU' or 'SparseGPU' memory mode to 'CPU' or 'SparseCPU' with a warning. A device chosen
+  here sticks for later `train()` calls, as one chosen in `load()` does. `load_weights(path, accelerator='cpu')`
+  raises a `ValueError` for a model whose earlier `train()` kept its training data in GPU memory.
 - PIANO needs torch 2.3 or later (before, the requirement said 2.2). PIANO reads the counts it stores as uint16 with
   `torch.uint16`, which torch added in 2.3.
 - Training on a GPU in the 'CPU' and 'SparseCPU' memory modes is faster than in 0.3.0 with DataLoader workers, and as

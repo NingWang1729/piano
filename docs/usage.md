@@ -201,7 +201,7 @@ on a GPU and 'CPU' when training on the CPU.
 
 ## Devices
 
-- The model stays on the CPU until `train()`.
+- The model stays on the CPU until `train()` or `load_weights()` moves it.
 - `accelerator` is 'auto', 'gpu', 'cuda', or 'cpu', and case doesn't matter. Other values raise a `ValueError`, and
   scvi-tools' 'tpu', 'mps', and 'hpu' raise a `NotImplementedError`.
 - `accelerator='auto'` without a GPU uses the CPU, with a warning. `accelerator='gpu'` without a GPU raises a
@@ -211,8 +211,8 @@ on a GPU and 'CPU' when training on the CPU.
 - A device you choose in `train()` with `accelerator` or `devices` sticks. Later `train()` calls that leave both at
   'auto' train with the same accelerator and devices. Without a choice, each call trains on the default device. A
   call that raises keeps the earlier choice.
-- A save keeps no device choice. But a device you choose with `load()`'s `accelerator` or `device` sticks in the same
-  way.
+- A save keeps no device choice. But a device you choose with the `accelerator` or `device` of `load()` or
+  `load_weights()` sticks in the same way.
 
 ## Training
 
@@ -383,6 +383,10 @@ This fine-tunes the model. The optimizer, the KL and adversary warm-ups, and the
 are counted from 1. If the file does not fit the model, `load_weights` raises a `ValueError` before it changes any
 weight. The file does not fit if its tensors don't, or if a `var_names.csv` beside it lists other genes. Resuming
 training exactly where it stopped is not supported yet.
+
+Like `load()`, `load_weights` moves the model to a GPU if there is one, so inference after it runs there. Pass
+`accelerator='cpu'` to put the model on the CPU. A device chosen earlier, in `train()`, `load()`, or `load_weights()`,
+is kept when both arguments are left at 'auto'.
 
 ## Reproducibility
 
