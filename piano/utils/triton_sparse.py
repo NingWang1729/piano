@@ -46,7 +46,6 @@ def _csr_expand_kernel(
     BLOCK: tl.constexpr,
     _ptr_is_i64: tl.constexpr,
     _inds_are_u16: tl.constexpr,
-    _inds_are_i16: tl.constexpr,
 ):
     m = tl.program_id(0)                  # one program ⇒ one row
 
@@ -71,10 +70,6 @@ def _csr_expand_kernel(
         # ---- load column indices, cast to int32 -------------------------
         if tl.constexpr(_inds_are_u16):
             cols16 = tl.load(idx_ptr + csr_i, mask=mask, other=0)   # uint16
-            cols32 = cols16.to(tl.int32)
-
-        elif tl.constexpr(_inds_are_i16):
-            cols16 = tl.load(idx_ptr + csr_i, mask=mask, other=0)   # int16
             cols32 = cols16.to(tl.int32)
 
         else:                           # indices stored as int32 or int64
@@ -111,7 +106,6 @@ def expand_rows(
         ncols, BLOCK=block,
         _ptr_is_i64   = indptr.dtype  == torch.int64,
         _inds_are_u16 = indices.dtype == torch.uint16,
-        _inds_are_i16 = indices.dtype == torch.int16,
     )
     return out
 
@@ -130,7 +124,7 @@ class SparseTritonMatrix:
         indptr_dtype = torch.int32 if nnz_total < 2**31 else torch.int64
 
         if self.ncols <= 0xFFFF:
-            idx_dtype = torch.uint16 if hasattr(torch, "uint16") else torch.int16
+            idx_dtype = torch.uint16
         elif self.ncols < 2**31:
             idx_dtype = torch.int32
         else:
