@@ -322,7 +322,7 @@ def test_piano_training_prints_its_notes_in_order(tmp_path, capsys, monkeypatch)
 
     best = model.best_epoch
     assert training_notes(lines) == [
-        'Training started using device=cpu and memory_mode=CPU with up to 2 epochs and random seed 0',
+        'Training started using device=cpu and memory_mode=CPU (num_workers=0) with up to 2 epochs and random seed 0',
         'Compilation turned off (compile_model=False)',
         f'Model after 2 epochs saved to {tmp_path}/model_epochs=2.pt',
         f'Model of the last epoch, after 2 epochs, saved to {tmp_path}/model_last.pt',
@@ -341,7 +341,7 @@ def test_scvi_training_prints_its_notes_in_order(tmp_path, capsys, monkeypatch):
     n_train, n_validation = len(model.train_indices), len(model.validation_indices)
     assert lines[:2] == [
         f'Training in scVI mode on {n_train} cells ({n_validation} for validation) using device=cpu and '
-        'memory_mode=CPU with up to 2 epochs and random seed 0',
+        'memory_mode=CPU (num_workers=0) with up to 2 epochs and random seed 0',
         'Compilation turned off (compile_model=False)',
     ]
     # SCVI saves an epoch's checkpoint before printing its line

@@ -48,6 +48,19 @@ PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_ad
 FLAG_ALIASES = {**CONSTRUCTOR_ALIASES, **PLAN_KWARGS_ALIASES, **TRAINER_KWARGS_ALIASES}
 
 
+def num_workers_flag(value):
+    """The --num_workers string as the model classes' num_workers: 'auto' (in any case), or a number of at least 0."""
+    if value.lower() == 'auto':
+        return 'auto'
+    try:
+        number = int(value)
+    except ValueError:
+        number = -1
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"must be 'auto' or a number of workers of at least 0, not {value!r}")
+    return number
+
+
 def optional_bool(value):
     """A 'True'/'False' command-line string as a bool; None (not given) stays None, so the mode's default applies."""
     return None if value is None else value == 'True'
@@ -88,6 +101,20 @@ def check_number_flags(parser, args):
             validate_setting(FLAG_ALIASES.get(flag, flag), value, '--' + flag)
         except ValueError as err:
             parser.error(str(err))
+
+
+def check_num_workers_fits_memory_mode(parser, args):
+    """
+    Stop with a usage error for workers asked for with --memory_mode GPU or SparseGPU on a machine with a CUDA GPU,
+    before any data is read: worker processes cannot use the data held on the GPU. The model classes would refuse them
+    only when created. Without a GPU these memory modes fall back to CPU ones (get_usable_memory_mode), which take
+    workers.
+    """
+    in_gpu_memory = has_cpu_fallback(canonical_memory_mode_flag(args.memory_mode)) and torch.cuda.is_available()
+    if in_gpu_memory and args.num_workers != 'auto' and args.num_workers > 0:
+        parser.error(f"--num_workers {args.num_workers} cannot be used with --memory_mode {args.memory_mode}, which "
+                     f"holds the data on the GPU: pass --num_workers auto or 0, or --memory_mode CPU, SparseCPU, or "
+                     f"backed")
 
 
 def get_piano_only_flags_given(parser, args):
@@ -176,7 +203,7 @@ def get_categorical_covariate_keys(args):
     return args.categorical_covariate_keys
 
 
-def get_model_kwargs(args, memory_mode, num_workers):
+def get_model_kwargs(args, memory_mode):
     """The constructor keywords of the mode's model class (piano.model.PIANO or SCVI) for the command line's settings."""
     defaults = get_mode_defaults(args)
     shared = dict(
@@ -188,7 +215,7 @@ def get_model_kwargs(args, memory_mode, num_workers):
         **given_keywords(latent_size=args.latent_size, n_latent=args.n_latent, distribution=args.distribution,
                          gene_likelihood=args.gene_likelihood),
         memory_mode=memory_mode,  # Can select from ['GPU', 'SparseGPU', 'CPU', 'SparseCPU'], trading off speed for memory utilization
-        num_workers=num_workers,
+        num_workers=args.num_workers,  # 'auto': chosen for the training device, memory mode and CPUs
         compile_model=optional_bool(args.compile_model),  # On a GPU or the CPU; the CPU needs a C++ compiler (e.g. g++)
         matmul_precision=defaults['matmul_precision'],
         deterministic=(args.deterministic == 'True'),  # If using compiled mode, not fully deterministic even if this parameter is set
@@ -244,23 +271,9 @@ def early_stopping_monitor_keyword(args):
     return {} if args.early_stopping_monitor is None else {'early_stopping_monitor': args.early_stopping_monitor}
 
 
-# The memory modes (lowercase) in which the command line uses DataLoader workers: 'SparseCPU' builds each batch's dense
-# rows from CSR, and 'backed' reads them from disk. CLI_NUM_WORKERS is the command line's long-standing worker count
-# for the CPU memory modes; 'CPU' trains faster without workers
-CLI_MEMORY_MODES_WITH_WORKERS = ('sparsecpu', 'backed')
-CLI_NUM_WORKERS = 11
-
-
-def cli_num_workers(memory_mode):
-    """
-    Return the number of DataLoader workers the command line uses with --memory_mode (in any case).
-
-    'SparseCPU' and 'backed' use CLI_NUM_WORKERS. The other memory modes use none: the GPU modes hold the data on the
-    GPU, and 'CPU' trains faster without workers.
-    """
-    if memory_mode.lower() in CLI_MEMORY_MODES_WITH_WORKERS:
-        return CLI_NUM_WORKERS
-    return 0
+def canonical_memory_mode_flag(memory_mode):
+    """Return the canonical spelling of a --memory_mode given in any case, or None for an unknown one."""
+    return {mode.lower(): mode for mode in MEMORY_MODES}.get(memory_mode.lower())
 
 
 def get_usable_memory_mode(memory_mode):
@@ -271,7 +284,7 @@ def get_usable_memory_mode(memory_mode):
     pass.
     """
     # The flag's canonical spelling, for the fallback rule; every other flag (CPU or unknown) is returned as typed
-    canonical = {mode.lower(): mode for mode in MEMORY_MODES}.get(memory_mode.lower())
+    canonical = canonical_memory_mode_flag(memory_mode)
     if torch.cuda.is_available() or not has_cpu_fallback(canonical):
         return memory_mode
     fallback = cpu_fallback(canonical)
@@ -307,8 +320,6 @@ def main(args):
 
     # Adjustable parameters
     memory_mode = args.memory_mode  #'GPU'  # Set to 'CPU' if no GPU available
-    num_workers = cli_num_workers(memory_mode)
-    # After num_workers, which follows the flag: a GPU memory mode that falls back to the CPU keeps 0 workers, as before
     memory_mode = get_usable_memory_mode(memory_mode)
     n_neighbors = 15  # Used for (r)sc.pp.neighbors for UMAP
     random_state = args.random_seed
@@ -380,7 +391,7 @@ def main(args):
     with time_code('Training PIANO model'):
         # piano.model.PIANO in PIANO mode, piano.model.SCVI in scVI mode; settings not given take the CLI's mode defaults
         model_class = SCVI if args.mode == 'scvi' else PIANO
-        model = model_class(adata_train_list, **get_model_kwargs(args, memory_mode, num_workers))
+        model = model_class(adata_train_list, **get_model_kwargs(args, memory_mode))
         # A GPU if there is one; else the CPU, where memory_mode is a CPU one (get_usable_memory_mode)
         accelerator = 'auto' if torch.cuda.is_available() else 'cpu'
         # The checkpoint files go to outdir/checkpoints, as before
@@ -459,6 +470,7 @@ if __name__ == '__main__':
     parser.add_argument("--outdir", type=str, required=True, help="Path to output directory")
     parser.add_argument("--random_seed", type=int, default=0, help="Random seed")
     parser.add_argument("--memory_mode", type=str, default='GPU', help="Memory mode. Default = 'GPU'")
+    parser.add_argument("--num_workers", type=num_workers_flag, default='auto', help="DataLoader worker processes, 'auto' or a number. 'auto' uses none when training on the CPU or with the data in GPU memory, and on a GPU uses a few with --memory_mode SparseCPU and many CPUs, and about one per CPU with --memory_mode backed. It counts the CPUs this job may use. A number is used as given (above 0 only with a CPU memory mode). Default = 'auto'")
     parser.add_argument("--mode", type=str.lower, choices=MODES, default='piano', help="Train PIANO's model ('piano') or scVI's ('scvi'), in any case. In scVI mode --batch_key is the scVI batch, which is then not listed in --categorical_covariate_keys; without it all cells are one batch, as in scvi-tools. Settings not given take the mode's defaults. Default = 'piano'")
     parser.add_argument("--exact", type=str, choices=['True', 'False'], default='False', help="With --mode scvi: train bit-identically to scvi-tools (True/False); slower (uncompiled, FP32). Default = False")
 
@@ -534,6 +546,7 @@ if __name__ == '__main__':
     check_mode_arguments(parser, args)
     check_covariate_key_flags(parser, args)
     check_number_flags(parser, args)
+    check_num_workers_fits_memory_mode(parser, args)
     check_benchmarking_arguments(parser, args)
 
     if args.rach2:

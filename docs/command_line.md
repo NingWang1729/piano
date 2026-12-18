@@ -124,6 +124,9 @@ batches.
 
 - Without a GPU, a GPU `--memory_mode` falls back to its CPU counterpart, with one warning that names the
   `--memory_mode` to pass. This applies to the default, 'GPU', and to 'SparseGPU'.
+- `--num_workers auto`, the default, picks the number of DataLoader workers for the device, the memory mode, and the
+  CPUs the job may use, as the model classes do. A number overrides it. A number above 0 with a GPU `--memory_mode`
+  on a machine with a GPU is a usage error, before any data are read.
 - Each epoch prints one line of losses, as the model classes' `train()` does. piano's notes print too: the device and
   settings line, compilation, early stopping, the best epoch, and the saved files.
 - `--show_minibatch_progress True` adds a progress bar over each epoch's minibatches.
@@ -158,6 +161,7 @@ flags, which are a usage error in scVI mode when given away from their defaults.
 | `--exact` | train bit-identically to scvi-tools (`True`/`False`) | scVI |
 | `--random_seed` | the random seed | both |
 | `--memory_mode` | where the training data are held: 'GPU', 'SparseGPU', 'CPU' or 'SparseCPU' | both |
+| `--num_workers` | DataLoader worker processes: 'auto' (the default) or a number; see [DataLoader workers](usage.md#dataloader-workers) | both |
 | `--deterministic` | use torch's deterministic algorithms (`True`/`False`) | both |
 | `--compile_model` | compile the training step with torch.compile (`True`/`False`) | both |
 | `--save_adata` | save the integrated AnnData | both |

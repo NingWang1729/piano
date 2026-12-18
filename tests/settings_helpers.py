@@ -25,8 +25,9 @@ from piano.core.config import GROUPS
 from piano.model._base import UNEXPOSED_SETTING_DEFAULTS
 
 # The values a PIANO model on the CPU gives the settings whose field has no default and that UNEXPOSED_SETTING_DEFAULTS
-# leaves out: its constructor's defaults, and memory_mode 'CPU', which it picks without a GPU and which keeps the tests'
-# data on the CPU on GPU nodes too. No files, no seed, and no determinism flags, so a test that needs one passes it
+# leaves out: its constructor's defaults (num_workers 0, which 'auto' gives on the CPU), and memory_mode 'CPU', which it
+# picks without a GPU and which keeps the tests' data on the CPU on GPU nodes too. No files, no seed, and no
+# determinism flags, so a test that needs one passes it
 PIANO_ON_THE_CPU = {
     'mode': 'piano', 'dropout_rate': 0.1, 'distribution': 'nb', 'num_workers': 0, 'memory_mode': 'CPU',
     'deterministic': False, 'random_seed': None, 'outdir': None, 'copy_adata': False,

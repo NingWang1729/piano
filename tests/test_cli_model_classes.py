@@ -95,16 +95,6 @@ FIELD_NAMES = {
 }
 
 
-def cli_num_workers(memory_mode):
-    """
-    Return the command line's DataLoader workers: 11 with 'SparseCPU' or 'backed', none with the other memory modes.
-
-    The class runs use the same, since in the fast modes the number of workers changes the trained model (a check on the
-    command line showed it).
-    """
-    return 11 if memory_mode.lower() in ('sparsecpu', 'backed') else 0
-
-
 def adversary_warmup(n_epochs):
     """
     The PIANO class keywords for --n_adv_annealing_epochs, as (constructor keywords, plan_kwargs entries): the
@@ -158,7 +148,7 @@ PIANO_DEFAULTS_RUN = Configuration(
     flags=['--batch_key', 'batch', '--categorical_covariate_keys', 'batch', '--umap_labels', 'batch', '--max_epochs', '2'],
     model_class='PIANO',
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['batch'], 'memory_mode': 'CPU',
-                  'num_workers': cli_num_workers('GPU'), **network_of(PIANO_DEFAULTS),
+                  'num_workers': 'auto', **network_of(PIANO_DEFAULTS),
                   'adversarial': PIANO_DEFAULTS['adversarial'], 'gene_likelihood': 'nb', 'parameterization': 'ksi-psi',
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision'], 'random_seed': 0, **COMMON_MODEL},
     train_kwargs={'max_epochs': 2, 'batch_size': PIANO_DEFAULTS['batch_size'], 'early_stopping': False,
@@ -174,7 +164,7 @@ SCVI_DEFAULTS_RUN = Configuration(
     mode='scvi', exact=False,
     flags=['--mode', 'scvi', '--batch_key', 'batch', '--umap_labels', 'batch', '--max_epochs', '2'],
     model_class='SCVI',
-    model_kwargs={'batch_key': 'batch', 'memory_mode': 'CPU', 'num_workers': cli_num_workers('GPU'),
+    model_kwargs={'batch_key': 'batch', 'memory_mode': 'CPU', 'num_workers': 'auto',
                   **network_of(SCVI_DEFAULTS), 'gene_likelihood': 'zinb',
                   'dispersion': 'gene-batch', 'exact': False, 'matmul_precision': SCVI_DEFAULTS['matmul_precision'],
                   'random_seed': 0, **COMMON_MODEL},
@@ -191,7 +181,7 @@ SHARED_FLAGS = ['--continuous_covariate_keys', 'depth', '--memory_mode', 'Sparse
                 '--max_kld_weight', '2.0', '--n_annealing_epochs', '1', '--early_stopping', 'True', '--patience', '1',
                 '--min_delta', '1000000', '--random_seed', '5', '--checkpoint_epochs', '1']
 SHARED_MODEL = {'continuous_covariate_keys': ['depth'], 'memory_mode': 'SparseCPU',
-                'num_workers': cli_num_workers('SparseCPU'), **SMALL_NETWORK,
+                'num_workers': 'auto', **SMALL_NETWORK,
                 'gene_likelihood': 'zinb', 'random_seed': 5, **COMMON_MODEL}
 SHARED_TRAIN = {'max_epochs': 3, 'batch_size': 64, 'early_stopping': True, 'early_stopping_patience': 1,
                 'early_stopping_min_delta': 1e6}
@@ -245,7 +235,7 @@ PIANO_FILES_RUN = Configuration(
            '--adversarial', 'False', '--plot_counterfactual'],
     model_class='PIANO',
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['donor'], 'memory_mode': 'CPU',
-                  'num_workers': cli_num_workers('CPU'), **SMALL_NETWORK,
+                  'num_workers': 'auto', **SMALL_NETWORK,
                   'adversarial': False, 'gene_likelihood': 'nb', 'parameterization': 'ksi-psi',
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision'], 'random_seed': 3, **COMMON_MODEL},
     train_kwargs={'max_epochs': 2, 'batch_size': 64, 'early_stopping': False,
@@ -636,19 +626,85 @@ def test_saved_model_reports_the_scripts_settings(name, script_run):
     assert {key: settings[key] for key in expected} == expected
 
 
-# Coverage: the command line's DataLoader workers for each --memory_mode, in any case
-def test_cli_num_workers_per_memory_mode():
-    expected = {'CPU': 0, 'cpu': 0, 'GPU': 0, 'SparseGPU': 0, 'SparseCPU': 11, 'SPARSECPU': 11, 'backed': 11}
-    # A fresh interpreter, since importing the script sets numpy's and torch's print options; run_name keeps main()
+# --num_workers: 'auto' by default, as the model classes, so the number of workers follows the device, the memory mode
+# and the CPUs; a number given is passed as it is
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+@pytest.mark.parametrize('flag_args, expected', [([], 'auto'), (['--num_workers', 'AUTO'], 'auto'),
+                                                 (['--num_workers', '3'], 3), (['--num_workers', '0'], 0)])
+def test_num_workers_flag_reaches_the_class(tmp_path, entry_point, flag_args, expected):
+    settings = training_settings(entry_point, small_piano_args(tmp_path, *flag_args))
+    assert settings['num_workers'] == expected
+
+
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+@pytest.mark.parametrize('value', ['-1', '1.5', 'all', 'automatic', '\u00b2'])
+def test_bad_num_workers_is_a_usage_error_before_any_file_is_read(tmp_path, entry_point, value):
+    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), '--num_workers', value))
+
+    assert result.returncode == 2, result.stderr[-2000:]
+    assert 'usage:' in result.stderr
+    assert '--num_workers' in result.stderr
+    assert not (tmp_path / 'outdir').exists()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+@pytest.mark.parametrize('memory_mode', ['GPU', 'sparsegpu'])
+def test_workers_in_gpu_memory_are_a_usage_error_before_any_file_is_read(tmp_path, entry_point, memory_mode):
+    # Worker processes cannot use data held on the GPU: refused while the arguments are read, not after the data are
+    # loaded (the training file does not exist, which a later error would report instead)
+    args = cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), '--memory_mode', memory_mode, '--num_workers', '2')
+    result = run_cli(entry_point, args, env=os.environ.copy())
+
+    assert result.returncode == 2, result.stderr[-2000:]
+    assert f'--num_workers 2 cannot be used with --memory_mode {memory_mode}' in result.stderr
+    assert not (tmp_path / 'outdir').exists()
+
+
+@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
+def test_workers_with_a_gpu_memory_mode_are_taken_without_a_gpu(tmp_path, entry_point):
+    # Coverage: without a GPU, --memory_mode GPU falls back to 'CPU', which takes workers, so the run goes on (here to
+    # the missing training file)
+    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), '--memory_mode', 'GPU',
+                                           '--num_workers', '2'))
+
+    assert result.returncode not in (0, 2), result.stderr[-2000:]
+    assert 'cannot be used with --memory_mode' not in result.stderr
+    assert 'missing.h5ad' in result.stderr
+
+
+def test_workers_in_gpu_memory_are_refused_only_on_a_gpu_machine():
+    # The usage check of --num_workers against --memory_mode, with a CUDA GPU pretended, so it runs on any machine. A
+    # fresh interpreter, since importing the script sets numpy's and torch's print options; run_name keeps main()
     # from running
+    cases = [('GPU', 2), ('sparsegpu', 2), ('SparseGPU', 0), ('gpu', 'auto'), ('CPU', 2), ('SparseCPU', 2),
+             ('backed', 2)]
     code = f'''
-        import runpy
+        import argparse, runpy, torch
+        torch.cuda.is_available = lambda: True
         cli = runpy.run_module('piano.__main__', run_name='not_main')
-        print({{mode: cli['cli_num_workers'](mode) for mode in {list(expected)!r}}})
+
+        class Refused(Exception):
+            pass
+
+        class Parser:
+            def error(self, message):
+                raise Refused(message)
+
+        results = []
+        for memory_mode, num_workers in {cases!r}:
+            try:
+                cli['check_num_workers_fits_memory_mode'](
+                    Parser(), argparse.Namespace(memory_mode=memory_mode, num_workers=num_workers))
+                results.append('taken')
+            except Refused:
+                results.append('refused')
+        print(results)
     '''
     result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True,
                             text=True, check=True)
 
+    expected = ['refused', 'refused', 'taken', 'taken', 'taken', 'taken', 'taken']
     assert result.stdout.strip().splitlines()[-1] == str(expected)
 
 

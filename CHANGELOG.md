@@ -24,10 +24,20 @@ All notable changes to PIANO are listed here, newest first, in the style of
   bit. Non-integer counts are sent as float32 as before, and so are the counts of several AnnDatas of which some are
   non-integer. Indexing the dataset classes (`piano.AnnDataset`, `piano.SparseCPUAnnDataset`, and
   `piano.ConcatAnnDataset`) still gives float32 batches.
-- `python -m piano` uses no DataLoader workers in the 'CPU' memory mode, where it used 11, since training in that mode
-  is faster without workers, on a GPU and on a CPU-only machine. 'SparseCPU' and 'backed' keep 11 workers. The command
-  line has no flag for the number of workers. With deterministic training, a 'CPU' model is the same with or without
-  workers. The model classes take `num_workers`, which is 0 by default as before.
+- `num_workers` defaults to 'auto' in `piano.model.PIANO`, `piano.model.SCVI`, and `python -m piano`, which picks the
+  number of DataLoader workers for each run. Training on the CPU uses none, and on a GPU so do the GPU memory modes
+  and 'CPU'. On a GPU, 'SparseCPU' uses 2 workers with 12 or more CPUs and none with fewer, and 'backed' uses 1 fewer
+  worker than the CPUs, from 2 up to 32, or none with a single CPU. The count uses the CPUs the process may use, such
+  as a job's allocation. Before, the model classes used no workers, so backed training on a GPU was much slower than
+  it could be. The command line used 11 workers in 'CPU', 'SparseCPU', and 'backed', also when training on the CPU,
+  which slowed training down on machines with few CPUs. A number given is used as before. The command line has a new
+  `--num_workers` flag, which refuses workers with a GPU memory mode before reading the data, and its line that starts
+  training names the number of workers used. A model saved with 'auto' keeps it.
+- With `deterministic=True`, training starts its DataLoader workers anew each epoch, as a loader without workers
+  does, which costs a moment per epoch with many workers. The same seed still trains the same model with any number of
+  workers. Without `deterministic=True` the workers are kept across epochs, for speed, so the batch
+  order after the first epoch can depend on whether there are workers, and with `num_workers='auto'` on the number of
+  CPUs.
 
 ### Fixed
 

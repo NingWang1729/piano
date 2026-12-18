@@ -248,15 +248,17 @@ def _check_layer_name(layer):
 
 def _check_num_workers(num_workers, memory_mode):
     """
-    Raise an error for DataLoader worker processes in a GPU memory mode.
+    Raise an error for a number of DataLoader worker processes above 0 in a GPU memory mode ('auto' uses none there).
 
     GPU and SparseGPU datasets hold CUDA tensors, which forked worker processes cannot use. memory_mode is the mode
     actually used, after any fallback to a CPU memory mode on a machine without a CUDA GPU.
     """
-    if memory_mode in ('GPU', 'SparseGPU') and num_workers > 0:
+    # 'auto' asks for no workers in a GPU memory mode (piano.core.devices.auto_num_workers)
+    if memory_mode in ('GPU', 'SparseGPU') and num_workers != 'auto' and num_workers > 0:
         raise ValueError(
             f"num_workers must be 0 in memory_mode='{memory_mode}' (the data is held on the GPU and worker processes "
-            f"cannot use CUDA), not {num_workers}: use num_workers=0, or memory_mode='CPU', 'SparseCPU' or 'backed'"
+            f"cannot use CUDA), not {num_workers}: use num_workers=0 or 'auto', or memory_mode='CPU', 'SparseCPU' or "
+            f"'backed'"
         )
 
 
@@ -320,6 +322,31 @@ def _shown_bounds(above, at_least, below, at_most):
 def _shown_integer(value):
     """Return the text of the integer value in a message, with the largest seed written as 2**32 - 1."""
     return '2**32 - 1' if value == MAX_SEED else str(value)
+
+
+def _is_auto_in_any_case(value):
+    """
+    Return True if value is the str 'auto' in any case, as num_workers takes it before it is stored as 'auto'
+    (piano.core.devices.is_auto checks the stored spelling; devices imports this module, so it cannot be used here).
+    """
+    return isinstance(value, str) and value.lower() == 'auto'
+
+
+def validate_num_workers(name, value):
+    """
+    Raise a ValueError naming name unless value is 'auto' (in any case) or a number of DataLoader workers (an integer
+    of at least 0).
+    """
+    if _is_auto_in_any_case(value):
+        return
+    if not is_integer(value):
+        raise ValueError(f"{name} must be an integer or 'auto', not {value!r}")
+    validate_integer(name, value, minimum=0)
+
+
+def canonical_num_workers(name, value):
+    """Return the num_workers setting as stored: 'auto' for 'auto' in any case, else the number of workers."""
+    return 'auto' if _is_auto_in_any_case(value) else value
 
 
 def validate_integer(name, value, minimum, maximum=None, allow_none=False):
@@ -563,7 +590,8 @@ MODEL_VALUE_RULES = {
 DATA_VALUE_RULES = {
     'batch_key': validate_column_name,
     'copy_adata': validate_bool, 'shuffle': validate_bool, 'drop_last': validate_bool,
-    'num_workers': functools.partial(validate_integer, minimum=0),
+    # 'auto': the number for the training device and memory mode (piano.core.devices.auto_num_workers)
+    'num_workers': validate_num_workers,
     # None: no stratified sampling
     'samples_per_class': functools.partial(validate_integer, minimum=1, allow_none=True),
 }
@@ -594,6 +622,7 @@ OUTPUT_VALUE_RULES = {
 # The rules that also give a setting's canonical value, which the group stores (_store_canonical_group_values)
 MODEL_CANONICAL_RULES = {'distribution': canonical_distribution}
 DATA_CANONICAL_RULES = {
+    'num_workers': canonical_num_workers,
     'categorical_covariate_keys': canonical_covariate_keys, 'continuous_covariate_keys': canonical_covariate_keys,
     'sparse_continuous_covariate_keys': canonical_sparse_covariate_pairs,
 }
@@ -761,7 +790,8 @@ class DataConfig:
     # Pairs (category column, value column)
     sparse_continuous_covariate_keys: tuple
     memory_mode: str
-    num_workers: int
+    # A number of DataLoader workers, or 'auto'
+    num_workers: int | str
     stratify_column: str | None
     samples_per_class: int | None
     shuffle: bool

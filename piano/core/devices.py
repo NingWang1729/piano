@@ -16,10 +16,10 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Devices and memory modes, that is, where training runs: turns accelerator, device and memory-mode requests into what
-this machine can run, with each policy written once, as plain functions of plain values, plus the compiler rule
-that depends on the device. A device request this machine cannot run raises (train_device, load_device); only
-accelerator='auto' takes the CPU without a GPU, with a warning. A GPU memory mode falls back to its CPU one without a
-CUDA GPU, with a warning (available_memory_mode).
+this machine can run, with each policy written once, as plain functions of plain values, plus the compiler rule and
+the DataLoader workers of num_workers='auto', which depend on the device. A device request this machine cannot run
+raises (train_device, load_device); only accelerator='auto' takes the CPU without a GPU, with a warning. A GPU memory
+mode falls back to its CPU one without a CUDA GPU, with a warning (available_memory_mode).
 
 Memory modes come in their canonical spelling (piano.core.config.canonical_memory_mode).
 
@@ -47,6 +47,8 @@ piano distinguishes four memory modes, each passed on to the next:
   mode for None. It may differ from the training memory mode; the kept training dataset is reused only when they are
   the same.
 """
+
+import os
 
 import torch
 
@@ -297,3 +299,47 @@ def check_cpp_compiler():
             f"none ({error}). Install one (e.g. g++) or point the CXX environment variable to it, or pass "
             f"compile_model=False (--compile_model False on the command line) to train without compiling."
         ) from error
+
+
+# num_workers='auto' (auto_num_workers) on a GPU. 'SparseCPU' builds each minibatch's dense rows from CSR, which takes
+# little time, so workers gain only a little, and only with many CPUs; with fewer they slow training down. 'backed'
+# reads each minibatch from disk, so it trains faster with about a worker per CPU, keeping one CPU for the training
+# process itself, up to a limit
+AUTO_SPARSE_CPU_WORKERS = 2
+AUTO_SPARSE_CPU_MIN_CPUS = 12
+AUTO_BACKED_FREE_CPUS = 1
+AUTO_BACKED_MIN_WORKERS = 2
+AUTO_BACKED_MAX_WORKERS = 32
+
+
+def usable_cpu_count():
+    """Return the number of CPUs this process may run on (on Linux, those a job scheduler gave it)."""
+    # os.sched_getaffinity follows a job's CPU allocation; macOS and Windows lack it, so they count the machine's CPUs
+    if hasattr(os, 'sched_getaffinity'):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def auto_num_workers(memory_mode, device):
+    """
+    Return the number of DataLoader workers num_workers='auto' uses to read data in memory_mode for a network on device.
+
+    Training on the CPU uses none, as the workers would take CPUs from training. On a GPU, only 'SparseCPU' (with many
+    CPUs) and 'backed' use workers; see the AUTO_ constants.
+    """
+    if torch.device(device).type != 'cuda':
+        return 0
+    cpus = usable_cpu_count()
+    if memory_mode == 'SparseCPU':
+        return AUTO_SPARSE_CPU_WORKERS if cpus >= AUTO_SPARSE_CPU_MIN_CPUS else 0
+    # With one CPU the workers would only share it with training
+    if memory_mode == 'backed' and cpus > 1:
+        return min(AUTO_BACKED_MAX_WORKERS, max(AUTO_BACKED_MIN_WORKERS, cpus - AUTO_BACKED_FREE_CPUS))
+    return 0
+
+
+def loader_num_workers(num_workers, memory_mode, device):
+    """Return the number of DataLoader workers for the num_workers setting: the number given, or auto_num_workers'."""
+    if is_auto(num_workers):
+        return auto_num_workers(memory_mode, device)
+    return num_workers
