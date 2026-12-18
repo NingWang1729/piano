@@ -33,7 +33,7 @@ igraph     # Optional
 leidenalg  # Optional
 
 # PyTorch imports
-torch>=2.2,<2.8
+torch>=2.3,<2.8
 pyro-ppl
 torchvision  # Optional
 torchaudio   # Optional

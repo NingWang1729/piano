@@ -42,6 +42,7 @@ from piano.core.devices import TORCH_COMPILE_MODES
 from piano.core.random_state import loader_generator, seed_everything, seed_worker
 from piano.core.torch_settings import matmul_precision, set_deterministic
 from piano.core.training_output import CheckpointFiles, epoch_label, minibatches, note, write_epoch_line
+from piano.utils.data import batch_on_device
 
 
 @dataclass(frozen=True)
@@ -217,7 +218,7 @@ class Trainer:
             nvtx.range_push("Train mini-batch 0")
             nvtx.range_push("Load mini-batch")
             for batch_idx, batch in enumerate(minibatches(setup.train_loader, label, output)):
-                batch = batch.to(device=run.device, non_blocking=True)  # For non-GPU memory modes
+                batch = batch_on_device(batch, run.device)  # Copies; widens counts sent as stored (on a GPU)
                 nvtx.range_pop()  # "Load mini-batch"
                 kld_weight, adv_weight = plan.step_weights(epoch_idx, batch_idx)
                 losses = train_step(run.network, setup.optimizer, batch, kld_weight=kld_weight, adv_weight=adv_weight)

@@ -18,7 +18,7 @@ dependencies = [
     "scikit-misc",
     "anndata",
     "scanpy",
-    "torch>=2.2,<2.8",
+    "torch>=2.3,<2.8",  # torch 2.3 added the uint16 dtype, which piano needs for the counts it stores as uint16
     # Imported by piano itself, so declared even though anndata and scanpy also install them
     "h5py",
     "numba",
@@ -40,18 +40,18 @@ classifiers = [
 ]
 [project.optional-dependencies]
 rapids = [
-    "torch>=2.2,<2.8",
+    "torch>=2.3,<2.8",
     "rapids-singlecell[rapids12]==0.13.1"
 ]
 scvi-tools = [
-    "torch>=2.2,<2.8",
+    "torch>=2.3,<2.8",
     "jax[cuda12]",
     "scvi-tools",
     "chex<=0.1.91",  # Pin to avoid scIB giving false positives for JAX type check errors
     "scib-metrics==0.5.3"
 ]
 torch = [
-    "torch>=2.2,<2.8",
+    "torch>=2.3,<2.8",
     "torchvision",
     "torchaudio",
 ]
@@ -67,7 +67,7 @@ misc = [
     "pyro-ppl",  # The tests' reference for the ZINB likelihood (piano itself no longer uses pyro)
     "pytest",
     "seaborn",
-    "torch>=2.2,<2.8",
+    "torch>=2.3,<2.8",
     "umap-learn",
 ]
 loom = [

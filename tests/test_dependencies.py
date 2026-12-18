@@ -38,7 +38,7 @@ def read_pyproject():
 
 
 def distribution_name(requirement):
-    """Normalized distribution name of a requirement string, e.g. 'torch>=2.2,<2.8' -> 'torch' (PEP 503)."""
+    """Normalized distribution name of a requirement string, e.g. 'torch>=2.3,<2.8' -> 'torch' (PEP 503)."""
     name = re.match(r'[A-Za-z0-9._-]+', requirement).group(0)
     return re.sub(r'[-_.]+', '-', name).lower()
 
@@ -232,6 +232,31 @@ def test_pandas_3_is_excluded():
     pandas = next(r for r in requirements if r.name == 'pandas')
     # An upper bound below 3 (e.g. <3), so no pandas 3 release can be installed
     assert any(spec.operator == '<' and Version(spec.version) <= Version('3') for spec in pandas.specifier), pandas
+
+
+# ---------------------------------------------------------------------------
+# torch 2.3 added the uint16 dtype, which piano needs for the counts it stores as uint16, so every place that installs
+# torch excludes older releases: the dependencies, each extra, and the requirements files
+# ---------------------------------------------------------------------------
+def torch_requirements():
+    """Return every torch requirement in pyproject.toml (dependencies and extras) and in the requirements files."""
+    from packaging.requirements import Requirement
+
+    project = read_pyproject()['project']
+    lines = list(project['dependencies'])
+    lines += [line for extra in project['optional-dependencies'].values() for line in extra]
+    for name in ('requirements.txt', 'requirements_lite.txt', 'requirements_rapids.txt'):
+        with open(os.path.join(REPO_ROOT, name)) as f:
+            lines += [line.split('#')[0].strip() for line in f]
+    return [r for r in (Requirement(line) for line in lines if line and not line.startswith('-')) if r.name == 'torch']
+
+
+def test_torch_requirements_exclude_torch_before_2_3():
+    requirements = torch_requirements()
+    assert requirements
+    # 2.2.2 is torch's last release before 2.3
+    for requirement in requirements:
+        assert not requirement.specifier.contains('2.2.2') and requirement.specifier.contains('2.3.0'), requirement
 
 
 # ---------------------------------------------------------------------------

@@ -46,7 +46,7 @@ from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetr
 from piano.core.torch_settings import scvi_tools_backend_settings
 from piano.core.training_data import sampler_device
 from piano.core.training_output import epoch_number, format_piano_losses, format_scvi_losses, note
-from piano.utils.data import SubsetAnnDataset, TensorBatchSampler
+from piano.utils.data import SubsetAnnDataset, TensorBatchSampler, batch_on_device, loader_dataset
 
 
 @dataclass(frozen=True)
@@ -245,10 +245,13 @@ class PianoTrainingPlan(TrainingPlan):
             self.run.dataset, batch_size=training.batch_size, device=sampler_device(data.memory_mode),
             shuffle=data.shuffle, drop_last=data.drop_last, samples_per_class=data.samples_per_class,
         )
-        # num_workers is 0 in GPU memory modes: the settings (piano.core.config) refuse anything else
+        # num_workers is 0 in GPU memory modes: the settings (piano.core.config) refuse anything else. The sampler
+        # draws from the dataset (its class labels); the loader reads the dataset, or its StoredBatches view when
+        # 'CPU' and 'SparseCPU' feed a GPU (loader_dataset)
         return DataLoader(
-            self.run.dataset, batch_size=None, num_workers=data.num_workers, sampler=sampler,
-            worker_init_fn=worker_init_fn, generator=generator, persistent_workers=data.num_workers > 0,
+            loader_dataset(self.run.dataset, data.memory_mode, self.run.device), batch_size=None,
+            num_workers=data.num_workers, sampler=sampler, worker_init_fn=worker_init_fn, generator=generator,
+            persistent_workers=data.num_workers > 0,
             pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
         )
 
@@ -396,8 +399,9 @@ class ScviTrainingPlan(TrainingPlan):
         sampler = TensorBatchSampler(subset, batch_size=self.run.config.training.batch_size,
                                      device=sampler_device(data.memory_mode), shuffle=shuffle, drop_last=drop_last)
         return DataLoader(
-            subset, batch_size=None, num_workers=data.num_workers, sampler=sampler, worker_init_fn=worker_init_fn,
-            generator=generator, persistent_workers=data.num_workers > 0,
+            loader_dataset(subset, data.memory_mode, self.run.device), batch_size=None, num_workers=data.num_workers,
+            sampler=sampler, worker_init_fn=worker_init_fn, generator=generator,
+            persistent_workers=data.num_workers > 0,
             pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
         )
 
@@ -474,7 +478,7 @@ class ScviTrainingPlan(TrainingPlan):
         metrics = ScviEpochMetrics(device)
         with torch.no_grad():
             for batch in self._validation_loader:
-                batch = batch.to(device=device, non_blocking=True)
+                batch = batch_on_device(batch, device)
                 metrics.add(network.training_step(batch, self._kld_weight, adv_weight=None), batch.shape[0])
         network.train()
         return metrics.compute('validation', n_cells=len(self.validation_indices))
@@ -578,7 +582,7 @@ class ExactScviTrainingPlan(ScviTrainingPlan):
         subset = SubsetAnnDataset(self.run.dataset, indices, device=sampler_device(data.memory_mode))
         order = RandomSampler(subset) if shuffle else SequentialSampler(subset)
         return DataLoader(
-            subset, batch_size=None, num_workers=data.num_workers,
+            loader_dataset(subset, data.memory_mode, self.run.device), batch_size=None, num_workers=data.num_workers,
             sampler=BatchSampler(order, batch_size=self.run.config.training.batch_size, drop_last=drop_last),
             persistent_workers=False,
             pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy

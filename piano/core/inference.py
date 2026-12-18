@@ -42,7 +42,7 @@ from piano.core.model_factory import model_implementation
 from piano.core.torch_settings import matmul_precision
 from piano.core.training_data import make_dataset, sampler_device
 from piano.utils.covariates import UNLABELED
-from piano.utils.data import TensorBatchSampler
+from piano.utils.data import TensorBatchSampler, loader_dataset
 from piano.utils.preprocessing import _get_counts_matrix
 
 # Warning of query_dataset for a query whose genes differ from the training genes (other genes, or another order)
@@ -149,18 +149,19 @@ def _inference_num_workers(num_workers, memory_mode):
     return num_workers
 
 
-def inference_loader(dataset, batch_size, memory_mode, num_workers):
+def inference_loader(dataset, batch_size, memory_mode, num_workers, device):
     """
     A DataLoader for latents or counterfactuals over every cell of dataset (built in memory_mode) once, in order, in
     minibatches of batch_size cells (the last one smaller), with num_workers worker processes, or none in a GPU memory
-    mode (_inference_num_workers).
+    mode (_inference_num_workers), for a model on device.
     """
     workers = _inference_num_workers(num_workers, memory_mode)
     # The sampler gives each minibatch's indices at once, on the memory mode's device, and the dataset reads them in
     # one call, so the DataLoader itself batches nothing (batch_size=None)
     sampler = TensorBatchSampler(dataset, batch_size=batch_size, device=sampler_device(memory_mode), shuffle=False,
                                  drop_last=False, samples_per_class=None)
-    return DataLoader(dataset, batch_size=None, num_workers=workers, sampler=sampler)
+    return DataLoader(loader_dataset(dataset, memory_mode, device), batch_size=None, num_workers=workers,
+                      sampler=sampler)
 
 
 # ---------------------------------------------------------------------------

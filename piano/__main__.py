@@ -244,6 +244,25 @@ def early_stopping_monitor_keyword(args):
     return {} if args.early_stopping_monitor is None else {'early_stopping_monitor': args.early_stopping_monitor}
 
 
+# The memory modes (lowercase) in which the command line uses DataLoader workers: 'SparseCPU' builds each batch's dense
+# rows from CSR, and 'backed' reads them from disk. CLI_NUM_WORKERS is the command line's long-standing worker count
+# for the CPU memory modes; 'CPU' trains faster without workers
+CLI_MEMORY_MODES_WITH_WORKERS = ('sparsecpu', 'backed')
+CLI_NUM_WORKERS = 11
+
+
+def cli_num_workers(memory_mode):
+    """
+    Return the number of DataLoader workers the command line uses with --memory_mode (in any case).
+
+    'SparseCPU' and 'backed' use CLI_NUM_WORKERS. The other memory modes use none: the GPU modes hold the data on the
+    GPU, and 'CPU' trains faster without workers.
+    """
+    if memory_mode.lower() in CLI_MEMORY_MODES_WITH_WORKERS:
+        return CLI_NUM_WORKERS
+    return 0
+
+
 def get_usable_memory_mode(memory_mode):
     """
     Return --memory_mode, or its CPU counterpart for a GPU memory mode (in any case) without a CUDA GPU.
@@ -288,7 +307,7 @@ def main(args):
 
     # Adjustable parameters
     memory_mode = args.memory_mode  #'GPU'  # Set to 'CPU' if no GPU available
-    num_workers = 0 if 'gpu' in memory_mode.lower() else 11  # Set to 0 if using 'GPU' or 'SparseGPU' (in any case), otherwise ~11 workers for 'CPU'
+    num_workers = cli_num_workers(memory_mode)
     # After num_workers, which follows the flag: a GPU memory mode that falls back to the CPU keeps 0 workers, as before
     memory_mode = get_usable_memory_mode(memory_mode)
     n_neighbors = 15  # Used for (r)sc.pp.neighbors for UMAP

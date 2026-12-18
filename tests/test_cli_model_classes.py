@@ -97,11 +97,12 @@ FIELD_NAMES = {
 
 def cli_num_workers(memory_mode):
     """
-    The command line's data loading workers: none with a GPU memory mode, 11 with a CPU one. The class runs use the
-    same, since in the fast modes the number of workers changes the trained model (a check on the command line showed
-    it).
+    Return the command line's DataLoader workers: 11 with 'SparseCPU' or 'backed', none with the other memory modes.
+
+    The class runs use the same, since in the fast modes the number of workers changes the trained model (a check on the
+    command line showed it).
     """
-    return 0 if 'gpu' in memory_mode.lower() else 11
+    return 11 if memory_mode.lower() in ('sparsecpu', 'backed') else 0
 
 
 def adversary_warmup(n_epochs):
@@ -633,6 +634,22 @@ def test_saved_model_reports_the_scripts_settings(name, script_run):
     settings = saved_model(name, script_run).settings
 
     assert {key: settings[key] for key in expected} == expected
+
+
+# Coverage: the command line's DataLoader workers for each --memory_mode, in any case
+def test_cli_num_workers_per_memory_mode():
+    expected = {'CPU': 0, 'cpu': 0, 'GPU': 0, 'SparseGPU': 0, 'SparseCPU': 11, 'SPARSECPU': 11, 'backed': 11}
+    # A fresh interpreter, since importing the script sets numpy's and torch's print options; run_name keeps main()
+    # from running
+    code = f'''
+        import runpy
+        cli = runpy.run_module('piano.__main__', run_name='not_main')
+        print({{mode: cli['cli_num_workers'](mode) for mode in {list(expected)!r}}})
+    '''
+    result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True,
+                            text=True, check=True)
+
+    assert result.stdout.strip().splitlines()[-1] == str(expected)
 
 
 # The default network is 3 x 256 with 32 latent dimensions in both modes from 0.3.0 on: the script runs that leave the

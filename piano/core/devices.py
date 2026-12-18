@@ -283,7 +283,7 @@ def check_cpp_compiler():
     which caches its result.
     """
     # Imported here: torch._inductor is slow to import and only needed when compiling on the CPU. The same search
-    # moved from codecache.cpp_compiler (torch 2.2 to 2.4) to cpp_builder.get_cpp_compiler (torch 2.5 and later)
+    # moved from codecache.cpp_compiler (torch 2.3 and 2.4) to cpp_builder.get_cpp_compiler (torch 2.5 and later)
     try:
         from torch._inductor.cpp_builder import get_cpp_compiler
     except ImportError:

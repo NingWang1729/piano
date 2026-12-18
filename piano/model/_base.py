@@ -1005,7 +1005,8 @@ class _VAEModel:
         else:
             dataset = query_dataset(adata, memory_mode, config, encodings)
         # A numpy integer becomes a Python int: torch's split refuses a numpy integer
-        return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers)
+        return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers,
+                                self._model_state.network.device)
 
     def load_weights(self, path):
         """

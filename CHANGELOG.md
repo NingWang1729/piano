@@ -3,6 +3,25 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
+## [Unreleased]
+
+### Changed
+
+- PIANO needs torch 2.3 or later (before, the requirement said 2.2). PIANO reads the counts it stores as uint16 with
+  `torch.uint16`, which torch added in 2.3.
+- Training on a GPU in the 'CPU' and 'SparseCPU' memory modes is faster than in 0.3.0 with DataLoader workers, and as
+  fast or faster without them. For a model on a GPU, these modes' DataLoaders now send integer counts at two bytes
+  per value (as the uint16 values they are stored as) and widen them to float32 on the GPU, as the GPU memory modes
+  do. Before, the counts were widened to float32 on the CPU, so each batch that the workers sent, pinned, and copied to
+  the GPU was twice the size. For a model on the CPU, the batches are built as before. Results are unchanged, bit for
+  bit. Non-integer counts are sent as float32 as before, and so are the counts of several AnnDatas of which some are
+  non-integer. Indexing the dataset classes (`piano.AnnDataset`, `piano.SparseCPUAnnDataset`, and
+  `piano.ConcatAnnDataset`) still gives float32 batches.
+- `python -m piano` uses no DataLoader workers in the 'CPU' memory mode, where it used 11, since training in that mode
+  is faster without workers, on a GPU and on a CPU-only machine. 'SparseCPU' and 'backed' keep 11 workers. The command
+  line has no flag for the number of workers. With deterministic training, a 'CPU' model is the same with or without
+  workers. The model classes take `num_workers`, which is 0 by default as before.
+
 ## [0.3.0] - 2026-12-16
 
 ### Summary

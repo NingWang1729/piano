@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import bisect
 import os
 import warnings
-from typing import Iterable, Literal
+from typing import Iterable, Literal, NamedTuple
 
 import anndata as ad
 import h5py
@@ -60,7 +60,7 @@ class AnnDataset(Dataset):
         else:
             raise TypeError(f"adata.X is a {type(adata.X).__name__}; GPU and CPU memory modes take a numpy array or a scipy sparse matrix")
         self.counts = counts_to_tensor(counts)
-        self._read_counts = read_uint16_counts if counts.dtype == np.uint16 else read_float32_counts
+        self.stored_counts_dtype = self.counts.dtype
 
         # Covariates are kept separately, as float32
         covariates = self._initialize_covariates([], categorical_covariate_keys, continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
@@ -73,11 +73,14 @@ class AnnDataset(Dataset):
 
     def __getitem__(self, index):
         nvtx.range_push("AnnDataset.__getitem__")
-        genes = self._read_counts(self.counts[index])
-        aug_data = torch.hstack([genes, self.aug_data[index]])
+        aug_data = read_batch(self.stored_batch(index))
         nvtx.range_pop()
 
         return aug_data
+
+    def stored_batch(self, index):
+        """Return the cells' counts as stored and their covariates, as a StoredBatch."""
+        return StoredBatch(self.counts[index], self.aug_data[index])
 
     def _initialize_metadata(self, memory_mode, obs, obs_encoding_dict, obs_decoding_dict):
         self.memory_mode = memory_mode
@@ -185,6 +188,80 @@ def read_uint16_counts(counts):
 def read_float32_counts(counts):
     """A batch of counts stored as float32, as they are."""
     return counts
+
+class StoredBatch(NamedTuple):
+    """
+    Hold a batch of cells as the loaders of 'CPU' and 'SparseCPU' send it, with counts and covariates apart.
+
+    The counts are as stored. uint16 counts are held as their int16 bits (see counts_to_tensor), so they cross to the
+    training device at two bytes per value. Non-integer counts are float32. The covariates are float32. It is a
+    NamedTuple because DataLoader workers and pinning keep NamedTuples of tensors.
+    """
+    counts: torch.Tensor
+    covariates: torch.Tensor
+
+def read_stored_counts(counts):
+    """Return float32 counts from counts as stored: int16 bits of uint16 counts, or float32 counts."""
+    if counts.dtype == torch.int16:
+        return read_uint16_counts(counts)
+    if counts.dtype == torch.float32:
+        return read_float32_counts(counts)
+    raise RuntimeError(f"Counts are stored as uint16 (int16 bits) or float32, not {counts.dtype}")
+
+def read_batch(batch):
+    """Return the float32 training batch of a StoredBatch: its counts, then its covariates, as columns."""
+    return torch.hstack([read_stored_counts(batch.counts), batch.covariates])
+
+class StoredBatches(Dataset):
+    """
+    Give a dataset's batches as StoredBatches, which its stored_batch returns, instead of float32 batches.
+
+    The loaders of 'CPU' and 'SparseCPU' read this view when training or inference runs on a GPU, so that
+    batch_on_device widens the counts there.
+    """
+
+    def __init__(self, dataset):
+        self.dataset = dataset
+
+    def __len__(self):
+        return len(self.dataset)
+
+    def __getitem__(self, index):
+        return self.dataset.stored_batch(index)
+
+def sends_stored_counts(memory_mode, device):
+    """
+    Return True if the loaders of memory_mode, for a model on device, send counts as stored, to be widened there.
+
+    They do in 'CPU' and 'SparseCPU' on a GPU, where the counts then cross to the GPU at two bytes per value. On the
+    CPU there is no copy to shrink, and widening while the batch is assembled saves a separate pass over it. The GPU
+    modes hold their counts on the device already, and backed mode reads values of any dtype from disk.
+    """
+    return memory_mode in ('CPU', 'SparseCPU') and torch.device(device).type == 'cuda'
+
+def loader_dataset(dataset, memory_mode, device):
+    """
+    Return what a loader in memory_mode, for a model on device, reads from dataset: its StoredBatches view if the
+    loader sends counts as stored (sends_stored_counts), else the dataset itself, which gives float32 batches.
+    memory_mode is the loader's own, which for an inference call is the call's memory mode.
+    """
+    if sends_stored_counts(memory_mode, device):
+        return StoredBatches(dataset)
+    return dataset
+
+def batch_on_device(batch, device):
+    """
+    Return a loader's batch on device as a float32 training batch, copied without blocking (from pinned memory).
+
+    A StoredBatch's counts and covariates are copied as they are, and the counts are widened to float32 there. A
+    float32 tensor is copied as it is: the loaders give one unless they send counts as stored (sends_stored_counts),
+    and so may DataLoaders passed to piano.Etude's inference methods.
+    """
+    if isinstance(batch, torch.Tensor):
+        return batch.to(device=device, non_blocking=True)
+    on_device = StoredBatch(batch.counts.to(device=device, non_blocking=True),
+                            batch.covariates.to(device=device, non_blocking=True))
+    return read_batch(on_device)
 
 def _count_non_integers(values):
     """How many counts are not integers (0 for integer dtypes); any decides whether counts can be stored as uint16."""
@@ -335,6 +412,10 @@ class SparseGPUAnnDataset(AnnDataset):
 
         return aug_data
 
+    def stored_batch(self, index):
+        """Raise: SparseGPU loaders read float32 batches, widened on the GPU as they are read (see loader_dataset)."""
+        raise NotImplementedError("SparseGPU datasets give float32 batches only; index the dataset instead")
+
     def get_obs_categorical_label_from_numerical_label(self, col, numerical_label):
         return self.obs_decoding_dict[col][numerical_label]
 
@@ -358,6 +439,7 @@ class SparseCPUAnnDataset(AnnDataset):
         # Initialize augmented data tensor with adata.obs
         # Counts are stored as CSR, uint16 when they are integers, else float32 (see to_stored_csr)
         self.sparse_data = to_stored_csr(adata.X, notes=notes)
+        self.stored_counts_dtype = counts_to_tensor(self.sparse_data.data[:0]).dtype  # int16 for uint16 counts
 
         covariates = self._initialize_covariates([], categorical_covariate_keys, continuous_covariate_keys, sparse_continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict, sparse_continuous_covariates_dict)
         self.aug_data = self._stack_covariates(covariates)
@@ -415,6 +497,7 @@ class SparseCPUAnnDataset(AnnDataset):
     def __getitem__(self, index):
         nvtx.range_push("AnnDataset.__getitem__")
         np_idx = index.cpu().numpy() if isinstance(index, torch.Tensor) else index
+        # The counts are widened to float32 as they are densified, in one pass
         aug_data = torch.hstack([
             torch.tensor(self.sparse_data[np_idx].toarray(), dtype=torch.float32),
             self.aug_data[index].to(torch.float32),
@@ -423,6 +506,19 @@ class SparseCPUAnnDataset(AnnDataset):
         nvtx.range_pop()
 
         return aug_data
+
+    def stored_batch(self, index):
+        """
+        Return the cells' counts as stored, as dense rows, and their covariates (then the sparse continuous ones), as a
+        StoredBatch.
+        """
+        np_idx = index.cpu().numpy() if isinstance(index, torch.Tensor) else index
+        counts = counts_to_tensor(self.sparse_data[np_idx].toarray())
+        covariates = torch.hstack([
+            self.aug_data[index].to(torch.float32),
+            self._extract_sparse_continuous_covariates(self.sparse_continuous_covariate_keys, np_idx)
+        ])
+        return StoredBatch(counts, covariates)
 
     def get_obs_categorical_label_from_numerical_label(self, col, numerical_label):
         return self.obs_decoding_dict[col][numerical_label]
@@ -519,6 +615,10 @@ class BackedAnnDataset(AnnDataset):
         nvtx.range_pop()
 
         return aug_data
+
+    def stored_batch(self, index):
+        """Raise: backed loaders read float32 batches, since values of any dtype come from disk (see loader_dataset)."""
+        raise NotImplementedError("Backed datasets give float32 batches only; index the dataset instead")
 
 
 def _warn_backed_counts_clipped(filename):
@@ -638,6 +738,11 @@ class ConcatAnnDataset():
         self.cumulative_sizes_tensor = torch.tensor(self.cumulative_sizes, device=self.device, dtype=torch.long)
         self._initialize_stratification()
 
+        # If the datasets store counts in different dtypes (some AnnDatas non-integer), stored batches carry float32
+        # counts. Decided once here, so all batches of one loader have one dtype; only in-memory datasets store counts
+        stored_dtypes = {getattr(dataset, 'stored_counts_dtype', None) for dataset in self.datasets}
+        self._stores_mixed_count_dtypes = len(stored_dtypes) > 1
+
     def _initialize_stratification(self):
         # Without a stratify_column, the datasets have no class labels to combine
         self.classes = None
@@ -672,8 +777,29 @@ class ConcatAnnDataset():
             dataset_idx = bisect.bisect_right(self.cumulative_sizes, idx)
             offset = 0 if dataset_idx == 0 else self.cumulative_sizes[dataset_idx - 1]
             return self.datasets[dataset_idx][idx - offset]
-        else:
-            idx = torch.tensor(idx, device=self.device)
+
+        dataset_batches, order = self._read_parts(idx, lambda dataset, local: dataset[local])
+        return torch.cat(dataset_batches, dim=0)[order]
+
+    def stored_batch(self, idx):
+        """
+        Return the cells' counts as stored and their covariates, as a StoredBatch, for a batch of indices. If the
+        datasets store counts in different dtypes, the counts are widened to float32 (on the host) instead.
+        """
+        parts, order = self._read_parts(idx, lambda dataset, local: dataset.stored_batch(local))
+        if self._stores_mixed_count_dtypes:
+            # A cat of int16 bits and float32 would read uint16 counts above 32767 as negative values
+            parts = [StoredBatch(read_stored_counts(part.counts), part.covariates) for part in parts]
+        counts = torch.cat([part.counts for part in parts], dim=0)[order]
+        covariates = torch.cat([part.covariates for part in parts], dim=0)[order]
+        return StoredBatch(counts, covariates)
+
+    def _read_parts(self, idx, read):
+        """
+        Return the parts of a batch of global indices idx, one per dataset holding some of the cells, as read(dataset,
+        local indices) gives them, and the order that puts the concatenated parts' rows back in the order of idx.
+        """
+        idx = torch.tensor(idx, device=self.device)
 
         # -------- Map global -> dataset --------
         dataset_indices = torch.searchsorted(self.cumulative_sizes_tensor, idx, right=True)
@@ -685,12 +811,11 @@ class ConcatAnnDataset():
         mini_batch_positions_list = []
         for dataset_index in torch.unique(dataset_indices).tolist():
             mini_batch_positions = torch.nonzero(dataset_indices == dataset_index, as_tuple=True)[0]
-            dataset_batch = self.datasets[dataset_index][local_indices[mini_batch_positions]]
+            dataset_batch = read(self.datasets[dataset_index], local_indices[mini_batch_positions])
             dataset_batches.append(dataset_batch)
             mini_batch_positions_list.append(mini_batch_positions)
 
-        # -------- Concatenate --------
-        return torch.cat(dataset_batches, dim=0)[torch.argsort(torch.cat(mini_batch_positions_list, dim=0))]
+        return dataset_batches, torch.argsort(torch.cat(mini_batch_positions_list, dim=0))
 
 class SubsetAnnDataset():
     """
@@ -710,6 +835,10 @@ class SubsetAnnDataset():
 
     def __getitem__(self, index):
         return self.dataset[self.indices[index]]
+
+    def stored_batch(self, index):
+        """Return the StoredBatch of the dataset's cells at these positions of the subset."""
+        return self.dataset.stored_batch(self.indices[index])
 
 
 def count_cells_per_epoch(n_cells, class_sizes=None, samples_per_class=None):
