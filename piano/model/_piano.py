@@ -17,7 +17,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 from piano._warnings import warn
-from piano.core.config import EARLY_STOPPING_MONITORS, PIANO_DEFAULTS, check_covariate_kinds, validate_integer
+from piano.core.config import EARLY_STOPPING_MONITORS, check_covariate_kinds, validate_integer
+from piano.core.defaults import PIANO_DEFAULTS, PIANO_DISTRIBUTION, SHUFFLE
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
     counterfactual_mask_and_values, inference_batch_size, inference_memory_mode, validate_counterfactual_query,
@@ -132,24 +133,25 @@ class PIANO(_VAEModel):
     """
     _mode = 'piano'
     _plan_kwargs_settings = (*PLAN_KWARGS_SETTINGS, *ADVERSARY_PLAN_KWARGS_SETTINGS)
-    _DEFAULT_BATCH_SIZE = 512
+    _DEFAULT_BATCH_SIZE = PIANO_DEFAULTS['batch_size']
     # By default PIANO's early stopping monitors the unweighted sum of its reconstruction, KL and adversary losses on
     # the training cells; there are no validation cells
     _early_stopping_monitor = 'unweighted_loss_train'
     # The class's defaults of the constructor settings that have an alias (their arguments default to None)
-    _setting_defaults = {'latent_size': 32, 'distribution': 'nb'}
+    _setting_defaults = {'latent_size': PIANO_DEFAULTS['latent_size'], 'distribution': PIANO_DISTRIBUTION}
     # scVI's settings, which PIANO takes no argument for (dispersion only None, train_size only None), and the settings'
     # batch_key, which is scVI mode's: PIANO holds its batch_key as the first categorical covariate key
     _settings_not_taken = ('exact', 'dispersion', 'train_size', 'batch_key')
 
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
-                 n_hidden=256, latent_size=None, n_layers=3, dropout_rate=0.1, decoder_dropout_rate=0.0,
+                 n_hidden=PIANO_DEFAULTS['n_hidden'], latent_size=None, n_layers=PIANO_DEFAULTS['n_layers'],
+                 dropout_rate=0.1, decoder_dropout_rate=0.0,
                  batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
-                 distribution=None, parameterization='ksi-psi', adversarial=True, stratify_column=None,
-                 samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None, num_workers='auto',
-                 compile_model=None, matmul_precision='high', deterministic=False, random_seed=None, n_latent=None,
-                 gene_likelihood=None, **other_keywords):
+                 distribution=None, parameterization='ksi-psi', adversarial=PIANO_DEFAULTS['adversarial'],
+                 stratify_column=None, samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None,
+                 num_workers='auto', compile_model=None, matmul_precision=PIANO_DEFAULTS['matmul_precision'],
+                 deterministic=False, random_seed=None, n_latent=None, gene_likelihood=None, **other_keywords):
         # First, so that locals() holds only the arguments; other_keywords are only refused, never recorded
         init_args = self._get_init_args(locals())
         del init_args['other_keywords']
@@ -198,9 +200,10 @@ class PIANO(_VAEModel):
         return PIANO_DEFAULTS['max_epochs']
 
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
-              shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE, early_stopping=False,
-              datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
-              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=True, drop_last=None,
+              shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE,
+              early_stopping=PIANO_DEFAULTS['early_stopping'], datasplitter_kwargs=None, plan_config=None,
+              plan_kwargs=None, datamodule=None, trainer_config=None,
+              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=SHUFFLE, drop_last=None,
               patience=None, min_delta=None, **trainer_kwargs):
         """
         Train the model, as piano.model.SCVI.train, which documents the arguments: accelerator and devices (and the

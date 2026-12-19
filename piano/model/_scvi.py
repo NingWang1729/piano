@@ -21,6 +21,9 @@ import pandas as pd
 
 from piano._warnings import warn
 from piano.core.config import validate_bool
+from piano.core.defaults import (
+    SCVI_DEFAULTS, SCVI_DISTRIBUTION, SCVI_PYTHON_DISPERSION, SCVI_PYTHON_MATMUL_PRECISION,
+)
 from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
 from piano.model._base import (
     _VAEModel, _settings_from_constructor_arguments, _validate_constructor_arguments, _with_canonical_covariate_keys,
@@ -117,7 +120,7 @@ class SCVI(_VAEModel):
     _has_validation_split = True
     _saved_attributes = {**_VAEModel._saved_attributes, 'kl_weight_history_rows': '_kl_weight_history_rows'}
     # The class's defaults of the constructor settings that have an alias (their arguments default to None)
-    _setting_defaults = {'latent_size': 32, 'distribution': 'zinb'}
+    _setting_defaults = {'latent_size': SCVI_DEFAULTS['latent_size'], 'distribution': SCVI_DISTRIBUTION}
     # PIANO's settings, which SCVI takes no argument for
     _settings_not_taken = (
         'adversarial', 'parameterization', 'decoder_dropout_rate', 'sparse_continuous_covariate_keys',
@@ -126,11 +129,12 @@ class SCVI(_VAEModel):
 
     def __init__(self, adata, *, layer=None, batch_key=None, labels_key=None, size_factor_key=None,
                  categorical_covariate_keys=None, continuous_covariate_keys=None,
-                 n_hidden=256, latent_size=None, n_layers=3, dropout_rate=0.1, batchnorm_eps=None,
-                 batchnorm_momentum=None, epsilon=None, dispersion='gene', distribution=None,
+                 n_hidden=SCVI_DEFAULTS['n_hidden'], latent_size=None, n_layers=SCVI_DEFAULTS['n_layers'],
+                 dropout_rate=0.1, batchnorm_eps=None,
+                 batchnorm_momentum=None, epsilon=None, dispersion=SCVI_PYTHON_DISPERSION, distribution=None,
                  use_observed_lib_size=True, latent_distribution='normal',
                  exact=False, copy_adata=False, memory_mode=None, num_workers='auto', compile_model=None,
-                 matmul_precision='highest', deterministic=False, random_seed=None,
+                 matmul_precision=SCVI_PYTHON_MATMUL_PRECISION, deterministic=False, random_seed=None,
                  n_latent=None, gene_likelihood=None):
         # First, so that locals() holds only the arguments
         init_args = self._get_init_args(locals())

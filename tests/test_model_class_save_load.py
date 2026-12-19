@@ -300,12 +300,16 @@ def test_training_continues_after_load(tmp_path, class_name, kwargs):
     # As in scvi-tools: train() on a loaded model trains it for more epochs, starting from the saved weights, and the
     # history gets the new epochs after the saved ones (2 saved + 1 new = 3 rows per metric; PIANO keeps no history)
     adata = make_adata()
-    model = make_trained_model(class_name, adata, **kwargs)
+    model = make_model(class_name, adata, **kwargs)
+    model.train(**TRAIN, plan_kwargs={'lr': 0.01})
     model.save(str(tmp_path / 'model'))
     loaded = load(class_name, tmp_path / 'model', adata=adata)
 
+    # A save records the last learning rate, but the next call starts from the model's default.
+    assert loaded.settings['lr'] == 0.01
     loaded.train(**{**TRAIN, 'max_epochs': 1})
 
+    assert loaded.settings['lr'] == (2e-4 if class_name == 'PIANO' else 1e-3)
     assert loaded.is_trained
     assert not np.array_equal(loaded.get_latent_representation(), model.get_latent_representation())
     if model.history is None:

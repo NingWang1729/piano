@@ -42,9 +42,13 @@ from piano.core.adata_checks import (
     check_training_adatas, check_training_labels,
 )
 from piano.core.config import (
-    DATA_CANONICAL_RULES, DEFAULTS_BY_IMPLEMENTATION, GROUPS, WARMED_UP_WEIGHTS, Config, build_config,
+    DATA_CANONICAL_RULES, GROUPS, WARMED_UP_WEIGHTS, Config, build_config,
     canonical_memory_mode, falling_weight_texts, implementation_name, shown_weight, validate_bool, validate_integer,
     validate_setting, warn_creation_notes,
+)
+from piano.core.defaults import (
+    DEFAULTS_BY_IMPLEMENTATION, MAX_ADV_WEIGHT, MIN_ADV_WEIGHT, MIN_KLD_WEIGHT, SCVI_DEFAULTS,
+    SCVI_PYTHON_BATCH_SIZE, SHUFFLE,
 )
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, canonical_accelerator, check_cpp_compiler,
@@ -77,7 +81,8 @@ PLAN_KWARGS_SETTINGS = ('lr', 'weight_decay', 'max_kld_weight', 'min_kld_weight'
 # the model classes build with these unless a subclass gives its own (e.g. PIANO's parameterization). Settings left
 # out are None (the mode's default, or none) or keep their field's default (e.g. decoder_dropout_rate)
 UNEXPOSED_SETTING_DEFAULTS = {
-    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch', 'shuffle': True, 'min_kld_weight': 0.0,
+    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch', 'shuffle': SHUFFLE,
+    'min_kld_weight': MIN_KLD_WEIGHT,
 }
 # The setting that no model class takes an argument for, which the settings views leave out: the mode is the class
 SETTINGS_NO_CLASS_TAKES = ('mode',)
@@ -207,21 +212,17 @@ def _optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
     """
     Return train()'s defaults for the settings it takes only optionally.
 
-    These are max_epochs, the settings of plan_kwargs and those of the trainer keywords, and the loader's shuffle and
-    drop_last. Each call starts from these defaults, so settings given to one call never carry into the next.
-    max_epochs is the value given, the class's default for the training cells. The other settings take the defaults of
-    the model's mode, as a model built with model_config gets them. A setting without a mode default takes the default
-    of its field.
-
-    :param plan_kwargs_settings: The settings the class's plan_kwargs take, by field name.
+    These are max_epochs, the settings of plan_kwargs and those of the trainer keywords, and drop_last.
+    Each call starts from these defaults, so settings given to one call never carry into the next.
+    max_epochs follows the number of cells for SCVI, including when attaching data after load().
     """
-    # Merged by name over the groups; no two groups share a field name, so no group's default overrides another's
-    field_defaults = {field.name: field.default for group in GROUPS.values() for field in dataclasses.fields(group)
-                      if field.default is not dataclasses.MISSING}
-    mode_defaults = {**field_defaults, **UNEXPOSED_SETTING_DEFAULTS,
-                     **DEFAULTS_BY_IMPLEMENTATION[implementation_name(model_config)]}
-    names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'shuffle', 'drop_last')
-    return {'max_epochs': max_epochs, **{name: mode_defaults[name] for name in names}}
+    mode_defaults = DEFAULTS_BY_IMPLEMENTATION[implementation_name(model_config)]
+    defaults = {
+        'min_kld_weight': MIN_KLD_WEIGHT, 'min_adv_weight': MIN_ADV_WEIGHT, 'max_adv_weight': MAX_ADV_WEIGHT,
+        **mode_defaults,
+    }
+    names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'drop_last')
+    return {'max_epochs': max_epochs, **{name: defaults[name] for name in names}}
 
 
 def _is_default(value, default):
@@ -437,7 +438,7 @@ class _VAEModel:
     # The mode of the subclass
     _mode = None
     # train()'s default batch size, also the batch size an untrained model's settings hold
-    _DEFAULT_BATCH_SIZE = 128
+    _DEFAULT_BATCH_SIZE = SCVI_PYTHON_BATCH_SIZE
     # The subclass's default early_stopping_monitor, which each train() call starts from (scvi-tools' name of its
     # metric where it has one)
     _early_stopping_monitor = None
@@ -559,9 +560,10 @@ class _VAEModel:
         return {name: value for name, value in arguments.items() if name not in ('self', 'adata', '__class__')}
 
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
-              shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE, early_stopping=False,
-              datasplitter_kwargs=None, plan_config=None, plan_kwargs=None, datamodule=None, trainer_config=None,
-              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=True, drop_last=None,
+              shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE,
+              early_stopping=SCVI_DEFAULTS['early_stopping'], datasplitter_kwargs=None, plan_config=None,
+              plan_kwargs=None, datamodule=None, trainer_config=None,
+              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=SHUFFLE, drop_last=None,
               patience=None, min_delta=None, **trainer_kwargs):
         """
         Train the model, as scvi-tools' train(). Every argument is checked before training starts.
