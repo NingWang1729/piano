@@ -21,9 +21,6 @@ _VAEModel holds a model's state (its settings, encodings, network and training r
 scvi-tools' train(), get_latent_representation(), save() and load() onto the units of piano.core.
 """
 
-import dataclasses
-import functools
-import numbers
 import os
 import sys
 import types
@@ -36,20 +33,15 @@ import torch
 from piano import __version__
 from piano._settings import _prints_notes, settings
 from piano._warnings import warn
-from piano.model import _files
+from piano.model import _arguments, _files
 from piano.core.adata_checks import (
     checked_adata_list, check_adatas_for_trained_model, check_same_genes_as_model, check_settings_fit_cells,
     check_training_adatas, check_training_labels,
 )
 from piano.core.config import (
-    DATA_CANONICAL_RULES, GROUPS, WARMED_UP_WEIGHTS, Config, build_config,
-    canonical_memory_mode, falling_weight_texts, implementation_name, shown_weight, validate_bool, validate_integer,
-    validate_setting, warn_creation_notes,
+    GROUPS, Config, build_config, canonical_memory_mode, validate_bool, validate_integer, warn_creation_notes,
 )
-from piano.core.defaults import (
-    DEFAULTS_BY_IMPLEMENTATION, MAX_ADV_WEIGHT, MIN_ADV_WEIGHT, MIN_KLD_WEIGHT, SCVI_DEFAULTS,
-    SCVI_PYTHON_BATCH_SIZE, SHUFFLE,
-)
+from piano.core.defaults import SCVI_DEFAULTS, SCVI_PYTHON_BATCH_SIZE, SHUFFLE
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, canonical_accelerator, check_cpp_compiler,
     check_cuda_device_exists, cpu_fallback, default_device, has_cpu_fallback, is_auto, load_device,
@@ -65,29 +57,8 @@ from piano.core.random_state import cuda_devices_to_restore, keep_global_random_
 from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
 from piano.core.training_data import TrainingData, encode_covariates
 
-# The model classes take each setting by its field name; scvi-tools' names stay accepted as aliases, {alias: field
-# name}, in the constructors, in train()'s plan_kwargs and as train()'s trainer keywords
-CONSTRUCTOR_ALIASES = {'n_latent': 'latent_size', 'gene_likelihood': 'distribution'}
-PLAN_KWARGS_ALIASES = {
-    'max_kl_weight': 'max_kld_weight', 'min_kl_weight': 'min_kld_weight', 'n_epochs_kl_warmup': 'n_annealing_epochs',
-}
-TRAINER_KWARGS_ALIASES = {'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta'}
-# The keywords train() takes outside its signature, which it gathers in **trainer_kwargs as scvi-tools does for its
-# trainer: the output switch, the early stopping monitor and the aliases of patience and min_delta
-TRAINER_KEYWORDS = ('enable_progress_bar', 'early_stopping_monitor', *TRAINER_KWARGS_ALIASES)
-# The settings train()'s plan_kwargs take, by field name (PIANO adds its adversary's)
-PLAN_KWARGS_SETTINGS = ('lr', 'weight_decay', 'max_kld_weight', 'min_kld_weight', 'n_annealing_epochs')
-# The settings with a value (not None) that a model class's constructor does not take, at their defaults:
-# the model classes build with these unless a subclass gives its own (e.g. PIANO's parameterization). Settings left
-# out are None (the mode's default, or none) or keep their field's default (e.g. decoder_dropout_rate)
-UNEXPOSED_SETTING_DEFAULTS = {
-    'exact': False, 'parameterization': 'ksi-psi', 'dispersion': 'gene-batch', 'shuffle': SHUFFLE,
-    'min_kld_weight': MIN_KLD_WEIGHT,
-}
 # The setting that no model class takes an argument for, which the settings views leave out: the mode is the class
 SETTINGS_NO_CLASS_TAKES = ('mode',)
-# train()'s own arguments that set an output setting, by the setting each sets
-TRAIN_ARGUMENT_SETTINGS = {'checkpoint_dir': 'outdir'}
 # Warning of load() on the CPU for a model built with a GPU memory mode, filled in with that memory mode and its CPU
 # fallback
 LOAD_ON_CPU_MEMORY_MODE_WARNING = (
@@ -107,214 +78,6 @@ RETRAIN_FIX = "Train the model again with this version and save it"
 # What rebuilding a model from a state file's saved state may raise when the state does not fit this version (e.g.
 # AttributeError for a list where a tensor belongs); load() turns each into one ValueError
 SAVED_STATE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError)
-
-
-def _check_one_name_per_setting(given, aliases):
-    """
-    Raise a TypeError for a setting of given ({name: value}) given by both its field name and its alias in aliases
-    ({alias: field name}), naming the fix.
-    """
-    for alias, name in aliases.items():
-        if alias in given and name in given:
-            raise TypeError(f"pass {name} or its alias {alias}, not both")
-
-
-def _by_field_name(given, aliases):
-    """
-    Return the given settings {name: value} by field name, each alias in aliases ({alias: field name}) renamed.
-
-    :raises TypeError: for a setting given by both its field name and its alias, naming the fix.
-    """
-    _check_one_name_per_setting(given, aliases)
-    return {aliases.get(name, name): value for name, value in given.items()}
-
-
-def _given_constructor_arguments(arguments):
-    """
-    Return the constructor arguments {name: value} that were given.
-
-    latent_size, distribution and their aliases n_latent and gene_likelihood are None when not given, so None is not a
-    name given; every other argument counts as given.
-    """
-    # Only the network settings with an alias default to None, the mark of an argument not given
-    names_with_aliases = (*CONSTRUCTOR_ALIASES, *CONSTRUCTOR_ALIASES.values())
-    return {name: value for name, value in arguments.items() if not (name in names_with_aliases and value is None)}
-
-
-def _settings_from_constructor_arguments(arguments, defaults):
-    """
-    Return the constructor arguments {name: value} as settings, by field name.
-
-    A setting given by neither name (_given_constructor_arguments) takes its default from defaults.
-
-    :raises TypeError: for a setting given by both names.
-    """
-    return {**defaults, **_by_field_name(_given_constructor_arguments(arguments), CONSTRUCTOR_ALIASES)}
-
-
-def _validate_constructor_arguments(arguments):
-    """
-    Raise for the first constructor argument whose value its setting cannot take.
-
-    arguments are the constructor's arguments by name. A setting given by both its field name and its alias raises the
-    TypeError of _check_one_name_per_setting first, whatever its values, so both names of a setting are treated alike.
-    Other errors name the argument as the user typed it (latent_size or n_latent). Arguments without a setting, or
-    whose setting has no value rule, pass.
-    """
-    given = _given_constructor_arguments(arguments)
-    _check_one_name_per_setting(given, CONSTRUCTOR_ALIASES)
-    for name, value in given.items():
-        validate_setting(CONSTRUCTOR_ALIASES.get(name, name), value, name)
-
-
-def _with_canonical_covariate_keys(arguments):
-    """
-    Return the constructor arguments with each covariate key argument as the tuple of its keys.
-
-    The arguments have been validated. A pandas Index or numpy array of keys thus becomes a tuple before anything reads
-    its truth value, and None an empty tuple. Other arguments are kept.
-    """
-    return {name: DATA_CANONICAL_RULES[name](name, value) if name in DATA_CANONICAL_RULES else value
-            for name, value in arguments.items()}
-
-
-def _warn_minimum_weights_above_maximum(training, plan_kwargs, aliases):
-    """
-    Warn for each warmed-up weight that a train() call's plan_kwargs set to fall over its warm-up
-    (falling_weight_texts).
-
-    training holds the call's settings, and aliases are plan_kwargs' aliases, {alias: field name}. The warning names a
-    weight plan_kwargs gives by the key typed (its field name or its alias), and one left at its default by its field
-    name, marked as the default.
-    """
-    # {setting: the key typed}; plan_kwargs is None or a dict (train() has checked it)
-    typed = {aliases.get(key, key): key for key in ({} if plan_kwargs is None else plan_kwargs)}
-    defaulted = {setting for pair in WARMED_UP_WEIGHTS for setting in pair if setting not in typed}
-    shown = functools.partial(shown_weight, marked=defaulted, mark='the default', shown_names=typed)
-    for text in falling_weight_texts(training, typed, shown):
-        warn(text)
-
-
-def _settings_for_build_config(model_settings):
-    """
-    Return a value for every setting build_config needs, for a model built with model_settings.
-
-    A setting takes its value from model_settings first, then from UNEXPOSED_SETTING_DEFAULTS. A setting found in
-    neither is None. Settings whose field has a default keep that default.
-    """
-    # build_config reads some settings by name, and every field without a default needs a value
-    names = [field.name for group in GROUPS.values() for field in dataclasses.fields(group)
-             if field.default is dataclasses.MISSING]
-    return {**dict.fromkeys(names), **UNEXPOSED_SETTING_DEFAULTS, **model_settings}
-
-
-def _optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
-    """
-    Return train()'s defaults for the settings it takes only optionally.
-
-    These are max_epochs, the settings of plan_kwargs and those of the trainer keywords, and drop_last.
-    Each call starts from these defaults, so settings given to one call never carry into the next.
-    max_epochs follows the number of cells for SCVI, including when attaching data after load().
-    """
-    mode_defaults = DEFAULTS_BY_IMPLEMENTATION[implementation_name(model_config)]
-    defaults = {
-        'min_kld_weight': MIN_KLD_WEIGHT, 'min_adv_weight': MIN_ADV_WEIGHT, 'max_adv_weight': MAX_ADV_WEIGHT,
-        **mode_defaults,
-    }
-    names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'drop_last')
-    return {'max_epochs': max_epochs, **{name: defaults[name] for name in names}}
-
-
-def _is_default(value, default):
-    """
-    Return True if value is the default value of an argument.
-
-    Defaults are None, a bool or a number. A value matches if it is the same object, or if both are numbers and equal
-    (so 1 matches True). Other types, such as arrays, are never compared with ==.
-    """
-    return value is default or (isinstance(value, numbers.Number) and isinstance(default, numbers.Number)
-                                and value == default)
-
-
-def _check_known_keys(dict_name, given, keys_taken):
-    """
-    Raise NotImplementedError for the first key of given, the keys of a dict train() takes, that is not in keys_taken.
-
-    dict_name names the dict in the message, which also lists keys_taken, so the reader sees at once what to pass
-    instead. The wording is neutral on purpose: an unknown key may be an scvi-tools option piano does not take yet, a
-    typo, or a key of another tool, and piano keeps no list of scvi-tools' keys that would tell these apart.
-    """
-    for key in given:
-        if key not in keys_taken:
-            taken = f"the keys it takes are {', '.join(keys_taken)}" if keys_taken else "it takes no keys"
-            raise NotImplementedError(f"{dict_name} {key!r} is not a key piano's model classes take: {taken}")
-
-
-def _check_known_trainer_keywords(trainer_kwargs):
-    """
-    Raise NotImplementedError for the first keyword of trainer_kwargs that is not in TRAINER_KEYWORDS.
-
-    trainer_kwargs holds train()'s keywords outside its signature. The message lists TRAINER_KEYWORDS and also names
-    patience and min_delta: these are arguments in the signature, so they are never in trainer_kwargs, but a reader who
-    misspells one should find it in the message. The wording is neutral, as in _check_known_keys.
-    """
-    for key in trainer_kwargs:
-        if key not in TRAINER_KEYWORDS:
-            raise NotImplementedError(
-                f"train() keyword {key!r} is not one piano's model classes take: besides the arguments in its "
-                f"signature, such as {' and '.join(TRAINER_KWARGS_ALIASES.values())}, train() takes "
-                f"{', '.join(TRAINER_KEYWORDS)}"
-            )
-
-
-def _check_dict_or_none(name, value, fix):
-    """
-    Raise a ValueError naming name and fix unless value is None or a dict.
-
-    Only None means not given: another value that is no dict (False, 0, '', a string of keys) raises rather than passing
-    as no keys or being read one character per key.
-    """
-    if value is not None and not isinstance(value, dict):
-        raise ValueError(f"{name} must be None or a dict, not {value!r}: {fix}")
-
-
-def _check_datasplitter_kwargs(datasplitter_kwargs):
-    """
-    Raise unless datasplitter_kwargs is None or a dict without keys, since piano's own data splitter takes none.
-
-    A value that is no dict raises a ValueError, and a dict with a key raises NotImplementedError, as unknown
-    plan_kwargs keys do.
-    """
-    _check_dict_or_none('datasplitter_kwargs', datasplitter_kwargs, "leave it out")
-    if datasplitter_kwargs is not None:
-        _check_known_keys('datasplitter_kwargs', datasplitter_kwargs, ())
-
-
-def _check_plan_kwargs_is_dict(plan_kwargs):
-    """Raise a ValueError unless plan_kwargs is None or a dict."""
-    _check_dict_or_none('plan_kwargs', plan_kwargs, "give a dict such as {'lr': 1e-3}")
-
-
-def _check_unsupported_arguments_at_default(arguments):
-    """
-    Raise NotImplementedError if a scvi-tools argument that piano does not support yet differs from its default.
-
-    arguments maps each argument's name to its (value, default). The error names the first one that differs.
-    """
-    for name, (value, default) in arguments.items():
-        if not _is_default(value, default):
-            raise NotImplementedError(f"{name} is not supported by piano's model classes yet: leave it at {default!r}")
-
-
-def _check_arguments_not_none(arguments):
-    """
-    Raise a ValueError naming the first of train()'s arguments that is None.
-
-    These arguments take no None: leaving one out gives its default.
-    """
-    for name, value in arguments.items():
-        if value is None:
-            raise ValueError(f"{name}=None is not a value: give a value, or leave {name} out for its default")
 
 
 def _model_class_output():
@@ -445,9 +208,8 @@ class _VAEModel:
     # Whether the mode splits the cells into training and validation cells, so that train() takes a train_size other
     # than None (checked with the settings)
     _has_validation_split = False
-    # The settings train()'s plan_kwargs takes, by field name, and their aliases, {alias: field name}
-    _plan_kwargs_settings = PLAN_KWARGS_SETTINGS
-    _plan_kwargs_aliases = PLAN_KWARGS_ALIASES
+    # Settings this model accepts in train(plan_kwargs=...), by field name
+    _plan_kwargs_settings = _arguments.PLAN_KWARGS_SETTINGS
     # The settings the class takes no argument for, by field name, which its settings view leaves out. A setting that
     # becomes an argument must leave this list (and SETTINGS_NO_CLASS_TAKES)
     _settings_not_taken = ()
@@ -500,8 +262,9 @@ class _VAEModel:
         with keep_global_random_state(cuda_devices_to_restore(uses_cuda=False)):
             network, build_rng_state = build_network(config, encodings, config.training.random_seed)
         self._model_state = ModelState(config, encodings, network, build_rng_state)
-        self._training_defaults = _optional_training_defaults(config.model, config.training.max_epochs,
-                                                              self._plan_kwargs_settings)
+        self._training_defaults = _arguments.optional_training_defaults(
+            config.model, config.training.max_epochs, self._plan_kwargs_settings,
+        )
 
     @staticmethod
     def _warn_copy_adata_without_effect(config):
@@ -530,7 +293,7 @@ class _VAEModel:
         # train()'s default batch size: construction does not check it against the cells (train() does), and an
         # untrained model's settings hold it
         n_cells = sum(one.n_obs for one in adatas)
-        return build_config(n_cells, **_settings_for_build_config({
+        return build_config(n_cells, **_arguments.settings_for_build_config({
             **model_settings, 'mode': self._mode, 'memory_mode': memory_mode, 'random_seed': random_seed,
             'batch_size': self._DEFAULT_BATCH_SIZE, 'early_stopping_monitor': self._early_stopping_monitor,
             'outdir': None, **_model_class_output(),
@@ -549,15 +312,6 @@ class _VAEModel:
         data.prepare_adatas(data_config.layer, data_config.copy_adata, data_config.memory_mode)
         data.set_training_memory_mode(data_config.memory_mode)
         return data
-
-    @staticmethod
-    def _get_init_args(arguments):
-        """
-        The constructor arguments that save() records, from the subclass constructor's locals() on entry: all but adata,
-        as passed (defaults included), not as resolved.
-        """
-        # __class__ is in a method's locals() when it calls super()
-        return {name: value for name, value in arguments.items() if name not in ('self', 'adata', '__class__')}
 
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
               shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE,
@@ -652,32 +406,34 @@ class _VAEModel:
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
         # A mode without a validation split takes only None; a mode with one checks train_size with the settings
         unsupported = {} if self._has_validation_split else {'train_size': (train_size, None)}
-        _check_unsupported_arguments_at_default({
+        _arguments.validate_unsupported_arguments_at_default({
             **unsupported, 'validation_size': (validation_size, None), 'shuffle_set_split': (shuffle_set_split, True),
             'load_sparse_tensor': (load_sparse_tensor, False), 'plan_config': (plan_config, None),
             'datamodule': (datamodule, None), 'trainer_config': (trainer_config, None),
         })
-        _check_datasplitter_kwargs(datasplitter_kwargs)
-        _check_plan_kwargs_is_dict(plan_kwargs)
+        _arguments.validate_datasplitter_kwargs(datasplitter_kwargs)
+        _arguments.validate_plan_kwargs_is_dict(plan_kwargs)
         show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
         validate_bool('enable_progress_bar', show_training_output)
         validate_bool('show_minibatch_progress', show_minibatch_progress)
-        self._check_loader_arguments(shuffle, drop_last)
+        _arguments.validate_loader_arguments(shuffle, drop_last)
         self._check_shuffle_fits_sampling(shuffle)
-        self._check_progress_settings_agree(show_minibatch_progress, show_training_output)
+        _arguments.validate_progress_settings_agree(show_minibatch_progress, show_training_output)
         # None is the class's default by either name (patience or early_stopping_patience, min_delta or
         # early_stopping_min_delta), so it is not a setting given, nor a second name for the both-names check
         early_stopping_settings = {name: value for name, value in (('patience', patience), ('min_delta', min_delta))
                                    if value is not None}
         trainer_kwargs = {key: value for key, value in trainer_kwargs.items()
-                          if not (key in TRAINER_KWARGS_ALIASES and value is None)}
+                          if not (key in _arguments.TRAINER_KWARGS_ALIASES and value is None)}
         changes = self._settings_from_train_arguments(max_epochs, batch_size, early_stopping, train_size, shuffle,
                                                       drop_last, plan_kwargs, early_stopping_settings, trainer_kwargs)
         # None is no value for these (a plan_kwargs key given as None raised above)
-        _check_arguments_not_none({'batch_size': batch_size, 'early_stopping': early_stopping})
-        self._validate_train_arguments(max_epochs, batch_size, early_stopping, plan_kwargs, early_stopping_settings,
-                                       trainer_kwargs, checkpoint_dir)
-        self._check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
+        _arguments.validate_arguments_not_none({'batch_size': batch_size, 'early_stopping': early_stopping})
+        _arguments.validate_train_arguments(
+            max_epochs, batch_size, early_stopping, plan_kwargs, early_stopping_settings, trainer_kwargs,
+            checkpoint_dir,
+        )
+        _arguments.validate_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
         # A call that chooses no device trains on the last one chosen, if any
         chooses_device = _chooses_device(accelerator, devices)
         if not chooses_device and self._chosen_accelerator_devices is not None:
@@ -705,7 +461,7 @@ class _VAEModel:
         # deterministic=True sets CUBLAS_WORKSPACE_CONFIG, which torch reads only at the first GPU matrix product of the
         # process
         warn_cpu_without_gpu(accelerator)
-        _warn_minimum_weights_above_maximum(config.training, plan_kwargs, self._plan_kwargs_aliases)
+        _arguments.warn_minimum_weights_above_maximum(config.training, plan_kwargs)
         set_determinism_flags(config.training, config.output)
 
         # The network moves to the training device (and stays there); the data are built once, in the training memory
@@ -721,12 +477,6 @@ class _VAEModel:
         if chooses_device:
             self._chosen_accelerator_devices = (accelerator, tuple(devices) if isinstance(devices, list) else devices)
 
-    @staticmethod
-    def _check_loader_arguments(shuffle, drop_last):
-        """Raise a ValueError unless shuffle is a bool and drop_last is a bool or None (the mode's default)."""
-        validate_bool('shuffle', shuffle)
-        validate_bool('drop_last', drop_last, allow_none=True)
-
     def _check_shuffle_fits_sampling(self, shuffle):
         """Raise a ValueError if shuffle=False comes with stratified sampling, which then repeats the same cells."""
         samples_per_class = self._model_state.config.data.samples_per_class
@@ -734,28 +484,6 @@ class _VAEModel:
             raise ValueError(f"shuffle=False with samples_per_class={samples_per_class} would train every epoch on the "
                              "same first cells of each class: leave shuffle=True, or build the model without "
                              "samples_per_class")
-
-    def _validate_train_arguments(self, max_epochs, batch_size, early_stopping, plan_kwargs, early_stopping_settings,
-                                  trainer_kwargs, checkpoint_dir):
-        """
-        Raise for the first of train()'s arguments whose value its setting cannot take.
-
-        The error names the argument as the user typed it, by its field name or its alias, such as a plan_kwargs key
-        (n_epochs_kl_warmup) or a trainer keyword (early_stopping_patience). max_epochs=None, the class's default, is
-        not checked here, nor are patience and min_delta left as None (early_stopping_settings holds those given).
-        """
-        # (name as typed, setting, value) of each argument that sets a setting
-        arguments = [('batch_size', 'batch_size', batch_size), ('early_stopping', 'early_stopping', early_stopping),
-                     ('checkpoint_dir', TRAIN_ARGUMENT_SETTINGS['checkpoint_dir'], checkpoint_dir)]
-        if max_epochs is not None:
-            arguments.append(('max_epochs', 'max_epochs', max_epochs))
-        arguments += [(key, self._plan_kwargs_aliases.get(key, key), value)
-                      for key, value in ({} if plan_kwargs is None else plan_kwargs).items()]
-        arguments += [(name, name, value) for name, value in early_stopping_settings.items()]
-        arguments += [(key, TRAINER_KWARGS_ALIASES[key], value) for key, value in trainer_kwargs.items()
-                      if key in TRAINER_KWARGS_ALIASES]
-        for name, setting, value in arguments:
-            validate_setting(setting, value, name)
 
     def _train_call_config(self, changes, memory_mode, checkpoint_dir, checkpoint_epochs, show_training_output,
                            show_minibatch_progress):
@@ -784,9 +512,9 @@ class _VAEModel:
         changes = {
             **self._training_defaults, 'early_stopping_monitor': self._early_stopping_monitor,
             'batch_size': batch_size, 'early_stopping': early_stopping, 'shuffle': shuffle,
-            **self._get_plan_settings(plan_kwargs),
-            **_by_field_name({**early_stopping_settings, **self._get_trainer_settings(trainer_kwargs)},
-                             TRAINER_KWARGS_ALIASES),
+            **_arguments.plan_settings(plan_kwargs, self._plan_kwargs_settings),
+            **_arguments.by_field_name({**early_stopping_settings, **self._get_trainer_settings(trainer_kwargs)},
+                                        _arguments.TRAINER_KWARGS_ALIASES),
         }
         # None: the mode's default, from the optional training defaults
         if max_epochs is not None:
@@ -876,32 +604,15 @@ class _VAEModel:
         for name, values in self._history.items():
             values.extend(result.history.get(name, []))
 
-    def _get_plan_settings(self, plan_kwargs):
-        """
-        Return the settings that plan_kwargs set, by field name.
-
-        :raises NotImplementedError: for keys the class's plan_kwargs does not take, and for a key given as None.
-        :raises TypeError: for a setting given by both its field name and its alias.
-        """
-        # None: no keys (train() has refused other values that are no dict)
-        if plan_kwargs is None:
-            return {}
-        _check_known_keys('plan_kwargs', plan_kwargs, (*self._plan_kwargs_settings, *self._plan_kwargs_aliases))
-        for key, value in plan_kwargs.items():
-            # scvi-tools takes None for some keys (e.g. n_epochs_kl_warmup), which have no setting here
-            if value is None:
-                raise NotImplementedError(f"plan_kwargs {key!r}=None is not supported yet: give a number")
-        return _by_field_name(plan_kwargs, self._plan_kwargs_aliases)
-
     def _get_trainer_settings(self, trainer_kwargs):
         """
-        Return trainer_kwargs' settings, aliases not yet renamed (the caller renames them with _by_field_name).
+        Return trainer keywords under the names the caller used.
 
         :raises NotImplementedError: for keywords other than TRAINER_KEYWORDS.
         :raises ValueError or NotImplementedError: for an early_stopping_monitor the class cannot monitor.
         """
         # enable_progress_bar is taken too, but train() pops it before this check
-        _check_known_trainer_keywords(trainer_kwargs)
+        _arguments.validate_known_trainer_keywords(trainer_kwargs)
         if 'early_stopping_monitor' in trainer_kwargs:
             self._check_early_stopping_monitor(trainer_kwargs['early_stopping_monitor'])
         return dict(trainer_kwargs)
@@ -915,25 +626,6 @@ class _VAEModel:
         if early_stopping_monitor != self._early_stopping_monitor:
             raise NotImplementedError(f"early_stopping_monitor={early_stopping_monitor!r} is not supported: early "
                                       f"stopping monitors {self._early_stopping_monitor!r}")
-
-    @staticmethod
-    def _check_progress_settings_agree(show_minibatch_progress, show_training_output):
-        """
-        Raise if the minibatch progress bar is asked for while enable_progress_bar (show_training_output) turns off all
-        training output: both are explicit requests (the bar is off by default), and one cannot be honored without
-        dropping the other.
-        """
-        if show_minibatch_progress and not show_training_output:
-            raise ValueError("show_minibatch_progress=True shows a progress bar, but enable_progress_bar=False turns "
-                             "off all training output: leave enable_progress_bar at True to see the bar, or "
-                             "show_minibatch_progress at False for no output")
-
-    @staticmethod
-    def _check_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs):
-        """Raise if checkpoint_epochs is given without checkpoint_dir, as no files are written without it."""
-        if checkpoint_epochs is not None and checkpoint_dir is None:
-            raise ValueError("checkpoint_epochs saves weights to files, which need a folder: give checkpoint_dir, or "
-                             "leave checkpoint_epochs=None")
 
     def get_latent_representation(self, adata=None, indices=None, give_mean=True, mc_samples=0, batch_size=None,
                                   return_dist=False, dataloader=None, memory_mode=None):
@@ -1340,8 +1032,9 @@ class _VAEModel:
         check_adatas_for_trained_model(adatas, config, var_names)
         self._training_data = self._build_training_data(adatas, config)
         n_cells = sum(one.n_obs for one in adatas)
-        self._training_defaults = _optional_training_defaults(config.model, self._default_max_epochs(n_cells),
-                                                              self._plan_kwargs_settings)
+        self._training_defaults = _arguments.optional_training_defaults(
+            config.model, self._default_max_epochs(n_cells), self._plan_kwargs_settings,
+        )
 
     @staticmethod
     def _default_max_epochs(n_cells):

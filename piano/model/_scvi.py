@@ -25,9 +25,11 @@ from piano.core.defaults import (
     SCVI_DEFAULTS, SCVI_DISTRIBUTION, SCVI_PYTHON_DISPERSION, SCVI_PYTHON_MATMUL_PRECISION,
 )
 from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
-from piano.model._base import (
-    _VAEModel, _settings_from_constructor_arguments, _validate_constructor_arguments, _with_canonical_covariate_keys,
+from piano.model._arguments import (
+    get_init_args, settings_from_constructor_arguments, validate_constructor_arguments,
+    with_canonical_covariate_keys,
 )
+from piano.model._base import _VAEModel
 from piano.utils.data import count_batches
 
 # The constructor arguments of scvi-tools' that only select options piano does not have, checked and left out of the
@@ -137,15 +139,15 @@ class SCVI(_VAEModel):
                  matmul_precision=SCVI_PYTHON_MATMUL_PRECISION, deterministic=False, random_seed=None,
                  n_latent=None, gene_likelihood=None):
         # First, so that locals() holds only the arguments
-        init_args = self._get_init_args(locals())
+        init_args = get_init_args(locals())
         # Every value first, before any rule or warning reads one
-        _validate_constructor_arguments(init_args)
+        validate_constructor_arguments(init_args)
         self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution)
         if labels_key is not None:
             warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion")
         # Every argument but scvi-tools' options checked above, which have no setting
-        arguments = _with_canonical_covariate_keys(init_args)
-        model_settings = _settings_from_constructor_arguments(
+        arguments = with_canonical_covariate_keys(init_args)
+        model_settings = settings_from_constructor_arguments(
             {name: value for name, value in arguments.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS},
             self._setting_defaults)
         super().__init__(adata, init_args, model_settings)

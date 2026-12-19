@@ -31,7 +31,7 @@ from scipy.sparse import csr_matrix
 import piano
 import piano.model
 from piano.core.config import MEMORY_MODES
-from piano.model._base import TRAINER_KWARGS_ALIASES
+from piano.model._arguments import TRAINER_KWARGS_ALIASES
 
 N_CELLS = 64
 N_GENES = 12

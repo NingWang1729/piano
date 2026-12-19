@@ -23,7 +23,7 @@ from piano.core.defaults import (
 )
 from piano.core.devices import cpu_fallback, has_cpu_fallback
 # Private: the alias names
-from piano.model._base import CONSTRUCTOR_ALIASES, PLAN_KWARGS_ALIASES, TRAINER_KWARGS_ALIASES
+from piano.model._arguments import CONSTRUCTOR_ALIASES, PLAN_KWARGS_ALIASES, TRAINER_KWARGS_ALIASES
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
 from piano.utils.scanpy_umap import scanpy_umap
 
