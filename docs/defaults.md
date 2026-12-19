@@ -1,55 +1,70 @@
 # Model defaults
 
 Choose a column by how you start training. The PIANO column covers both `PIANO` and
-`python -m piano --mode piano`. The last two cover `python -m piano --mode scvi`.
+`python -m piano --mode piano`. The CLI scVI columns cover
+`python -m piano --mode scvi`.
 For Python `SCVI(exact=True)`, use the Python SCVI column with compilation off
-(the default in exact mode). A dash means the option does not apply.
+(the default in exact mode). The scvi-tools column provides a migration reference.
+A dash means the option does not apply. A blank comparison cell means no comparison is given.
 
 **To reproduce a CLI scVI run in Python**, check three settings first. The CLI uses
 `dispersion='gene-batch'`, `batch_size=512`, and `matmul_precision='high'`
 (`'highest'` with `--exact True`). Use the same input genes, covariates, seed, and device too.
 
+## Where to pass an option
+
+```python
+model = piano.model.SCVI(adata, latent_size=16)
+model.train(batch_size=256, plan_kwargs={'lr': 0.001})
+```
+
+Set the network size when you create the model. Pass the batch size directly to
+`train()` and the learning rate inside `plan_kwargs`. The corresponding CLI flags
+are `--latent_size 16 --batch_size 256 --lr 0.001`.
+
 ## Network
 
-Pass these arguments when creating the model. See [model usage](usage.md) for examples.
+The network settings below take effect when you create the model. See [model usage](usage.md) for examples.
 
-| Argument | PIANO | Python SCVI | CLI scVI | CLI exact scVI |
-|---|---|---|---|---|
-| `n_hidden` | 256 | 256 | 256 | 256 |
-| `n_layers` | 3 | 3 | 3 | 3 |
-| `latent_size` | 32 | 32 | 32 | 32 |
-| `distribution` | nb | zinb | zinb | zinb |
-| `parameterization` | ksi-psi | — | — | — |
-| `dispersion` | — | gene | gene-batch | gene-batch |
-| `dropout_rate` | 0.1 | 0.1 | 0.1 | 0.1 |
-| `decoder_dropout_rate` | 0 | — | — | — |
-| `batchnorm_eps` | 1e-5 | 1e-3 | 1e-3 | 1e-3 |
-| `batchnorm_momentum` | 0.1 | 0.01 | 0.01 | 0.01 |
-| `epsilon` | 1e-5 | 1e-4 | 1e-4 | 1e-4 |
-| `adversarial` | True with categorical covariates | — | — | — |
-| `compile_model` | True | True for fast, False for exact | True | False |
-| `matmul_precision` | high | highest | high | highest |
-| `deterministic` | False | False | False | False |
+| Argument | PIANO | Python SCVI | CLI scVI | CLI exact scVI | scvi-tools |
+|---|---|---|---|---|---|
+| `n_hidden` | 256 | 256 | 256 | 256 | 128 |
+| `n_layers` | 3 | 3 | 3 | 3 | 1 |
+| `latent_size` | 32 | 32 | 32 | 32 | 10 |
+| `distribution` | nb | zinb | zinb | zinb | zinb |
+| `parameterization` | ksi-psi | — | — | — |  |
+| `dispersion` | — | gene | gene-batch | gene-batch | gene |
+| `dropout_rate` | 0.1 | 0.1 | 0.1 | 0.1 | 0.1 |
+| `decoder_dropout_rate` | 0 | — | — | — | — |
+| `batchnorm_eps` | 1e-5 | 1e-3 | 1e-3 | 1e-3 | 1e-3 |
+| `batchnorm_momentum` | 0.1 | 0.01 | 0.01 | 0.01 | 0.01 |
+| `epsilon` | 1e-5 | 1e-4 | 1e-4 | 1e-4 | 1e-4 |
+| `adversarial` | True with categorical covariates | — | — | — | — |
+| `compile_model` | True | True for fast, False for exact | True | False |  |
+| `matmul_precision` | high | highest | high | highest | FP32 |
+| `deterministic` | False | False | False | False |  |
 
 PIANO puts the batch column first among the categorical covariates. SCVI treats
-the batch separately. Both start without covariate keys. The aliases `n_latent`
-and `gene_likelihood` stand for `latent_size` and `distribution` respectively.
+the batch separately. Both start without covariate keys.
 
 ## Training
 
-Pass these arguments to `model.train()`. The table gives effective defaults when you omit them.
+Pass these arguments to `model.train()`. The CLI columns show effective values,
+including settings that have no flag, such as `train_size`.
 
-| Argument | PIANO | Python SCVI | CLI scVI | CLI exact scVI |
-|---|---|---|---|---|
-| `max_epochs` | 50 | By cell count | By cell count | By cell count |
-| `batch_size` | 512 | 128 | 512 | 512 |
-| `drop_last` | True | False | False | False |
-| `shuffle` | True | True | True | True |
-| `early_stopping` | False | False | False | False |
-| `early_stopping_monitor` | unweighted_loss_train | elbo_validation | elbo_validation | elbo_validation |
-| `patience` | 5 | 45 | 45 | 45 |
-| `min_delta` | 1 | 0 | 0 | 0 |
+| Argument | PIANO | Python SCVI | CLI scVI | CLI exact scVI | scvi-tools |
+|---|---|---|---|---|---|
+| `max_epochs` | 50 | By cell count | By cell count | By cell count | By cell count |
+| `train_size` | — | None | None | None | None |
+| `batch_size` | 512 | 128 | 512 | 512 | 128 |
+| `drop_last` | True | False | False | False | False |
+| `shuffle` | True | True | True | True |  |
+| `early_stopping` | False | False | False | False | False |
+| `early_stopping_monitor` | unweighted_loss_train | elbo_validation | elbo_validation | elbo_validation | elbo_validation |
+| `patience` | 5 | 45 | 45 | 45 | 45 |
+| `min_delta` | 1 | 0 | 0 | 0 | 0.0 |
 
+Omit `batch_size` to use the default. Passing `batch_size=None` raises a `ValueError`.
 SCVI trains for 400 epochs up to 20,000 cells. For larger inputs it rounds
 `400 * 20_000 / n_cells` to the nearest integer, with a minimum of one epoch.
 Its default split uses 90% of cells for training, rounded up. PIANO trains on all cells.
@@ -59,19 +74,44 @@ Its default split uses 90% of cells for training, rounded up. PIANO trains on al
 In Python, pass these keys in `plan_kwargs`, for example `model.train(plan_kwargs={'lr': 0.001})`.
 The [command line](command_line.md) uses individual flags such as `--lr`.
 
-| Key | PIANO | Python SCVI | CLI scVI | CLI exact scVI |
-|---|---|---|---|---|
-| `lr` | 2e-4 | 1e-3 | 1e-3 | 1e-3 |
-| `weight_decay` | 0 | 1e-6 | 1e-6 | 1e-6 |
-| `min_kld_weight` | 0 | 0 | 0 | 0 |
-| `max_kld_weight` | 1 | 1 | 1 | 1 |
-| `n_annealing_epochs` | 400 | 400 | 400 | 400 |
-| `min_adv_weight` | 0.5 | — | — | — |
-| `max_adv_weight` | 0.5 | — | — | — |
-| `n_adv_annealing_epochs` | 200 | — | — | — |
+| Key | PIANO | Python SCVI | CLI scVI | CLI exact scVI | scvi-tools |
+|---|---|---|---|---|---|
+| `lr` | 2e-4 | 1e-3 | 1e-3 | 1e-3 | 1e-3 |
+| `weight_decay` | 0 | 1e-6 | 1e-6 | 1e-6 | 1e-6 |
+| `min_kld_weight` | 0 | 0 | 0 | 0 | 0.0 |
+| `max_kld_weight` | 1 | 1 | 1 | 1 | 1.0 |
+| `n_annealing_epochs` | 400 | 400 | 400 | 400 | 400 |
+| `min_adv_weight` | 0.5 | — | — | — | — |
+| `max_adv_weight` | 0.5 | — | — | — | — |
+| `n_adv_annealing_epochs` | 200 | — | — | — | — |
 
+PIANO uses AdamW with epsilon 1e-8. SCVI and scvi-tools use Adam with epsilon 0.01.
 The adversary weight stays constant when its minimum and maximum are equal.
 The KL warm-up length stays at 400 epochs even for shorter runs.
+
+## Setting names and aliases
+
+Use either spelling in Python or prefix it with `--` on the CLI.
+Supplying a value under both names raises `TypeError` in Python. The CLI rejects
+both flags together. Use the first column when reading `model.settings`.
+
+| piano name | scvi-tools alias | Where |
+|---|---|---|
+| `latent_size` | `n_latent` | constructor |
+| `distribution` | `gene_likelihood` | constructor |
+| `max_kld_weight` | `max_kl_weight` | `train(plan_kwargs=...)` |
+| `min_kld_weight` | `min_kl_weight` | `train(plan_kwargs=...)` |
+| `n_annealing_epochs` | `n_epochs_kl_warmup` | `train(plan_kwargs=...)` |
+| `patience` | `early_stopping_patience` | `train()` |
+| `min_delta` | `early_stopping_min_delta` | `train()` |
+
+The adversary's warm-up, `n_adv_annealing_epochs`, has no alias, since scvi-tools has no adversary.
+
+In Python, `None` leaves either spelling of `latent_size`, `distribution`, `patience`
+or `min_delta` unspecified.
+For example, `latent_size=None, n_latent=16` selects 16 dimensions. Inside
+`plan_kwargs`, omit a key to use its default. An explicit `None` there raises
+`NotImplementedError`.
 
 ## Data and devices
 
