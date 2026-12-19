@@ -110,24 +110,6 @@ def _devices_for_load_device(device):
     return device if is_auto(device) else (int(device),)
 
 
-def _check_mean_without_draws(give_mean, mc_samples):
-    """Raise a ValueError if give_mean=True, the posterior mean, comes with mc_samples > 0, an average of draws."""
-    if give_mean and mc_samples > 0:
-        raise ValueError(f"give_mean=True asks for each cell's posterior mean, but mc_samples={mc_samples} asks for "
-                         "the average of draws: pass give_mean=False with mc_samples, or leave mc_samples=0")
-
-
-def _number_of_draws(give_mean, mc_samples):
-    """
-    Return the number of posterior draws a latent representation averages: 0 for the posterior mean.
-
-    mc_samples above 0 is that number. Else give_mean=True gives the mean and give_mean=False one draw.
-    """
-    if mc_samples > 0:
-        return mc_samples
-    return 0 if give_mean else 1
-
-
 def _reseed_run(training):
     """
     Reseed the global random generators for a training run and return the loaders' seeding.
@@ -603,7 +585,7 @@ class _VAEModel:
             raise NotImplementedError(f"early_stopping_monitor={early_stopping_monitor!r} is not supported: early "
                                       f"stopping monitors {self._early_stopping_monitor!r}")
 
-    def get_latent_representation(self, adata=None, indices=None, give_mean=True, mc_samples=0, batch_size=None,
+    def get_latent_representation(self, adata=None, indices=None, *, mc_samples=0, batch_size=None,
                                   return_dist=False, dataloader=None, memory_mode=None):
         """
         Return the latent representation of the training cells or of adata, a float32 array with one row per cell.
@@ -613,11 +595,8 @@ class _VAEModel:
         (scvi-tools refuses an untrained model).
 
         :param indices: Rows to return, in the order given (into the concatenated rows for several AnnDatas).
-        :param give_mean: True: each cell's posterior mean; False: draws from each cell's posterior (from torch's global
-            generator), which differ from call to call: one draw, or the average of mc_samples draws.
-        :param mc_samples: 0 (default): give_mean decides. A positive number averages that many draws from each cell's
-            posterior, as PIANO's get_counterfactual does (not scvi-tools' mc_samples, which estimates the mean of a
-            log-normal latent); it needs give_mean=False, else a ValueError. The draws of a minibatch are held at once,
+        :param mc_samples: Return each cell's posterior mean by default (0). Use 1 for a single draw or a larger
+            integer to average that many draws from torch's global generator. A minibatch holds all draws at once,
             about mc_samples x batch_size x n_latent x 4 bytes, so lower batch_size for many draws.
         :param batch_size: Cells per minibatch, an integer of at least 1; None: the mode's default (SCVI: 128 with
             exact=True, as scvi-tools, else 4096).
@@ -630,12 +609,10 @@ class _VAEModel:
             extension.
         """
         validate_integer('batch_size', batch_size, 1, allow_none=True)
-        validate_bool('give_mean', give_mean)
         validate_bool('return_dist', return_dist)
         if return_dist:
             raise NotImplementedError("return_dist=True is not supported yet: leave return_dist=False")
         check_mc_samples(mc_samples)
-        _check_mean_without_draws(give_mean, mc_samples)
         if dataloader is not None:
             raise NotImplementedError("dataloader is not supported: pass adata (and indices) instead")
         if adata is None:
@@ -647,9 +624,8 @@ class _VAEModel:
         if adata is not None:
             validate_latent_query(adata, memory_mode, config, encodings)
         loader = self._inference_loader(adata, batch_size, memory_mode, config)
-        n_draws = _number_of_draws(give_mean, mc_samples)
         with inference_settings(config):
-            latent = self.module.get_latent_representation(loader, mc_samples=n_draws)
+            latent = self.module.get_latent_representation(loader, mc_samples=mc_samples)
         # All cells go through the model and indices select rows afterwards (possible optimization: embed only those)
         return latent if indices is None else latent[np.asarray(indices)]
 

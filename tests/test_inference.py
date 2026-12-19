@@ -510,15 +510,14 @@ def test_inference_loader_uses_no_workers_in_a_gpu_memory_mode(inference):
 # ---------------------------------------------------------------------------
 # Compare public inference with the network and check the settings used during each call.
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('mc_samples', [0, 2])
+@pytest.mark.parametrize('mc_samples', [0, 1, 2])
 @pytest.mark.parametrize('name', list(LATENT_CONFIGURATIONS))
 def test_latent_representation_equals_the_model_classes(name, mc_samples, inference):
     model = make_model(name)
     config = model_config(model)
     # The same draws for mc_samples > 0: the global generator is seeded before each call
     torch.manual_seed(0)
-    expected = model.get_latent_representation(make_adata(), give_mean=mc_samples == 0, batch_size=3,
-                                               mc_samples=mc_samples)
+    expected = model.get_latent_representation(make_adata(), batch_size=3, mc_samples=mc_samples)
     torch.manual_seed(0)
     loader = loader_over(inference, config, model.module.device)
     latents = model.module.get_latent_representation(loader, mc_samples=mc_samples)

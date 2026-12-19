@@ -740,14 +740,14 @@ def test_latent_representation_of_another_anndata():
 N_DRAWS = 100
 
 
-def assert_draws_from_the_posterior(model):
+def assert_draws_from_the_posterior(model, **options):
     """
     give_mean=False as observed in scvi-tools: each call draws the latent from the posterior, so a draw differs from the
     posterior mean and from the next draw, and the average of many draws approaches the mean.
     """
     torch.manual_seed(0)  # Reproducible draws where they come from torch's global generator
     mean = model.get_latent_representation()
-    draws = np.stack([model.get_latent_representation(give_mean=False) for _ in range(N_DRAWS)])
+    draws = np.stack([model.get_latent_representation(**options) for _ in range(N_DRAWS)])
     assert draws.shape == (N_DRAWS, *mean.shape) and draws.dtype == mean.dtype
     assert not np.array_equal(draws[0], mean) and not np.array_equal(draws[0], draws[1])
     # Every cell's and dimension's average draw lies within 6 standard errors of its mean
@@ -755,14 +755,16 @@ def assert_draws_from_the_posterior(model):
     assert (np.abs(draws.mean(axis=0) - mean) < 6 * standard_error).all()
 
 
-def test_give_mean_false_draws_from_the_posterior_as_in_scvi_tools(tmp_path, monkeypatch):
+def test_one_sample_draws_from_the_posterior_as_in_scvi_tools(tmp_path, monkeypatch):
     # scvi-tools first, to show the behavior PIANO copies (it only embeds trained models, so both train one epoch)
     monkeypatch.chdir(tmp_path)
     adata = make_adata()
     one_epoch = {**TRAIN, 'max_epochs': 1}
-    assert_draws_from_the_posterior(train_scvi_tools(adata, {'batch_key': 'batch'}, NETWORK, one_epoch))
-    assert_draws_from_the_posterior(train_piano(adata, {'batch_key': 'batch', 'compile_model': False, **NETWORK},
-                                                one_epoch))
+    reference = train_scvi_tools(adata, {'batch_key': 'batch'}, NETWORK, one_epoch)
+    assert_draws_from_the_posterior(reference, give_mean=False)
+    candidate = train_piano(adata, {'batch_key': 'batch', 'compile_model': False, **NETWORK},
+                            one_epoch)
+    assert_draws_from_the_posterior(candidate, mc_samples=1)
 
 
 def test_return_dist_raises():

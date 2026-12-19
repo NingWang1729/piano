@@ -395,11 +395,9 @@ def test_numpy_bools_are_taken_as_bools(make_model):
 
 
 @pytest.mark.parametrize('value', NOT_BOOLS)
-@pytest.mark.parametrize('name', ['give_mean', 'return_dist'])
-def test_latent_argument_that_is_no_bool_raises(name, value):
-    with pytest.raises(ValueError, match=f'{name} must be True or False'):
-        make_scvi_model().get_latent_representation(**{name: value})
-
+def test_return_dist_requires_a_boolean(value):
+    with pytest.raises(ValueError, match='return_dist must be True or False'):
+        make_scvi_model().get_latent_representation(return_dist=value)
 
 @pytest.mark.parametrize('value', NOT_BOOLS)
 @pytest.mark.parametrize('name', ['overwrite', 'save_anndata'])

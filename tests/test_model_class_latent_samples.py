@@ -16,10 +16,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of get_latent_representation(mc_samples=...) in the model classes: 0 (default) lets give_mean decide (the
-# posterior mean, or one draw), a positive number averages that many posterior draws with give_mean=False, as
-# PIANO's get_counterfactual does; the values are checked in both methods.
-
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -42,7 +38,6 @@ def make_adata(seed=0):
     adata.var_names = [f'gene_{i}' for i in range(N_GENES)]
     return adata
 
-
 @pytest.fixture(scope='module', params=list(CLASSES))
 def model(request):
     # End to end: a model trained for one epoch on the CPU
@@ -56,52 +51,37 @@ def seeded_latent(model, seed=5, **kwargs):
     torch.manual_seed(seed)
     return model.get_latent_representation(**kwargs)
 
-
 def test_explicit_zero_samples_give_the_posterior_mean(model):
     mean = model.get_latent_representation()
     np.testing.assert_array_equal(model.get_latent_representation(mc_samples=0), mean)
-    np.testing.assert_array_equal(seeded_latent(model, give_mean=True, mc_samples=0), mean)
 
-
-def test_one_draw_without_mc_samples_is_one_sample(model):
-    # give_mean=False alone stays one draw: the same draw as mc_samples=1 from the same generator state
-    one_draw = seeded_latent(model, give_mean=False)
-    np.testing.assert_array_equal(seeded_latent(model, give_mean=False, mc_samples=1), one_draw)
-    assert not np.array_equal(one_draw, model.get_latent_representation())
-
+def test_one_sample_draws_from_the_posterior(model):
+    draw = seeded_latent(model, mc_samples=1)
+    assert not np.array_equal(draw, model.get_latent_representation())
 
 def test_more_draws_average_toward_the_posterior_mean(model):
     mean = model.get_latent_representation()
-    errors = {n: np.abs(seeded_latent(model, give_mean=False, mc_samples=n) - mean).mean() for n in (1, 10, 400)}
+    errors = {n: np.abs(seeded_latent(model, mc_samples=n) - mean).mean() for n in (1, 10, 400)}
 
     assert errors[400] < errors[10] < errors[1]
-    assert not np.array_equal(seeded_latent(model, give_mean=False, mc_samples=10),
-                              seeded_latent(model, give_mean=False, mc_samples=1))
-
+    assert not np.array_equal(seeded_latent(model, mc_samples=10),
+                              seeded_latent(model, mc_samples=1))
 
 def test_draws_follow_torchs_global_generator(model):
-    first = seeded_latent(model, seed=1, give_mean=False, mc_samples=3)
-    np.testing.assert_array_equal(seeded_latent(model, seed=1, give_mean=False, mc_samples=3), first)
-    assert not np.array_equal(seeded_latent(model, seed=2, give_mean=False, mc_samples=3), first)
+    first = seeded_latent(model, seed=1, mc_samples=3)
+    np.testing.assert_array_equal(seeded_latent(model, seed=1, mc_samples=3), first)
+    assert not np.array_equal(seeded_latent(model, seed=2, mc_samples=3), first)
 
-
-def test_mc_samples_is_after_give_mean_as_in_scvi_tools(model):
-    # Positional calls bind the same parameters as scvi-tools': adata, indices, give_mean, mc_samples, batch_size
-    by_keyword = seeded_latent(model, give_mean=False, mc_samples=3)
-    torch.manual_seed(5)
-    np.testing.assert_array_equal(model.get_latent_representation(None, None, False, 3), by_keyword)
-
-
-def test_mean_with_draws_raises(model):
-    with pytest.raises(ValueError, match='give_mean=True asks for .* mc_samples=5'):
-        model.get_latent_representation(mc_samples=5)
-
+def test_old_sampling_arguments_cannot_silently_change_the_number_of_draws(model):
+    with pytest.raises(TypeError, match='give_mean'):
+        model.get_latent_representation(give_mean=False)
+    with pytest.raises(TypeError, match='positional'):
+        model.get_latent_representation(None, None, 3)
 
 @pytest.mark.parametrize('mc_samples', [-1, True, 2.0, 1.5, '3', None])
 def test_bad_mc_samples_raise_in_latents(model, mc_samples):
     with pytest.raises(ValueError, match='mc_samples must be 0'):
-        model.get_latent_representation(give_mean=False, mc_samples=mc_samples)
-
+        model.get_latent_representation(mc_samples=mc_samples)
 
 @pytest.mark.parametrize('mc_samples', [-1, True, 2.0])
 def test_bad_mc_samples_raise_in_counterfactuals(model, mc_samples):
@@ -110,7 +90,6 @@ def test_bad_mc_samples_raise_in_counterfactuals(model, mc_samples):
     with pytest.raises(ValueError, match='mc_samples must be 0'):
         model.get_counterfactual(mc_samples=mc_samples)
 
-
 def test_numpy_integers_are_numbers_of_draws(model):
-    np.testing.assert_array_equal(seeded_latent(model, give_mean=False, mc_samples=np.int64(3)),
-                                  seeded_latent(model, give_mean=False, mc_samples=3))
+    np.testing.assert_array_equal(seeded_latent(model, mc_samples=np.int64(3)),
+                                  seeded_latent(model, mc_samples=3))

@@ -332,8 +332,8 @@ random state.
   them. With a query AnnData, it returns exactly that AnnData's cells.
 - A query must hold all of the model's genes (`model.var_names`), or you get a `ValueError`. It may hold them in any
   order, and it may hold extra genes, which are left out. Either case gives a warning.
-- `give_mean=False` returns one draw from each cell's posterior, from torch's global generator. With
-  `give_mean=False`, `mc_samples=n` averages n draws. `give_mean=True` with `mc_samples` raises a `ValueError`.
+- Pass options after `adata` and `indices` by keyword. The default `mc_samples=0` returns posterior means.
+  Use `mc_samples=1` for one draw per cell from torch's global generator or a larger integer to average draws.
 - Before training, the inference methods work from the initial weights.
 
 `piano.model.PIANO`'s `get_counterfactual()` gives each cell's expected counts, decoded with other covariate values.
