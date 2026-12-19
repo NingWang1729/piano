@@ -25,10 +25,7 @@ from piano.core.defaults import (
     SCVI_DEFAULTS, SCVI_DISTRIBUTION, SCVI_PYTHON_DISPERSION, SCVI_PYTHON_MATMUL_PRECISION,
 )
 from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
-from piano.model._arguments import (
-    get_init_args, settings_from_constructor_arguments, validate_constructor_arguments,
-    with_canonical_covariate_keys,
-)
+from piano.model._arguments import get_init_args, resolve_constructor_settings
 from piano.model._base import _VAEModel
 from piano.utils.data import count_batches
 
@@ -141,17 +138,11 @@ class SCVI(_VAEModel):
                  n_latent=None, gene_likelihood=None):
         # First, so that locals() holds only the arguments
         init_args = get_init_args(locals())
-        # Every value first, before any rule or warning reads one
-        validate_constructor_arguments(init_args)
+        settings = resolve_constructor_settings(init_args, self._setting_defaults, exclude=SCVI_TOOLS_ONLY_ARGUMENTS)
         self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution)
         if labels_key is not None:
             warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion")
-        # Every argument but scvi-tools' options checked above, which have no setting
-        arguments = with_canonical_covariate_keys(init_args)
-        model_settings = settings_from_constructor_arguments(
-            {name: value for name, value in arguments.items() if name not in SCVI_TOOLS_ONLY_ARGUMENTS},
-            self._setting_defaults)
-        super().__init__(adata, init_args, model_settings)
+        super().__init__(adata, init_args, settings)
         # The KL weights that scvi-tools logs into history's kl_weight entry, over all train() calls: (epoch, weight)
         # pairs, one for each epoch that holds a logged training step (scvi-tools logs the weight once every 10 steps,
         # scvi_logged_kl_weights). The history property builds the kl_weight DataFrame from these rows, and a save keeps
