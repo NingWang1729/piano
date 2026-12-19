@@ -401,10 +401,9 @@ class _VAEModel:
         adversary weight) and the epoch's wall-clock time in seconds, which includes compilation in the first epoch and
         validation. Lines are flushed as they are written; no other training notes are shown.
         """
-        # In its canonical spelling, which the device rules compare ('AUTO' chooses no device)
         accelerator = canonical_accelerator(accelerator)
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
-        # A mode without a validation split takes only None; a mode with one checks train_size with the settings
+        # Only SCVI supports a validation split. Other unsupported scvi-tools options must keep their defaults.
         unsupported = {} if self._has_validation_split else {'train_size': (train_size, None)}
         _arguments.validate_unsupported_arguments_at_default({
             **unsupported, 'validation_size': (validation_size, None), 'shuffle_set_split': (shuffle_set_split, True),
@@ -412,6 +411,28 @@ class _VAEModel:
             'datamodule': (datamodule, None), 'trainer_config': (trainer_config, None),
         })
         _arguments.validate_datasplitter_kwargs(datasplitter_kwargs)
+
+        changes = self._settings_from_train_arguments(
+            max_epochs=max_epochs, batch_size=batch_size, train_size=train_size, shuffle=shuffle, drop_last=drop_last,
+            early_stopping=early_stopping, patience=patience, min_delta=min_delta, plan_kwargs=plan_kwargs,
+            trainer_kwargs=trainer_kwargs, checkpoint_dir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs,
+            show_minibatch_progress=show_minibatch_progress,
+        )
+
+        # Remember explicit choices only after success. An automatic call reuses the last choice.
+        choice = (accelerator, devices) if _chooses_device(accelerator, devices) else None
+        if choice is None and self._chosen_accelerator_devices is not None:
+            accelerator, devices = self._chosen_accelerator_devices
+        device = train_device(accelerator, devices)
+        config = self._prepare_training(changes, accelerator, device)
+
+        result = self._run_training(config, accelerator, device, plan_kwargs)
+        self._record_training_result(config, result, choice)
+
+    def _settings_from_train_arguments(self, *, max_epochs, batch_size, train_size, shuffle, drop_last,
+                                       early_stopping, patience, min_delta, plan_kwargs, trainer_kwargs,
+                                       checkpoint_dir, checkpoint_epochs, show_minibatch_progress):
+        """Return this call's settings, resetting optional training arguments to their defaults on each call."""
         _arguments.validate_plan_kwargs_is_dict(plan_kwargs)
         show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
         validate_bool('enable_progress_bar', show_training_output)
@@ -419,63 +440,36 @@ class _VAEModel:
         _arguments.validate_loader_arguments(shuffle, drop_last)
         self._check_shuffle_fits_sampling(shuffle)
         _arguments.validate_progress_settings_agree(show_minibatch_progress, show_training_output)
-        # None is the class's default by either name (patience or early_stopping_patience, min_delta or
-        # early_stopping_min_delta), so it is not a setting given, nor a second name for the both-names check
-        early_stopping_settings = {name: value for name, value in (('patience', patience), ('min_delta', min_delta))
-                                   if value is not None}
+
+        # Check for duplicate names before validating values. None means that a stopping option was omitted.
+        plan = _arguments.plan_settings(plan_kwargs, self._plan_kwargs_settings)
+        stopping = {name: value for name, value in (('patience', patience), ('min_delta', min_delta))
+                    if value is not None}
         trainer_kwargs = {key: value for key, value in trainer_kwargs.items()
                           if not (key in _arguments.TRAINER_KWARGS_ALIASES and value is None)}
-        changes = self._settings_from_train_arguments(max_epochs, batch_size, early_stopping, train_size, shuffle,
-                                                      drop_last, plan_kwargs, early_stopping_settings, trainer_kwargs)
-        # None is no value for these (a plan_kwargs key given as None raised above)
+        _arguments.validate_known_trainer_keywords(trainer_kwargs)
+        if 'early_stopping_monitor' in trainer_kwargs:
+            self._check_early_stopping_monitor(trainer_kwargs['early_stopping_monitor'])
+        trainer = _arguments.by_field_name({**stopping, **trainer_kwargs}, _arguments.TRAINER_KWARGS_ALIASES)
         _arguments.validate_arguments_not_none({'batch_size': batch_size, 'early_stopping': early_stopping})
-        _arguments.validate_train_arguments(
-            max_epochs, batch_size, early_stopping, plan_kwargs, early_stopping_settings, trainer_kwargs,
-            checkpoint_dir,
-        )
+        _arguments.validate_train_arguments(max_epochs, batch_size, early_stopping, plan_kwargs, stopping,
+                                            trainer_kwargs, checkpoint_dir)
         _arguments.validate_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
-        # A call that chooses no device trains on the last one chosen, if any
-        chooses_device = _chooses_device(accelerator, devices)
-        if not chooses_device and self._chosen_accelerator_devices is not None:
-            accelerator, devices = self._chosen_accelerator_devices
-        # The device, resolved without its warning, which comes once every check has passed; the default GPU stays
-        # 'cuda', resolved only when the network moves there, after the determinism flags
-        device = train_device(accelerator, devices)
-        device_memory_mode = memory_mode_for_device(self._requested_memory_mode, accelerator, device)
-        self._check_device_memory_mode_matches_training(device_memory_mode)
-        # Cheap, and needed after load(), whose AnnData may hold labels the model was not trained on. The
-        # implementation's extra checks run on one AnnData at a time (exact scVI mode: a label in every cell)
-        state = self._model_state
-        label_checks = model_implementation(state.config.model).adata_checks
-        check_training_labels(self._training_data.adatas, state.config, state.encodings, label_checks)
 
-        # This call's settings, with its output settings
-        config = self._train_call_config(changes, device_memory_mode, checkpoint_dir, checkpoint_epochs,
-                                         show_training_output, show_minibatch_progress)
-        self._check_training_data_fit(config)
-        self._check_training_device(device, config)
-
-        # Every check has passed, so the call changes things only from here on: the warnings ('auto' without a GPU, a
-        # minimum weight above its maximum), then torch's determinism flags, in every mode (also exact scVI mode, whose
-        # training never reseeds and runs under scvi-tools' own flags), before any GPU matrix product:
-        # deterministic=True sets CUBLAS_WORKSPACE_CONFIG, which torch reads only at the first GPU matrix product of the
-        # process
-        warn_cpu_without_gpu(accelerator)
-        _arguments.warn_minimum_weights_above_maximum(config.training, plan_kwargs)
-        set_determinism_flags(config.training, config.output)
-
-        # The network moves to the training device (and stays there); the data are built once, in the training memory
-        # mode, and kept for later calls. Training reseeds the global generators from the model's seed; the caller's
-        # random state is restored afterwards
-        state.network.to(device)
-        self._training_data.set_training_memory_mode(device_memory_mode)
-        with keep_global_random_state(cuda_devices_to_restore(uses_cuda=torch.device(device).type == 'cuda')):
-            result = self._train_network(config)
-        state.keep_training_result(config, result)
-        self._record_history(result)
-        # A list of devices is kept as a tuple, so that the caller changing its list later changes nothing here
-        if chooses_device:
-            self._chosen_accelerator_devices = (accelerator, tuple(devices) if isinstance(devices, list) else devices)
+        changes = {
+            **self._training_defaults, 'early_stopping_monitor': self._early_stopping_monitor,
+            'batch_size': batch_size, 'early_stopping': early_stopping, 'shuffle': shuffle, **plan, **trainer,
+            'outdir': checkpoint_dir, 'checkpoint_epochs': checkpoint_epochs,
+            'print_epoch_lines': show_training_output, 'show_minibatch_progress': show_minibatch_progress,
+        }
+        if max_epochs is not None:
+            changes['max_epochs'] = max_epochs
+        if drop_last is not None:
+            changes['drop_last'] = drop_last
+        # None restores the default split even if a previous call specified a training fraction.
+        if self._has_validation_split:
+            changes['train_size'] = train_size
+        return changes
 
     def _check_shuffle_fits_sampling(self, shuffle):
         """Raise a ValueError if shuffle=False comes with stratified sampling, which then repeats the same cells."""
@@ -485,46 +479,41 @@ class _VAEModel:
                              "same first cells of each class: leave shuffle=True, or build the model without "
                              "samples_per_class")
 
-    def _train_call_config(self, changes, memory_mode, checkpoint_dir, checkpoint_epochs, show_training_output,
-                           show_minibatch_progress):
-        """
-        Return the settings of one train() call.
+    def _prepare_training(self, changes, accelerator, device):
+        """Check the complete configuration, training data, and device before any runtime changes."""
+        memory_mode = memory_mode_for_device(self._requested_memory_mode, accelerator, device)
+        self._check_device_memory_mode_matches_training(memory_mode)
 
-        They are the model's settings with the call's changes, its files and output settings, and the call's device
-        memory mode as the training memory mode (see piano.core.devices). They are checked as at creation, all changes
-        at once, so no half-changed settings are checked.
-        """
-        # Quietly: train() warns about falling weights itself, once every check of the call has passed
-        return self._model_state.config.replace_quietly(
-            **changes, memory_mode=memory_mode, outdir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs,
-            **_model_class_output(), print_epoch_lines=show_training_output,
-            show_minibatch_progress=show_minibatch_progress,
-        )
+        # Data attached after load() can contain labels outside the saved encodings.
+        state = self._model_state
+        label_checks = model_implementation(state.config.model).adata_checks
+        check_training_labels(self._training_data.adatas, state.config, state.encodings, label_checks)
 
-    def _settings_from_train_arguments(self, max_epochs, batch_size, early_stopping, train_size, shuffle, drop_last,
-                                       plan_kwargs, early_stopping_settings, trainer_kwargs):
-        """
-        Return the training settings of a train() call, by name.
+        # Defer warnings until all checks pass.
+        config = state.config.replace_quietly(**changes, memory_mode=memory_mode, **_model_class_output())
+        self._check_training_data_fit(config)
+        self._check_training_device(device, config)
+        return config
 
-        They are train()'s arguments mapped to settings, plus the defaults of the settings train() takes only optionally
-        and was not given.
-        """
-        changes = {
-            **self._training_defaults, 'early_stopping_monitor': self._early_stopping_monitor,
-            'batch_size': batch_size, 'early_stopping': early_stopping, 'shuffle': shuffle,
-            **_arguments.plan_settings(plan_kwargs, self._plan_kwargs_settings),
-            **_arguments.by_field_name({**early_stopping_settings, **self._get_trainer_settings(trainer_kwargs)},
-                                        _arguments.TRAINER_KWARGS_ALIASES),
-        }
-        # None: the mode's default, from the optional training defaults
-        if max_epochs is not None:
-            changes['max_epochs'] = max_epochs
-        if drop_last is not None:
-            changes['drop_last'] = drop_last
-        # Every call, None included, so each call splits by its own train_size
-        if self._has_validation_split:
-            changes['train_size'] = train_size
-        return changes
+    def _run_training(self, config, accelerator, device, plan_kwargs):
+        """Train on the selected device and restore the caller's random state even if training fails."""
+        warn_cpu_without_gpu(accelerator)
+        _arguments.warn_minimum_weights_above_maximum(config.training, plan_kwargs)
+        # The first GPU matrix product reads CUBLAS_WORKSPACE_CONFIG.
+        set_determinism_flags(config.training, config.output)
+        self._model_state.network.to(device)
+        self._training_data.set_training_memory_mode(config.data.memory_mode)
+        with keep_global_random_state(cuda_devices_to_restore(uses_cuda=torch.device(device).type == 'cuda')):
+            return self._train_network(config)
+
+    def _record_training_result(self, config, result, choice):
+        """Keep the completed run's settings, history, and any explicit device choice."""
+        self._model_state.keep_training_result(config, result)
+        self._record_history(result)
+        if choice is not None:
+            accelerator, devices = choice
+            # Keep a copy in case the caller later changes the list.
+            self._chosen_accelerator_devices = (accelerator, tuple(devices) if isinstance(devices, list) else devices)
 
     def _check_training_data_fit(self, config):
         """
@@ -603,19 +592,6 @@ class _VAEModel:
             return
         for name, values in self._history.items():
             values.extend(result.history.get(name, []))
-
-    def _get_trainer_settings(self, trainer_kwargs):
-        """
-        Return trainer keywords under the names the caller used.
-
-        :raises NotImplementedError: for keywords other than TRAINER_KEYWORDS.
-        :raises ValueError or NotImplementedError: for an early_stopping_monitor the class cannot monitor.
-        """
-        # enable_progress_bar is taken too, but train() pops it before this check
-        _arguments.validate_known_trainer_keywords(trainer_kwargs)
-        if 'early_stopping_monitor' in trainer_kwargs:
-            self._check_early_stopping_monitor(trainer_kwargs['early_stopping_monitor'])
-        return dict(trainer_kwargs)
 
     def _check_early_stopping_monitor(self, early_stopping_monitor):
         """
