@@ -15,8 +15,7 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-The files of a model class's save folder (save() and load() of piano.model): their names, which of them an earlier save
-wrote, where a new save may go without touching other files, and the JSON form of the saved values.
+File formats for model saves and training checkpoints. A save is complete once its info file exists.
 """
 
 import datetime
@@ -24,10 +23,13 @@ import itertools
 import json
 import os
 
+import anndata as ad
 import numpy as np
 import pandas as pd
 
+from piano import __version__
 from piano._warnings import warn
+from piano.core.model_state import read_weights_only, write_state_file
 
 # The files of a save, each name after save()'s prefix: the info file (piano version, class, constructor arguments and
 # the files the save wrote; JSON, written last), the model's state (torch.save's format, read back weights-only:
@@ -36,6 +38,27 @@ from piano._warnings import warn
 SAVE_FILES = {'info': 'piano_model.json', 'state': 'model_state.pt', 'adata': 'adata.h5ad'}
 # The file scvi-tools' save() writes its model to (seen in folders it saved), by which load() recognizes such folders
 SCVI_TOOLS_MODEL_FILE = 'model.pt'
+RETRAIN_FIX = "Train the model again with this version and save it"
+
+
+def read_checkpoint(path, model_name, var_names):
+    """Read checkpoint weights. Check the gene order against the model's var_names tuple before shape checks."""
+    if os.path.isdir(path):
+        raise ValueError(f"{path} is a folder, not a weights file: give a weights file such as checkpoint_dir's "
+                         f"model_checkpoint.pt; for a folder that save() wrote, use "
+                         f"piano.model.{model_name}.load(dir_path)")
+
+    weights = read_weights_only(path)
+    genes_path = os.path.join(os.path.dirname(path), 'var_names.csv')
+    if os.path.isfile(genes_path):
+        # Names such as 'NA', '1', and the empty string must survive the CSV round trip.
+        genes = pd.read_csv(genes_path, header=None, dtype=str, keep_default_na=False,
+                            skip_blank_lines=False).iloc[:, 0]
+        if tuple(genes) != var_names:
+            raise ValueError(f"{genes_path}, beside {path}, lists other genes than this model's ({len(genes)} "
+                             f"genes, the model has {len(var_names)}, or another order): build the model on the "
+                             "genes of the run that wrote the weights, in its order, then load them")
+    return weights
 
 
 def check_prefix(prefix):
@@ -76,13 +99,24 @@ def get_saved_file_names(dir_path, prefix):
     return [name for name in get_save_file_names(prefix, save_anndata=True) if name in recorded]
 
 
-def holds_saved_anndata(info, prefix):
-    """
-    Return True if the save that info describes holds an AnnData.
+def read_saved_adata(dir_path, prefix, info, memory_mode):
+    """Return the AnnData listed in the save, or None when the model was saved without data."""
+    if prefix + SAVE_FILES['adata'] not in info['files']:
+        return None
+    path = get_save_path(dir_path, prefix, 'adata')
+    return ad.read_h5ad(path, backed='r' if memory_mode == 'backed' else None)
 
-    prefix is the save's file name prefix.
-    """
-    return prefix + SAVE_FILES['adata'] in info['files']
+
+def read_saved_state(path, saved_version):
+    """Read the state file, naming the version that saved it if the read fails."""
+    if not os.path.isfile(path):
+        folder, name = os.path.split(path)
+        raise ValueError(f"{folder} holds no {name}: it was saved by piano {saved_version}, in a save format that this "
+                         f"version ({__version__}) cannot load. {RETRAIN_FIX}")
+    try:
+        return read_weights_only(path)
+    except ValueError as err:
+        raise ValueError(f"The model saved by piano {saved_version} cannot be loaded: {err}") from err
 
 
 def get_blocking_file_names(dir_path, names, replaceable_names):
@@ -199,14 +233,22 @@ def read_info(dir_path, prefix):
     return info
 
 
-def write_info(dir_path, prefix, info):
-    """
-    Write info to the info file of the save with prefix in dir_path, in one write; values JSON cannot hold raise a
-    TypeError before the file is touched.
-    """
+def write_model(dir_path, prefix, overwrite, *, state, adata, model_name, init_args):
+    """Save a validated model. Return the folder used."""
+    names = get_save_file_names(prefix, save_anndata=adata is not None)
+    dir_path = prepare_save_folder(dir_path, prefix, names, overwrite)
+    write_state_file(get_save_path(dir_path, prefix, 'state'), state)
+    if adata is not None:
+        adata.write_h5ad(get_save_path(dir_path, prefix, 'adata'))
+
+    # Write the info file last so load() only sees complete saves.
+    info = {
+        'piano_version': __version__, 'class': model_name, 'init_args': as_record(init_args), 'files': names,
+    }
     text = json.dumps(info, indent=1, default=_numpy_to_json)
     with open(get_save_path(dir_path, prefix, 'info'), 'w') as file:
         file.write(text)
+    return dir_path
 
 
 def _numpy_to_json(value):

@@ -24,7 +24,7 @@ from piano.core.inference import (
     counterfactual_mask_and_values, inference_memory_mode, inference_settings, validate_counterfactual_query,
 )
 from piano.model._arguments import PLAN_KWARGS_SETTINGS, get_init_args, resolve_constructor_settings
-from piano.model._base import _VAEModel
+from piano.model._base import _BaseModel
 
 # The adversary's schedule in train()'s plan_kwargs, by field name. scvi-tools has no adversary, so these have no
 # scvi-tools aliases
@@ -50,7 +50,7 @@ def _check_constructor_keywords(keywords):
     raise TypeError(f"{name} is a training setting, which the constructor does not take: {fix}")
 
 
-class PIANO(_VAEModel):
+class PIANO(_BaseModel):
     """
     PIANO's own model in the API of piano.model.SCVI (scvi-tools' model classes), with setup_anndata's arguments in the
     constructor. Scripts written for piano.model.SCVI that use the keys both classes share run with this class by
