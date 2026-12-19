@@ -15,13 +15,15 @@ from piano._warnings import warn
 from piano.model import PIANO, SCVI
 from piano.utils.io import read_adata
 from piano.core.config import (
-    EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, PIANO_DEFAULTS, check_covariate_kinds, check_exact_needs_scvi_mode,
+    EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,
     is_number, validate_setting,
+)
+from piano.core.defaults import (
+    EXACT_SCVI_DEFAULTS, MAX_ADV_WEIGHT, MIN_ADV_WEIGHT, PIANO_DEFAULTS, SCVI_CLI_DISPERSION, SCVI_DEFAULTS,
 )
 from piano.core.devices import cpu_fallback, has_cpu_fallback
 # Private: the alias names
 from piano.model._base import CONSTRUCTOR_ALIASES, PLAN_KWARGS_ALIASES, TRAINER_KWARGS_ALIASES
-from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
 from piano.utils.scanpy_umap import scanpy_umap
 
@@ -223,7 +225,7 @@ def get_model_kwargs(args, memory_mode):
     )
     if args.mode == 'scvi':
         # The CLI's scVI mode keeps one inverse dispersion per gene and batch, as before (piano.model.SCVI: per gene)
-        return {**shared, 'exact': args.exact == 'True', 'dispersion': 'gene-batch'}
+        return {**shared, 'exact': args.exact == 'True', 'dispersion': SCVI_CLI_DISPERSION}
     return {
         **shared,
         'adversarial': given_or_default(optional_bool(args.adversarial), 'adversarial', defaults),
@@ -503,8 +505,8 @@ if __name__ == '__main__':
     flag_or_alias.add_argument("--min_kld_weight", type=float, default=None, help="Min KLD beta-annealing weight, the KL weight at the first epoch. Default = 0")
     flag_or_alias.add_argument("--min_kl_weight", type=float, default=None, help="scvi-tools' name of --min_kld_weight, an alias (not with --min_kld_weight)")
     parser.add_argument("--decoder_dropout_rate", type=float, default=0.0, help="Dropout of the decoder's hidden layers, a number in [0, 1) (PIANO mode only). Default = 0.0")
-    parser.add_argument("--min_adv_weight", type=float, default=0.50, help="Min ADV beta-annealing weight. Default = 0.50")
-    parser.add_argument("--max_adv_weight", type=float, default=0.50, help="Max ADV beta-annealing weight. Default = 0.50")
+    parser.add_argument("--min_adv_weight", type=float, default=MIN_ADV_WEIGHT, help="Min ADV beta-annealing weight. Default = 0.50")
+    parser.add_argument("--max_adv_weight", type=float, default=MAX_ADV_WEIGHT, help="Max ADV beta-annealing weight. Default = 0.50")
     flag_or_alias = parser.add_mutually_exclusive_group()
     flag_or_alias.add_argument("--n_annealing_epochs", type=int, default=None, help=f"Number of epochs for KL (beta) annealing. Default = {PIANO_DEFAULTS['n_annealing_epochs']} (scVI mode: {SCVI_DEFAULTS['n_annealing_epochs']})")
     flag_or_alias.add_argument("--n_epochs_kl_warmup", type=int, default=None, help="scvi-tools' name of --n_annealing_epochs, an alias (not with --n_annealing_epochs)")

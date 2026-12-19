@@ -45,7 +45,10 @@ import numpy as np
 import pandas as pd
 
 from piano._warnings import warn
-from piano.core.scvi_mode import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS, SCVI_TRAIN_FRACTION, scvi_max_epochs
+from piano.core.defaults import (
+    DEFAULTS_BY_IMPLEMENTATION, EXACT_SCVI_DEFAULTS, MAX_ADV_WEIGHT, MIN_ADV_WEIGHT, PIANO_DEFAULTS, SCVI_DEFAULTS,
+)
+from piano.core.scvi_mode import SCVI_TRAIN_FRACTION, scvi_max_epochs
 
 # Modes a model trains in (mode=..., any case): PIANO's model, or scVI's
 MODES = ('piano', 'scvi')
@@ -76,47 +79,9 @@ EARLY_STOPPING_MONITORS = {
     'weighted_elbo_train': 'elbo', 'unweighted_loss_train': 'ref',
 }
 
-# Settings in PIANO mode when left as None; scVI mode's are scvi_mode.SCVI_DEFAULTS
-PIANO_DEFAULTS = {
-    # 3 hidden layers of 256 units; for larger datasets such as whole-brain integrations, 4 x 512 is recommended
-    'n_hidden': 256,
-    'n_layers': 3,
-    'latent_size': 32,
-    'adversarial': True,
-    'max_epochs': 50,
-    'batch_size': 512,
-    'lr': 2e-4,
-    'weight_decay': 0.0,
-    # scVI's KL schedule: annealed to 1.0 over 400 epochs, fixed rather than max_epochs, so training longer or shorter
-    # keeps the schedule. Up to epoch 200 it gives the same weights as 0.5 over 200 epochs when min_kld_weight is 0
-    'max_kld_weight': 1.0,
-    'n_annealing_epochs': 400,
-    # The adversary's warm-up (when min_adv_weight is below max_adv_weight), fixed as the KL's and kept at its earlier 200
-    'n_adv_annealing_epochs': 200,
-    'drop_last': True,
-    'early_stopping': False,
-    'min_delta': 1.0,
-    'patience': 5,
-    'matmul_precision': 'high',
-    # The network's numerical constants: torch's batch normalization defaults, and the floor of the posterior's standard
-    # deviation
-    'batchnorm_eps': 1e-5,
-    'batchnorm_momentum': 0.1,
-    'epsilon': 1e-5,
-}
 # Settings that have no meaning in scVI mode, which has no adversary and no decoder dropout: they must keep their
 # default, which is the default of their field below
 SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate')
-
-# The settings left as None that each implementation fills in, by implementation name (implementation_name): the mode's
-# defaults, and whether to compile the training step (exact scVI mode's training is bit-identical to scvi-tools' only
-# uncompiled)
-DEFAULTS_BY_IMPLEMENTATION = {
-    'piano-ksi-psi': {**PIANO_DEFAULTS, 'compile_model': True},
-    'piano-mu-theta': {**PIANO_DEFAULTS, 'compile_model': True},
-    'scvi': {**SCVI_DEFAULTS, 'compile_model': True},
-    'scvi-exact': {**EXACT_SCVI_DEFAULTS, 'compile_model': False},
-}
 
 # The settings that make up the model kwargs (Config.model_kwargs), the network's constructor settings
 MODEL_KWARGS_SETTINGS = (
@@ -830,8 +795,8 @@ class TrainingConfig:
     deterministic: bool
     random_seed: int | None
     # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): scVI mode requires their defaults
-    min_adv_weight: float = 0.50
-    max_adv_weight: float = 0.50
+    min_adv_weight: float = MIN_ADV_WEIGHT
+    max_adv_weight: float = MAX_ADV_WEIGHT
     # The model classes' early stopping monitor (their public name), which in PIANO mode also picks the best epoch. The
     # model classes check it and translate it into the Trainer's early_stopping_metric
     early_stopping_monitor: str | None = None

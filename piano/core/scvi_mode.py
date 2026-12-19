@@ -22,37 +22,7 @@ import numpy as np
 import torch
 
 from piano._warnings import warn
-
-# Settings in scVI mode when not passed: those of scvi.model.SCVI and its train() in scvi-tools 1.4.2, except the
-# architecture (PIANO mode's), the batch size and the matmul precision (larger and faster, with equivalent results).
-# max_epochs is scvi_max_epochs(number of cells). piano trains on every gene it is given in both modes, as scVI does
-SCVI_DEFAULTS = {
-    # PIANO mode's network: 3 hidden layers of 256 units and 32 latent dimensions, larger than scvi-tools' default of
-    # 1 x 128 with 10, which is rarely used as is; for larger datasets such as whole-brain integrations, 4 x 512 is
-    # recommended
-    'n_hidden': 256,
-    'n_layers': 3,
-    'latent_size': 32,
-    'adversarial': False,
-    'batch_size': 512,  # scvi-tools: 128
-    'lr': 1e-3,
-    'weight_decay': 1e-6,
-    'max_kld_weight': 1.0,
-    'n_annealing_epochs': 400,
-    'drop_last': False,
-    'early_stopping': False,
-    'min_delta': 0.0,
-    'patience': 45,
-    'matmul_precision': 'high',  # TF32 on Ampere and newer GPUs; scvi-tools trains in FP32
-    # scvi-tools' batch normalization constants, and its var_eps, added to the posterior variance
-    'batchnorm_eps': 1e-3,
-    'batchnorm_momentum': 0.01,
-    'epsilon': 1e-4,
-}
-
-# Exact scVI mode (piano.model.SCVI(exact=True)), bit-identical to scvi-tools: its defaults are SCVI_DEFAULTS but for
-# the matmul precision, FP32 as in scvi-tools (compile_model defaults to False there too)
-EXACT_SCVI_DEFAULTS = {**SCVI_DEFAULTS, 'matmul_precision': 'highest'}
+from piano.core.defaults import EXACT_SCVI_DEFAULTS, SCVI_DEFAULTS
 
 # Cells per minibatch of scvi-tools' get_latent_representation (scvi.settings.batch_size), which exact scVI mode uses
 SCVI_INFERENCE_BATCH_SIZE = 128
