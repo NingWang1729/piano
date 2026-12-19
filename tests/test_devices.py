@@ -474,22 +474,17 @@ CLI_SCRIPTS = ('piano',)
 def cli_function(script, name):
     """
     A function of the CLI script (one of CLI_SCRIPTS), loaded when a test needs it, not when this file is collected:
-    loading a CLI sets process-wide options (numpy's and torch's print options, scanpy's jobs, and rapids_singlecell's
-    neighbors in scanpy when it is installed).
+    loading a CLI sets process-wide options (numpy's and torch's print options, scanpy's jobs).
     """
     return getattr(importlib.import_module(f'{script}.__main__'), name)
 
 
 @pytest.fixture
 def restore_scanpy():
-    """
-    Put scanpy's neighbors, umap and n_jobs back after the test: loading the CLI replaces sc.pp.neighbors with
-    rapids_singlecell's when that is installed, which would change the neighbor graphs and UMAPs of later tests in the
-    process.
-    """
-    neighbors, umap, n_jobs = sc.pp.neighbors, sc.tl.umap, sc.settings.n_jobs
+    """Restore Scanpy's job count after loading the CLI."""
+    n_jobs = sc.settings.n_jobs
     yield
-    sc.pp.neighbors, sc.tl.umap, sc.settings.n_jobs = neighbors, umap, n_jobs
+    sc.settings.n_jobs = n_jobs
 
 
 @pytest.mark.parametrize('script', CLI_SCRIPTS)
