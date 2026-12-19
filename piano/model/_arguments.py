@@ -77,50 +77,28 @@ def by_field_name(given, aliases):
     _check_one_name_per_setting(given, aliases)
     return {aliases.get(name, name): value for name, value in given.items()}
 
-def _given_constructor_arguments(arguments):
+def resolve_constructor_settings(arguments, defaults, *, exclude):
     """
-    Return the constructor arguments {name: value} that were given.
+    Return model settings by field name, preserving the original arguments for save().
 
-    latent_size, distribution and their aliases n_latent and gene_likelihood are None when not given, so None is not a
-    name given; every other argument counts as given.
+    For aliased settings, None leaves that spelling unspecified. Other settings keep None.
+    Check duplicate names before values so errors are independent of the spelling used.
+    Excluded arguments still get validated before the model applies its own rules.
     """
-    # Only the network settings with an alias default to None, the mark of an argument not given
-    names_with_aliases = (*CONSTRUCTOR_ALIASES, *CONSTRUCTOR_ALIASES.values())
-    return {name: value for name, value in arguments.items() if not (name in names_with_aliases and value is None)}
-
-def settings_from_constructor_arguments(arguments, defaults):
-    """
-    Return the constructor arguments {name: value} as settings, by field name.
-
-    A setting given by neither name (_given_constructor_arguments) takes its default from defaults.
-
-    :raises TypeError: for a setting given by both names.
-    """
-    return {**defaults, **by_field_name(_given_constructor_arguments(arguments), CONSTRUCTOR_ALIASES)}
-
-def validate_constructor_arguments(arguments):
-    """
-    Raise for the first constructor argument whose value its setting cannot take.
-
-    arguments are the constructor's arguments by name. A setting given by both its field name and its alias raises the
-    TypeError of _check_one_name_per_setting first, whatever its values, so both names of a setting are treated alike.
-    Other errors name the argument as the user typed it (latent_size or n_latent). Arguments without a setting, or
-    whose setting has no value rule, pass.
-    """
-    given = _given_constructor_arguments(arguments)
+    aliased_names = (*CONSTRUCTOR_ALIASES, *CONSTRUCTOR_ALIASES.values())
+    given = {name: value for name, value in arguments.items() if value is not None or name not in aliased_names}
     _check_one_name_per_setting(given, CONSTRUCTOR_ALIASES)
+
+    settings = defaults.copy()
     for name, value in given.items():
-        validate_setting(CONSTRUCTOR_ALIASES.get(name, name), value, name)
-
-def with_canonical_covariate_keys(arguments):
-    """
-    Return the constructor arguments with each covariate key argument as the tuple of its keys.
-
-    The arguments have been validated. A pandas Index or numpy array of keys thus becomes a tuple before anything reads
-    its truth value, and None an empty tuple. Other arguments are kept.
-    """
-    return {name: DATA_CANONICAL_RULES[name](name, value) if name in DATA_CANONICAL_RULES else value
-            for name, value in arguments.items()}
+        field = CONSTRUCTOR_ALIASES.get(name, name)
+        if field in DATA_CANONICAL_RULES:
+            value = DATA_CANONICAL_RULES[field](name, value)
+        else:
+            validate_setting(field, value, name)
+        if name not in exclude:
+            settings[field] = value
+    return settings
 
 def warn_minimum_weights_above_maximum(training, plan_kwargs):
     """
