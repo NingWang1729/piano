@@ -32,8 +32,7 @@ from piano.core.random_state import seeded_cpu_generator
 from piano.core.scvi_mode import SCVI_INFERENCE_BATCH_SIZE
 from piano.core.torch_settings import scvi_tools_backend_settings
 from piano.core.training_plans import ExactScviTrainingPlan, PianoTrainingPlan, ScviTrainingPlan
-from piano.models.base_models import Etude, EtudeMuTheta
-from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
+from piano.nn import Etude, EtudeKsiPsi, EtudeMuTheta, EtudeSCVI, ExactEtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 
 # Cells per minibatch of inference, unless the call gives its own (exact scVI mode:
@@ -49,7 +48,7 @@ SCVI_NETWORK_SETTINGS = (
 
 def piano_network_arguments(model_kwargs, config, encodings):
     """
-    The keyword arguments of PIANO mode's networks (Etude, EtudeMuTheta): every model kwarg, and the sizes of the genes
+    The keyword arguments of PIANO mode's networks (EtudeKsiPsi, EtudeMuTheta): every model kwarg, and the sizes of the genes
     and covariate columns. config is unused: PIANO mode has no batch block.
     """
     return {
@@ -83,7 +82,7 @@ def scvi_network_arguments(model_kwargs, config, encodings):
 class ModelImplementation:
     """One implementation: the classes and rules a front end uses for the settings that map to it."""
     # The torch module class, and the function giving its keyword arguments: (model kwargs, Config, Encodings) -> dict
-    network: type
+    network: type[Etude]
     network_arguments: Callable
     # The training plan class (piano.core.training_plans); a model keeps no plan instance, so its save holds none
     plan: type
@@ -102,7 +101,7 @@ class ModelImplementation:
 # infers with scvi-tools' batch size and cuDNN settings, and needs one training AnnData with a label in every cell
 MODEL_IMPLEMENTATIONS = {
     'piano-ksi-psi': ModelImplementation(
-        network=Etude, network_arguments=piano_network_arguments, plan=PianoTrainingPlan,
+        network=EtudeKsiPsi, network_arguments=piano_network_arguments, plan=PianoTrainingPlan,
         encode_categorical=encode_categorical_covariates, inference_batch_size=DEFAULT_INFERENCE_BATCH_SIZE,
         inference_context=nullcontext,
     ),

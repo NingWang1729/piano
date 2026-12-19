@@ -22,11 +22,10 @@ from torch import nn
 from torch.distributions import Normal, kl_divergence
 
 from piano.core.config import DISPERSIONS, canonical_dispersion
-from piano.models import _inference
-from piano.models.base_modules import ModuleDevice
+from ._base import Etude
 
 
-class EtudeSCVI(ModuleDevice, nn.Module):
+class EtudeSCVI(Etude):
     """
     Variational autoencoder for raw counts: the same model as scvi-tools 1.4.2's VAE with an NB (default) or ZINB
     likelihood, one inverse dispersion per gene and batch (dispersion='gene-batch', the default) or per gene shared by
@@ -61,7 +60,7 @@ class EtudeSCVI(ModuleDevice, nn.Module):
         'decoder.px_decoder.fc_layers.Layer ': 'decoder_layers.',
         'decoder.px_scale_decoder.0.': 'decoder_recon.',
     }
-    # scvi-tools key prefix of the dropout head (ZINB only) and this model's name for it, as Etude's ZINB head
+    # scvi-tools key prefix of the dropout head (ZINB only) and this model's name for it, as EtudeKsiPsi's ZINB head
     SCVI_ZINB_RENAMES = {'decoder.px_dropout_decoder.': 'decoder_dropouts.'}
     # scvi-tools key prefixes of the parts unused with these settings: library encoder, dispersion and (with NB) dropout heads
     SCVI_UNUSED = ('l_encoder.', 'decoder.px_r_decoder.', 'decoder.px_dropout_decoder.')
@@ -390,22 +389,11 @@ class EtudeSCVI(ModuleDevice, nn.Module):
         """
         Losses of one minibatch of PIANO's augmented matrix: 'loss', the mean loss to minimise, and the per-batch sums of
         the per-cell 'reconstruction' and 'kl' terms, for epoch averages. adv_weight is accepted so the call matches
-        Etude.training_step's signature, and unused: this model has no adversary.
+        EtudeKsiPsi.training_step's signature, and unused: this model has no adversary.
         """
         x, batch_one_hot, covariates, continuous_covariates = self._parse_augmented_matrix(x_aug)
         terms = self.loss_terms(x, batch_one_hot, covariates, kld_weight, continuous_covariates)
         return {'loss': terms['loss'], 'reconstruction': terms['reconstruction'].sum(), 'kl': terms['kl'].sum()}
-
-    def get_batch_latent_representation(self, x_aug, mc_samples=0):
-        """Posterior mean (mc_samples=0) or the average of mc_samples posterior draws of each cell, as a numpy array."""
-        posterior_dist = self.posterior(x_aug[:, :self.input_size])
-        return _inference.batch_latents(posterior_dist, mc_samples)
-
-    def get_latent_representation(self, dataloader, mc_samples=0):
-        """Return each cell's latent representation in loader order."""
-        with _inference.evaluation(self):
-            return _inference.predict_in_batches(dataloader, self.device, self.get_batch_latent_representation,
-                                                 mc_samples=mc_samples)
 
     @staticmethod
     def _check_distribution(distribution):

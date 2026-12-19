@@ -12,15 +12,27 @@ the model classes and `piano.highly_variable_genes`. The rest are building block
 
 ## PyTorch modules
 
-These are the networks the model classes train. They live in `piano.models`, and also at the top level, e.g.
-`piano.Etude`.
+Each model exposes its PyTorch network as `model.module`. The networks in `piano.nn` share the abstract
+base class `Etude`. A model handles AnnData, training, and saved state. A module works with tensors.
+For example, `model.train(max_epochs=10)` fits the model and `model.module.eval()` switches the network to evaluation mode.
 
-- `Etude`: PIANO's variational autoencoder. The encoder reads the counts and the covariates. The decoder
-  reconstructs the counts from the latent space and the covariates. A generalized linear model of weights for each
-  gene keeps the covariates' effects out of the latent space, whether they are batch effects or continuous or
-  categorical keys. Categorical covariates enter as one-hot columns, and continuous ones as one column each.
-- `EtudeMuTheta`: `Etude` parameterized by the negative binomial's mean and inverse dispersion
-  (`parameterization='mu-theta'`).
+Use the same inference call with any network. Each batch contains gene counts followed by encoded covariates
+in the order the network expects.
+
+```python
+from piano.nn import Etude
+
+def embed(network: Etude, loader):
+    return network.get_latent_representation(loader)
+
+latents = embed(model.module, loader)
+```
+
+`network.posterior(counts)` takes just the gene counts. Both PIANO variants also provide
+`get_counterfactuals` for reconstruction and covariate replacement.
+
+- `EtudeKsiPsi`: PIANO's default negative binomial parameterization (`parameterization='ksi-psi'`).
+- `EtudeMuTheta`: PIANO with mean and inverse dispersion (`parameterization='mu-theta'`).
 - `EtudeSCVI`: scvi-tools 1.4.2's VAE. It is the network of `piano.model.SCVI`.
 - `ExactEtudeSCVI`: an `EtudeSCVI` that computes bit for bit as scvi-tools does. It is the network of
   `piano.model.SCVI(exact=True)`.
@@ -69,7 +81,7 @@ flowchart TD
   TD --> D["datasets: AnnDataset, SparseGPUAnnDataset,<br/>SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset"]
   C --> F["build_network (internal)"]
   E --> F
-  F --> N["modules: Etude, EtudeMuTheta,<br/>EtudeSCVI, ExactEtudeSCVI"]
+  F --> N["piano.nn.Etude implementations:<br/>EtudeKsiPsi, EtudeMuTheta,<br/>EtudeSCVI, ExactEtudeSCVI"]
   M -->|"holds"| S["ModelState (internal):<br/>settings, encodings, network"]
   S --> N
   M -->|"train()"| R["TrainingRun (internal)"]
@@ -77,8 +89,8 @@ flowchart TD
   T --> P["training plans (internal): PianoTrainingPlan,<br/>ScviTrainingPlan, ExactScviTrainingPlan"]
   P --> N
   R --> D
-  M -->|"get_latent_representation(), get_counterfactual()"| I["inference (internal)"]
-  I --> N
+  M -->|"get_latent_representation(), get_counterfactual()"| N
+  M -->|"prepare loader"| I["inference (internal)"]
   I -->|"query datasets"| D
   M -->|"save(), load(), load_weights()"| FS["files: settings, weights, history and training state"]
 ```

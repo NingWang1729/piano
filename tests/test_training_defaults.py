@@ -30,7 +30,7 @@ from scipy.sparse import csr_matrix
 import torch
 
 import piano.model
-from piano.models.base_models import Etude, EtudeMuTheta
+from piano.nn import EtudeKsiPsi, EtudeMuTheta
 from test_trainer import training_run
 
 N_GENES = 50
@@ -94,7 +94,7 @@ def test_default_network_is_3_layers_of_256_with_32_latent_dimensions(mode):
     assert np.asarray(model.get_latent_representation()).shape == (300, 32)
 
 
-@pytest.mark.parametrize('model_class', [Etude, EtudeMuTheta])
+@pytest.mark.parametrize('model_class', [EtudeKsiPsi, EtudeMuTheta])
 def test_network_classes_default_to_the_model_classes_network(model_class):
     # Users who build the network directly get the model classes' default network (previously 4 x 512)
     parameters = inspect.signature(model_class.__init__).parameters

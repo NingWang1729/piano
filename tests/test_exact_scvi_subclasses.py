@@ -25,7 +25,7 @@ import torch.nn.functional as F
 from scipy.sparse import csr_matrix
 
 import piano
-from piano.models import EtudeSCVI
+from piano.nn import EtudeSCVI
 
 N_CELLS = 64
 N_GENES = 30
@@ -54,7 +54,7 @@ def restore_process_settings():
 # they do not exist
 # ---------------------------------------------------------------------------
 def exact_module_class():
-    from piano.models.scvi_models import ExactEtudeSCVI
+    from piano.nn import ExactEtudeSCVI
     return ExactEtudeSCVI
 
 

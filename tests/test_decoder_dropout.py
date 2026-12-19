@@ -24,7 +24,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
-from piano.models.base_models import Etude, EtudeMuTheta
+from piano.nn import EtudeKsiPsi, EtudeMuTheta
 
 N_CELLS = 300
 N_GENES = 50
@@ -74,7 +74,7 @@ def test_decoder_dropout_rate_is_used_by_the_decoder_only(parameterization):
     assert dropout_probabilities(model.encoder_layers) == [0.2] * model.n_layers
 
 
-@pytest.mark.parametrize('model_class', [Etude, EtudeMuTheta])
+@pytest.mark.parametrize('model_class', [EtudeKsiPsi, EtudeMuTheta])
 def test_model_classes_default_to_no_decoder_dropout(model_class):
     # Users who build the network directly get piano.model.PIANO's default; None gives the decoder dropout_rate
     model = model_class(input_size=N_GENES, **SMALL_MODEL, dropout_rate=0.2)
@@ -83,7 +83,7 @@ def test_model_classes_default_to_no_decoder_dropout(model_class):
     assert dropout_probabilities(model.decoder_layers) == [0.2] * model.n_layers
 
 
-@pytest.mark.parametrize('model_class', [Etude, EtudeMuTheta])
+@pytest.mark.parametrize('model_class', [EtudeKsiPsi, EtudeMuTheta])
 def test_model_classes_use_decoder_dropout_rate_in_the_decoder_only(model_class):
     model = model_class(input_size=N_GENES, **SMALL_MODEL, decoder_dropout_rate=0.3)
     assert dropout_probabilities(model.decoder_layers) == [0.3] * model.n_layers

@@ -23,9 +23,7 @@ __version__ = '0.3.1'
 
 # Import all modules
 from ._settings import settings
-from .models.base_models import Etude, EtudeMuTheta
-from .models.base_modules import GradReverse, grad_reverse
-from .models.scvi_models import EtudeSCVI, ExactEtudeSCVI
+from . import nn
 from .utils.covariates import encode_categorical_covariates, encode_continuous_covariates
 from .utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, TensorBatchSampler
 from .utils.preprocessing import highly_variable_genes, read_gene_set_genes
@@ -48,16 +46,7 @@ __all__ = [
     'settings',
     # .model
     'model',
-    # .models
-    ## .base_models
-    'Etude',
-    'EtudeMuTheta',
-    ## .base_modules
-    'GradReverse',
-    'grad_reverse',
-    ## .scvi_models
-    'EtudeSCVI',
-    'ExactEtudeSCVI',
+    'nn',
     # .utils
     ## .covariates
     'encode_categorical_covariates',

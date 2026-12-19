@@ -31,7 +31,7 @@ import piano.model
 from piano.core.adata_checks import check_settings_fit_cells
 from piano.core.config import build_config, scvi_max_epochs
 from piano.core.scvi_mode import SCVI_DEFAULTS
-from piano.models import EtudeSCVI
+from piano.nn import EtudeSCVI
 from settings_helpers import config_arguments
 from test_trainer import training_run
 

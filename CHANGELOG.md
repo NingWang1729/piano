@@ -3,6 +3,15 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
+## [Unreleased]
+
+### Changed
+
+- Import PyTorch networks and gradient reversal utilities from `piano.nn`. The old `piano.models` package
+  and top-level network exports have been removed. Replace `piano.Etude(...)` with `piano.nn.EtudeKsiPsi(...)`.
+  Use the abstract `piano.nn.Etude` for type checks across all four networks. The public model classes
+  remain `piano.model.PIANO` and `piano.model.SCVI`.
+
 ## [0.3.1] - 2026-12-18
 
 ### Added

@@ -255,7 +255,7 @@ def batch_on_device(batch, device):
 
     A StoredBatch's counts and covariates are copied as they are, and the counts are widened to float32 there. A
     float32 tensor is copied as it is: the loaders give one unless they send counts as stored (sends_stored_counts),
-    and so may DataLoaders passed to piano.Etude's inference methods.
+    and so may DataLoaders passed to piano.nn.Etude's inference methods.
     """
     if isinstance(batch, torch.Tensor):
         return batch.to(device=device, non_blocking=True)

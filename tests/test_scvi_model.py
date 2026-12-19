@@ -26,7 +26,7 @@ import torch
 import torch.nn.functional as F
 from torch.distributions import Normal, kl_divergence
 
-from piano.models import EtudeSCVI, ExactEtudeSCVI
+from piano.nn import EtudeSCVI, ExactEtudeSCVI
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 N_CELLS = 64
@@ -370,7 +370,7 @@ def test_invalid_distribution_raises():
 
 def test_zinb_adds_only_a_dropout_head():
     # NB is the default and has no dropout head; ZINB adds one linear layer from the decoder's hidden units to the genes,
-    # named decoder_dropouts as Etude's ZINB head
+    # named decoder_dropouts as EtudeKsiPsi's ZINB head
     nb_state = EtudeSCVI(N_GENES, 3, (5,), n_layers=2, **ARCH).state_dict()
     zinb_state = EtudeSCVI(N_GENES, 3, (5,), n_layers=2, distribution='zinb', **ARCH).state_dict()
     assert nb_state.keys() == EtudeSCVI(N_GENES, 3, (5,), n_layers=2, distribution='nb', **ARCH).state_dict().keys()
@@ -560,7 +560,7 @@ def test_training_step_compiles_into_one_graph(distribution, dispersion):
     code = '\n'.join([
         'import torch',
         'import torch.nn.functional as F',
-        'from piano.models import EtudeSCVI',
+        'from piano.nn import EtudeSCVI',
         'torch.manual_seed(0)',
         f'model = EtudeSCVI(30, 3, n_hidden=16, latent_size=4, distribution={distribution!r}, dispersion={dispersion!r})',
         'x = torch.poisson(torch.full((64, 30), 3.0))',
@@ -731,7 +731,7 @@ def test_trains_a_few_steps(distribution, dispersion):
 
 def test_does_not_import_scvi_tools():
     # A fresh interpreter, run from the repository root so it imports this checkout of piano
-    code = 'import sys, piano.models; print("scvi" in sys.modules)'
+    code = 'import sys, piano.nn; print("scvi" in sys.modules)'
     result = subprocess.run([sys.executable, '-c', code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'False'
