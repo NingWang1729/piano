@@ -3,36 +3,46 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
-## [Unreleased]
+## [0.3.1] - 2026-12-18
+
+### Added
+
+- `load_weights(path, accelerator='auto', device='auto')` in `piano.model.PIANO` and `piano.model.SCVI`, which take
+  `load()`'s `accelerator` and `device` arguments and choose the device the model runs on.
+- `--num_workers` in `python -m piano`, the number of DataLoader workers, 'auto' (the default) or a number. On a
+  machine with a CUDA GPU it refuses a number above 0 with `--memory_mode GPU` or `SparseGPU` before reading the data.
 
 ### Changed
 
-- `load_weights(path)` takes `accelerator='auto'` and `device='auto'`, as `load()` does, and moves the model to the
-  device they name. By default it keeps a device chosen earlier in `train()` or `load()`, and otherwise picks a CUDA
-  GPU if there is one, or else the CPU, with a warning. Before, the model stayed where it was, so a model built and
-  given weights with `load_weights` ran inference on the CPU even on a GPU machine. `accelerator='cpu'` puts it on
-  the CPU, and switches a 'GPU' or 'SparseGPU' memory mode to 'CPU' or 'SparseCPU' with a warning. A device chosen
-  here sticks for later `train()` calls, as one chosen in `load()` does. `load_weights(path, accelerator='cpu')`
-  raises a `ValueError` for a model whose earlier `train()` kept its training data in GPU memory.
+- `load_weights` moves the model to the device its `accelerator` and `device` name. By default it keeps a device
+  chosen earlier in `train()`, `load()`, or `load_weights()`, and otherwise picks a CUDA GPU if there is one, or else
+  the CPU, with a warning. Before, the model stayed where it was, so a model built and given weights with
+  `load_weights` ran inference on the CPU even on a GPU machine. `accelerator='cpu'` puts it on the CPU, and switches
+  a 'GPU' or 'SparseGPU' memory mode to 'CPU' or 'SparseCPU' with a warning. A device chosen here sticks for later
+  `train()` calls, as one chosen in `load()` does. `load_weights(path, accelerator='cpu')` raises a `ValueError` for a
+  model whose earlier `train()` kept its training data in GPU memory.
 - PIANO needs torch 2.3 or later (before, the requirement said 2.2). PIANO reads the counts it stores as uint16 with
   `torch.uint16`, which torch added in 2.3.
 - Training on a GPU in the 'CPU' and 'SparseCPU' memory modes is faster than in 0.3.0 with DataLoader workers, and as
   fast or faster without them. For a model on a GPU, these modes' DataLoaders now send integer counts at two bytes
   per value (as the uint16 values they are stored as) and widen them to float32 on the GPU, as the GPU memory modes
-  do. Before, the counts were widened to float32 on the CPU, so each batch that the workers sent, pinned, and copied to
-  the GPU was twice the size. For a model on the CPU, the batches are built as before. Results are unchanged, bit for
-  bit. Non-integer counts are sent as float32 as before, and so are the counts of several AnnDatas of which some are
-  non-integer. Indexing the dataset classes (`piano.AnnDataset`, `piano.SparseCPUAnnDataset`, and
-  `piano.ConcatAnnDataset`) still gives float32 batches.
+  do. This holds for training and for inference (`get_latent_representation` and `get_counterfactual`). Before, the
+  counts were widened to float32 on the CPU, so each batch that the workers sent, pinned, and copied to the GPU was
+  twice the size. For a model on the CPU, the batches are built as before. With the same number of workers, results
+  are unchanged, bit for bit. Non-integer counts are sent as float32 as before, and so are the counts of several
+  AnnDatas of which some are non-integer. Indexing the dataset classes (`piano.AnnDataset`,
+  `piano.SparseCPUAnnDataset`, and `piano.ConcatAnnDataset`) still gives float32 batches.
 - `num_workers` defaults to 'auto' in `piano.model.PIANO`, `piano.model.SCVI`, and `python -m piano`, which picks the
-  number of DataLoader workers for each run. Training on the CPU uses none, and on a GPU so do the GPU memory modes
-  and 'CPU'. On a GPU, 'SparseCPU' uses 2 workers with 12 or more CPUs and none with fewer, and 'backed' uses 1 fewer
-  worker than the CPUs, from 2 up to 32, or none with a single CPU. The count uses the CPUs the process may use, such
-  as a job's allocation. Before, the model classes used no workers, so backed training on a GPU was much slower than
-  it could be. The command line used 11 workers in 'CPU', 'SparseCPU', and 'backed', also when training on the CPU,
-  which slowed training down on machines with few CPUs. A number given is used as before. The command line has a new
-  `--num_workers` flag, which refuses workers with a GPU memory mode before reading the data, and its line that starts
-  training names the number of workers used. A model saved with 'auto' keeps it.
+  number of DataLoader workers for each training run and each inference call. Training on the CPU uses none, and on a
+  GPU so do the GPU memory modes and 'CPU'. On a GPU, 'SparseCPU' uses 2 workers with 12 or more CPUs and none with
+  fewer, and 'backed' uses 1 fewer worker than the CPUs, from 2 up to 32, or none with a single CPU. The count uses
+  the CPUs the process may use, such as a job's allocation. Inference calls pick their workers the same way, from the
+  call's memory mode and the model's device, and start them anew for each call. So a model on a GPU that answers many
+  small queries in backed mode is faster with `num_workers=0`. Before, the model classes used no workers, so backed
+  training on a GPU was much slower than it could be. The command line used 11 workers in 'CPU', 'SparseCPU', and
+  'backed', also when training on the CPU, which slowed training down on machines with few CPUs. A number given is
+  used as before. The command line's line that starts training names the number of workers used. A model saved with
+  'auto' keeps it.
 - With `deterministic=True`, training starts its DataLoader workers anew each epoch, as a loader without workers
   does, which costs a moment per epoch with many workers. The same seed still trains the same model with any number of
   workers. Without `deterministic=True` the workers are kept across epochs, for speed, so the batch
