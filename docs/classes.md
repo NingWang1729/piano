@@ -1,7 +1,21 @@
 # Classes and functions
 
 This page lists the public names of the `piano` package and shows how the classes fit together. Most users need only
-the model classes and `piano.highly_variable_genes`. The rest are building blocks.
+the model classes and `piano.utils.highly_variable_genes`. The rest are building blocks.
+
+## Import paths
+
+After `import piano`, choose the namespace by task. Utility names now live under
+`piano.utils`. For example, use `from piano.utils import highly_variable_genes`
+or call `piano.utils.highly_variable_genes(adata, n_top_genes=4096)`.
+
+| Task | Where to look |
+|---|---|
+| Fit a model or run inference on AnnData | `piano.model` |
+| Work with PyTorch networks | `piano.nn` |
+| Customize training inputs or loaders | `piano.data` |
+| Select genes, encode covariates, or use dataset classes | `piano.utils` |
+| Set the package seed | `piano.settings` |
 
 ## Model classes
 
@@ -81,7 +95,7 @@ factories again. The current input format is AnnData.
 
 ## Datasets
 
-These PyTorch datasets hold an AnnData's counts, with its covariates encoded. The memory mode picks which one is used.
+The PyTorch datasets in `piano.utils` hold counts and encoded covariates. The memory mode selects the dataset.
 
 - `AnnDataset`: dense counts, in CPU or GPU memory. It serves the memory modes 'CPU' and 'GPU'.
 - `SparseGPUAnnDataset`: sparse counts in GPU memory, for 'SparseGPU'. The counts are stored as a
@@ -95,6 +109,8 @@ These PyTorch datasets hold an AnnData's counts, with its covariates encoded. Th
 
 ## Functions and settings
 
+Import the functions below from `piano.utils`.
+
 - `piano.settings`: the package settings. `piano.settings.seed` is the seed of the models you create afterwards.
 - `highly_variable_genes`: selects Seurat v3 highly variable genes from raw counts, with scanpy's API. It works across
   one or several AnnDatas, in memory or backed.
@@ -106,8 +122,8 @@ These PyTorch datasets hold an AnnData's counts, with its covariates encoded. Th
 
 ## UMAP and KNN helpers
 
-These are the building blocks of `python -m piano`'s plots. They are imported when first used, and they are not a
-stable API. They are `plot_umaps`, `faiss_knn`, `faiss_knn_to_umap_graph`, `FAISS_KNN`, `pca_init`,
+These helpers in `piano.utils` support plots from `python -m piano`. They load on first use and may change.
+They are `plot_umaps`, `faiss_knn`, `faiss_knn_to_umap_graph`, `FAISS_KNN`, `pca_init`,
 `optimize_embedding`, and `faiss_umap`.
 
 ## How the classes fit together

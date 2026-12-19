@@ -68,17 +68,17 @@ The model classes train on all genes of the AnnDatas you give them, so select ge
 an AnnData that was not subset takes more memory and time.
 
 ```python
-piano.highly_variable_genes(adata, n_top_genes=4096, layer='counts', batch_key='batch', subset=True)
+piano.utils.highly_variable_genes(adata, n_top_genes=4096, layer='counts', batch_key='batch', subset=True)
 ```
 
-- `piano.highly_variable_genes` computes scanpy's 'seurat_v3' and 'seurat_v3_paper' flavors on raw counts. It also
+- `piano.utils.highly_variable_genes` computes scanpy's 'seurat_v3' and 'seurat_v3_paper' flavors on raw counts. It also
   takes a list of AnnDatas, in memory or backed, and selects genes jointly without concatenating them.
 - Backed AnnDatas are read from disk in chunks. A backed AnnData's layer, though, is read into memory.
 - For a gene-subset view of a backed AnnData, annotate the full backed AnnData (`inplace=True`) before you take the
   view. Or use `inplace=False`.
 - A curated gene list is a text file with one gene name per line. To use one, you can subset every AnnData to
-  `genes = piano.read_gene_set_genes(adata.var_names, path)` with `adata = adata[:, genes].copy()`. Or you can rank
-  highly variable genes within it with `piano.highly_variable_genes(..., genes=genes)`.
+  `genes = piano.utils.read_gene_set_genes(adata.var_names, path)` with `adata = adata[:, genes].copy()`. Or rank
+  highly variable genes within the list with `piano.utils.highly_variable_genes(..., genes=genes)`.
 - Several training AnnDatas must have the same genes in the same order. Otherwise you get a `ValueError`.
 - Creating a model warns if a training AnnData has a boolean `var['highly_variable']` column with False values,
   because that is a mask that was not applied. A column of another dtype is not read as a mask, and does not warn.
@@ -300,7 +300,7 @@ Its `covariates` argument says which values:
 - The result is a dense cells x genes array. So for many cells, pass a query AnnData that holds some of them.
   `batch_size` (4096) sets how many cells are decoded at once.
 
-`get_normalized_expression` raises an error that points to `get_counterfactuals`.
+For marginal expected counts, call `model.get_counterfactuals(covariates="marginal")`.
 
 ## Saving and loading
 

@@ -152,7 +152,7 @@ stated otherwise. The docstrings of `SCVI` and `SCVI.train` list the supported a
 | `get_latent_representation(memory_mode=...)`, `get_counterfactuals(memory_mode=...)` (PIANO extension, note 5) | yes (latents) | yes |
 | `load_weights(path, accelerator, device)` (PIANO extension, note 6) | yes | yes |
 | `save`, `load` | yes; folders saved by scvi-tools raise | the same |
-| `get_normalized_expression` | not yet | raises, pointing to `get_counterfactuals` |
+| `get_normalized_expression` | unavailable | use `get_counterfactuals()` for marginal expected counts |
 | `get_counterfactuals` (PIANO's own) | no | batch-corrected or counterfactual expected counts |
 | other methods (e.g. `differential_expression`, `get_elbo`, `to_device`) | not available | not available |
 
@@ -229,7 +229,7 @@ Each difference is given in short here. The linked sections of the usage guide g
 ## Coming from scanpy
 
 Like scvi-tools, the model classes train on all genes they are given, so select genes before you create the model.
-`piano.highly_variable_genes` replaces `scanpy.pp.highly_variable_genes` on raw counts, for the 'seurat_v3' and
+`piano.utils.highly_variable_genes` replaces `scanpy.pp.highly_variable_genes` on raw counts, for the 'seurat_v3' and
 'seurat_v3_paper' flavors. Other flavors raise an error.
 
 - It takes scanpy's arguments for these flavors: `n_top_genes`, `layer`, `batch_key`, `span`, `subset`, `inplace`, and

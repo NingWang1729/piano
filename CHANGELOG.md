@@ -12,6 +12,12 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ### Changed
 
+- Import utilities from `piano.utils`. For example, replace `piano.highly_variable_genes` with
+  `piano.utils.highly_variable_genes`. This also applies to dataset classes, covariate encoders,
+  timing, plotting, and neighbor search. See the [import paths](docs/classes.md#import-paths).
+- Removed the unsupported `PIANO.get_normalized_expression` method. For marginal expected counts,
+  use `model.get_counterfactuals(covariates="marginal")`.
+
 - Import PyTorch networks and gradient reversal utilities from `piano.nn`. The old `piano.models` package
   and top-level network exports have been removed. Replace `piano.Etude(...)` with `piano.nn.EtudeKsiPsi(...)`.
   Use the abstract `piano.nn.Etude` for type checks across all four networks. The public model classes

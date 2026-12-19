@@ -230,10 +230,7 @@ def test_editing_callers_obs_after_training_leaves_training_data_unchanged():
 # ---------------------------------------------------------------------------
 def test_read_gene_set_genes(tmp_path):
     # Coverage of the public helper python -m piano uses, also to subset AnnDatas to a gene set before creating a model
-    import piano
-    import piano.utils
-    from piano import read_gene_set_genes
-    assert 'read_gene_set_genes' in piano.__all__ and 'read_gene_set_genes' in piano.utils.__all__
+    from piano.utils import read_gene_set_genes
 
     # Numeric gene IDs are read as strings, so they match string var_names; a repeated gene is used once
     var_names = pd.Index(['1', '2', '3', '10', '20'])

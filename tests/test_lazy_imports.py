@@ -31,7 +31,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Slow or optional dependencies that must only load when a function needing them is used (triton: SparseGPU only)
 HEAVY_MODULES = ['umap', 'pynndescent', 'faiss', 'scib_metrics', 'jax', 'triton']
 
-# Names that piano and piano.utils load lazily, with the submodule that defines each
+# Names that piano.utils loads lazily, with the submodule that defines each
 LAZY_NAMES = {
     'faiss_knn': 'piano.utils.umap',
     'faiss_knn_to_umap_graph': 'piano.utils.umap',
@@ -69,27 +69,39 @@ def loaded_heavy_modules(import_statement):
 # ---------------------------------------------------------------------------
 # Importing piano does not load the slow optional dependencies
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('import_statement', ['import piano', 'from piano.model import PIANO', 'import piano.utils'])
+@pytest.mark.parametrize('import_statement', [
+    'import piano', 'from piano import *', 'from piano.model import PIANO', 'import piano.utils',
+])
 def test_import_piano_skips_heavy_modules(import_statement):
     assert loaded_heavy_modules(import_statement) == []
 
 
 # ---------------------------------------------------------------------------
-# The lazily loaded names still resolve, from piano and piano.utils
+# The root exposes namespaces. Utilities live in piano.utils.
 # ---------------------------------------------------------------------------
+def test_public_exports():
+    import piano
+
+    assert set(piano.__all__) == {'settings', 'model', 'nn', 'data', 'utils'}
+    utilities = {
+        'encode_categorical_covariates', 'encode_continuous_covariates', 'AnnDataset', 'SparseGPUAnnDataset',
+        'SparseCPUAnnDataset', 'BackedAnnDataset', 'ConcatAnnDataset', 'TensorBatchSampler', 'highly_variable_genes',
+        'read_gene_set_genes', 'time_code', *LAZY_NAMES,
+    }
+    assert utilities <= set(piano.utils.__all__)
+    for name in utilities:
+        assert not hasattr(piano, name), name
+
+
 def test_lazy_names_resolve():
     stdout = run_python(f'''
         import importlib
         import piano
-        import piano.utils
-        from piano import *
+        from piano.utils import *
         for name, module in {LAZY_NAMES!r}.items():
             expected = getattr(importlib.import_module(module), name)
-            assert getattr(piano, name) is expected, name
             assert getattr(piano.utils, name) is expected, name
             assert globals()[name] is expected, name
-        from piano import plot_umaps, FAISS_KNN
-        from piano.utils import faiss_umap
         print('ok')
     ''')
     assert stdout.strip().splitlines()[-1] == 'ok'

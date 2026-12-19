@@ -10,10 +10,10 @@ import numpy as np
 import pandas as pd
 import scanpy as sc
 import torch
-from piano import time_code, read_gene_set_genes, plot_umaps
 from piano._settings import _set_print_notes  # Private: the notes switch
 from piano._warnings import warn
 from piano.model import PIANO, SCVI
+from piano.utils import plot_umaps, read_gene_set_genes, time_code
 from piano.utils.io import read_adata
 from piano.core.config import (
     EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,

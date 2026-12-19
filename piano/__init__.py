@@ -16,64 +16,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# piano/__init__.py
-
-# Define package version
 __version__ = '0.3.1'
 
-# Import all modules
 from ._settings import settings
-from . import nn
-from .utils.covariates import encode_categorical_covariates, encode_continuous_covariates
-from .utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, TensorBatchSampler
-from .utils.preprocessing import highly_variable_genes, read_gene_set_genes
-from .utils.timer import time_code
-from . import model  # piano.model.SCVI and PIANO after `import piano`; it loads no further dependencies
-from . import data
-from . import utils  # Provides the lazily loaded UMAP and KNN helpers below
+from . import nn, utils, model, data
 
-
-def __getattr__(name):
-    """Import the UMAP and KNN helpers on first access, as piano.utils does (PEP 562)."""
-    # Names not imported above are piano.utils's lazily loaded names, which piano.utils imports on access
-    if name in utils.__all__:
-        return getattr(utils, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-# Specify all imports (i.e. `from piano import *`)
-__all__ = [
-    # ._settings
-    'settings',
-    # .model
-    'model',
-    'nn',
-    'data',
-    # .utils
-    ## .covariates
-    'encode_categorical_covariates',
-    'encode_continuous_covariates',
-    ## .data
-    'AnnDataset',
-    'SparseGPUAnnDataset',
-    'SparseCPUAnnDataset',
-    'BackedAnnDataset',
-    'ConcatAnnDataset',
-    'TensorBatchSampler',
-    ## .preprocessing
-    'highly_variable_genes',
-    'read_gene_set_genes',
-    ## .timer
-    'time_code',
-    ## .triton_sparse
-    'SparseTritonMatrix',
-    ## .umap
-    'faiss_knn',
-    'faiss_knn_to_umap_graph',
-    'pca_init',
-    'optimize_embedding',
-    'faiss_umap',
-    'plot_umaps',
-    ## .knn
-    'FAISS_KNN',
-]
+__all__ = ['settings', 'model', 'nn', 'data', 'utils']

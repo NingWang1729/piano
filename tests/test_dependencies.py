@@ -157,7 +157,7 @@ def run_without(module, code):
 def test_command_line_and_plot_umaps_work_without_faiss():
     result = run_without('faiss', '''
         import runpy
-        from piano import plot_umaps
+        from piano.utils import plot_umaps
         sys.argv = ['piano', '--help']
         try:
             runpy.run_module('piano', run_name='__main__')
@@ -171,7 +171,7 @@ def test_command_line_and_plot_umaps_work_without_faiss():
 def test_faiss_helpers_name_the_extra_without_faiss():
     result = run_without('faiss', '''
         import numpy as np
-        from piano import faiss_knn
+        from piano.utils import faiss_knn
         try:
             faiss_knn(np.zeros((10, 2), dtype=np.float32), k=2)
         except ImportError as error:
