@@ -92,6 +92,20 @@ def test_backed_var_subset_reads_genes_in_requested_order(files):
     with pytest.raises(ValueError, match='missing'):
         dataset.set_var_subset(['not_a_gene'])
 
+@pytest.mark.parametrize('source', ['csr', 'dense'])
+def test_backed_gene_subset_keeps_covariates_aligned(tmp_path, source):
+    # Coverage for repeated cells with distinct donors. Write both storage formats under tmp_path.
+    counts = np.arange(12, dtype=np.float32).reshape(3, 4)
+    obs = pd.DataFrame({'donor': pd.Categorical(['a', 'b', 'c'])}, index=['x', 'y', 'z'])
+    adata = ad.AnnData(X=csr_matrix(counts) if source == 'csr' else counts, obs=obs)
+    path = tmp_path / 'counts.h5ad'
+    adata.write_h5ad(path)
+
+    dataset = BackedAnnDataset(path, categorical_covariate_keys=['donor'])
+    dataset.set_var_subset(adata.var_names[[3, 1]])
+    rows = torch.tensor([2, 0, 2, 1])
+    expected = AnnDataset(adata[:, [3, 1]].copy(), memory_mode='CPU', categorical_covariate_keys=['donor'])
+    assert torch.equal(dataset[rows], expected[rows])
 
 def test_backed_dataset_reopens_its_file_after_pickling(files):
     # DataLoader workers receive a pickled copy, which must not carry the open file

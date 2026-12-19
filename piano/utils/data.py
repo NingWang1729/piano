@@ -597,12 +597,7 @@ class BackedAnnDataset(AnnDataset):
         nvtx.range_push("BackedAnnDataset.__getitem__")
         rows = torch.atleast_1d(torch.as_tensor(index).cpu()).numpy()  # A batch of cell indices; a single index gives a batch of one
 
-        # Read each distinct cell once, in increasing order (as HDF5 needs), then put the cells back in the requested order
-        unique_rows, inverse = np.unique(rows, return_inverse=True)
-        X = self.adata.X[unique_rows]
-        if self.var_indices is not None:
-            X = X[:, self.var_indices]
-        X = X[inverse]
+        X = _read_backed_counts(self.adata.X, rows, self.var_indices)
 
         # Clip counts above 65535, as the in-memory modes store them (a new array: the file is not changed)
         counts, n_clipped = _clip_to_uint16_max(X.toarray() if issparse(X) else np.asarray(X))
@@ -620,6 +615,15 @@ class BackedAnnDataset(AnnDataset):
         """Raise: backed loaders read float32 batches, since values of any dtype come from disk (see loader_dataset)."""
         raise NotImplementedError("Backed datasets give float32 batches only; index the dataset instead")
 
+
+def _read_backed_counts(matrix, rows, var_indices=None):
+    """Read counts in the requested cell order, optionally selecting genes by file column."""
+    # HDF5 requires strictly increasing row indices. Restore the requested order, including repeats, after the read.
+    unique_rows, inverse = np.unique(rows, return_inverse=True)
+    X = matrix[unique_rows]
+    if var_indices is not None:
+        X = X[:, var_indices]
+    return X[inverse]
 
 def _warn_backed_counts_clipped(filename):
     """Warn that backed mode clips counts above 65535 read from this file."""
