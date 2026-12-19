@@ -15,11 +15,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Inference: the latent representation and counterfactual counts of a network (trained or not) over a dataset of the
-training cells or of a query, and what a call needs first: its memory mode and loader, the checks of its arguments and
-of a query's unseen values, and the counterfactual covariates encoded as the mask and values the decoder uses. Plain
-functions of a network, a Config and the Encodings, never of a front end. No function here prints (the dataset classes
-query_dataset builds may); warnings point at the caller's line.
+Prepare inference over training cells or a query. Validate inputs, build the loader, encode counterfactual
+covariates, and supply the torch settings used by the model classes when they call the network.
 """
 
 from collections.abc import Iterable
@@ -53,39 +50,13 @@ GENE_SUBSET_WARNING = (
 
 
 # ---------------------------------------------------------------------------
-# Running the network
+# Torch settings for prediction
 # ---------------------------------------------------------------------------
 @contextmanager
-def _inference_settings(config):
-    """
-    torch's settings inference runs under, inside the with block: config's float32 matmul precision and its
-    implementation's inference context (exact scVI mode: scvi-tools' cuDNN settings, as its inference runs after
-    training). The caller's settings are restored on exit.
-    """
+def inference_settings(config):
+    """Apply the model's matmul precision and backend settings, then restore the caller's settings."""
     with matmul_precision(config.training.matmul_precision), model_implementation(config.model).inference_context():
         yield
-
-
-def latent_representation(network, loader, config, mc_samples):
-    """
-    Each cell's latent representation from network, one float32 row per cell in loader's order: the posterior mean for
-    mc_samples=0, else the average of mc_samples draws from each cell's posterior (from torch's global generator). Runs
-    under config's torch settings (_inference_settings).
-    """
-    # Only the network's passes run matmuls
-    with _inference_settings(config):
-        return network.get_latent_representation(loader, mc_samples=mc_samples)
-
-
-def counterfactual_counts(network, loader, config, mask, values, mc_samples):
-    """
-    Each cell's expected counts decoded by network, one row per cell in loader's order, with the cells' covariates
-    replaced where mask is 0: the decoder sees covariates * mask + values (counterfactual_mask_and_values); mask and
-    values None decode the cells' own covariates (a reconstruction). mc_samples and the torch settings as in
-    latent_representation.
-    """
-    with _inference_settings(config):
-        return network.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)
 
 
 # ---------------------------------------------------------------------------
@@ -406,7 +377,7 @@ def validate_counterfactual_query(adata, covariates, memory_mode, config, encodi
 # ---------------------------------------------------------------------------
 def counterfactual_mask_and_values(covariates, encodings):
     """
-    The (mask, values) counterfactual_counts decodes with for counterfactual covariates 'marginal' or a dict (as
+    The mask and values for decoding counterfactual covariates 'marginal' or a dict (as
     canonical_counterfactual_covariates gives it, checked with check_counterfactual_covariates; covariates=None needs
     neither, as the cells' own covariates are decoded):
     for 'marginal', the Encodings' marginal mask and values (each categorical covariate averaged over its categories,

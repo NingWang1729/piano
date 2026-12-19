@@ -167,30 +167,6 @@ def raised_message(call):
     return str(error.value)
 
 
-class RecordingNetwork:
-    """
-    A stand-in network that records torch's process-wide settings while it runs, and returns a fixed array: the
-    settings an inference function runs the network under are what a test can see of its contract.
-    """
-
-    def __init__(self):
-        self.settings = None
-        self.result = np.zeros((1, 1), dtype=np.float32)
-
-    def _record(self):
-        self.settings = {
-            'matmul_precision': torch.get_float32_matmul_precision(),
-            'cudnn_benchmark': torch.backends.cudnn.benchmark,
-        }
-        return self.result
-
-    def get_latent_representation(self, loader, mc_samples=0):
-        return self._record()
-
-    def get_counterfactuals(self, loader, mask=None, counterfactuals=None, mc_samples=0):
-        return self._record()
-
-
 @pytest.fixture
 def caller_settings():
     """Set torch's matmul precision and cuDNN benchmark flag to values no Config uses, and restore them afterwards."""
@@ -532,7 +508,7 @@ def test_inference_loader_uses_no_workers_in_a_gpu_memory_mode(inference):
 
 
 # ---------------------------------------------------------------------------
-# latent_representation, counterfactual_counts: the network's outputs, under the Config's torch settings
+# Compare public inference with the network and check the settings used during each call.
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('mc_samples', [0, 2])
 @pytest.mark.parametrize('name', list(LATENT_CONFIGURATIONS))
@@ -545,7 +521,7 @@ def test_latent_representation_equals_the_model_classes(name, mc_samples, infere
                                                mc_samples=mc_samples)
     torch.manual_seed(0)
     loader = loader_over(inference, config, model.module.device)
-    latents = inference.latent_representation(model.module, loader, config, mc_samples)
+    latents = model.module.get_latent_representation(loader, mc_samples=mc_samples)
     assert latents.dtype == np.float32 and latents.shape == (8, MODEL_SMALL['n_latent'])
     np.testing.assert_array_equal(latents, expected)
 
@@ -569,30 +545,29 @@ def test_counterfactual_counts_equal_the_model_classes(settings, covariates, mc_
         mask, values = inference.counterfactual_mask_and_values(covariates, model_encodings(config))
     torch.manual_seed(0)
     loader = loader_over(inference, config, model.module.device)
-    counts = inference.counterfactual_counts(model.module, loader, config, mask, values, mc_samples)
+    counts = model.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)
     assert counts.shape == (8, len(GENES))
     np.testing.assert_array_equal(counts, expected)
 
-
-# Counterfactuals run inside the implementation's inference context, as latents do; no front end reaches the exact scVI
-# counterfactual case yet (scVI mode has no counterfactuals), so that case pins the function's contract
-@pytest.mark.parametrize('function', ['latents', 'counterfactuals'])
-@pytest.mark.parametrize('name, precision, expected', [
-    # PIANO mode with matmul_precision given (not its default 'high'): config's value is used
-    ('piano', 'highest', {'matmul_precision': 'highest', 'cudnn_benchmark': False}),
-    ('piano', 'high', {'matmul_precision': 'high', 'cudnn_benchmark': False}),
-    # Exact scVI mode infers with scvi-tools' settings: cuDNN benchmark on
-    ('scvi-exact', 'highest', {'matmul_precision': 'highest', 'cudnn_benchmark': True}),
+@pytest.mark.parametrize('name, precision, method, network_method', [
+    ('piano', 'highest', 'get_latent_representation', 'get_latent_representation'),
+    ('piano', 'high', 'get_latent_representation', 'get_latent_representation'),
+    ('piano', 'highest', 'get_counterfactual', 'get_counterfactuals'),
+    ('piano', 'high', 'get_counterfactual', 'get_counterfactuals'),
+    ('scvi', 'highest', 'get_latent_representation', 'get_latent_representation'),
+    ('scvi-exact', 'highest', 'get_latent_representation', 'get_latent_representation'),
 ])
-def test_inference_runs_under_the_config_settings_and_restores_the_callers(function, name, precision, expected,
-                                                                           inference, caller_settings):
-    config = make_config(**LATENT_CONFIGURATIONS[name], matmul_precision=precision)
-    network = RecordingNetwork()
-    if function == 'latents':
-        result = inference.latent_representation(network, [], config, 0)
-    else:
-        result = inference.counterfactual_counts(network, [], config, None, None, 0)
-    assert result is network.result
-    assert network.settings == expected
+def test_inference_settings_during_and_after_prediction(name, precision, method, network_method, monkeypatch,
+                                                        caller_settings):
+    model = make_model(name, matmul_precision=precision)
+    observed = []
+
+    def record_settings(*args, **kwargs):
+        observed.append((torch.get_float32_matmul_precision(), torch.backends.cudnn.benchmark))
+        return np.zeros((1, 1), dtype=np.float32)
+
+    monkeypatch.setattr(model.module, network_method, record_settings)
+    getattr(model, method)()
+    assert observed == [(precision, name == 'scvi-exact')]
     assert torch.get_float32_matmul_precision() == caller_settings['matmul_precision']
     assert torch.backends.cudnn.benchmark == caller_settings['cudnn_benchmark']

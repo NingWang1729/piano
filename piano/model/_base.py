@@ -48,7 +48,7 @@ from piano.core.devices import (
     memory_mode_for_device, train_device, warn_cpu_without_gpu,
 )
 from piano.core.inference import (
-    check_mc_samples, inference_batch_size, inference_loader, inference_memory_mode, latent_representation,
+    check_mc_samples, inference_batch_size, inference_loader, inference_memory_mode, inference_settings,
     query_dataset, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
@@ -646,9 +646,10 @@ class _VAEModel:
         self._check_memory_mode_reads_sparse_covariates(memory_mode)
         if adata is not None:
             validate_latent_query(adata, memory_mode, config, encodings)
-        loader = self._inference_loader(adata, inference_batch_size(batch_size, config), memory_mode)
+        loader = self._inference_loader(adata, batch_size, memory_mode, config)
         n_draws = _number_of_draws(give_mean, mc_samples)
-        latent = latent_representation(self._model_state.network, loader, config, n_draws)
+        with inference_settings(config):
+            latent = self.module.get_latent_representation(loader, mc_samples=n_draws)
         # All cells go through the model and indices select rows afterwards (possible optimization: embed only those)
         return latent if indices is None else latent[np.asarray(indices)]
 
@@ -668,23 +669,16 @@ class _VAEModel:
         """Return the model's settings with this call's output settings, print_notes read from the notes switch now."""
         return self._model_state.config.replace(**_model_class_output())
 
-    def _inference_loader(self, adata, batch_size, memory_mode):
-        """
-        Return the loader for latents and counterfactuals.
-
-        The loader reads in memory_mode, the call's inference memory mode, which the caller has resolved with
-        inference_memory_mode, so it is never None (see piano.core.devices). With adata, it reads that query, which the
-        caller has checked. With adata=None, it reads the training cells, reusing the kept training dataset when the
-        training memory mode is the same.
-        """
-        config, encodings = self._call_config(), self._model_state.encodings
+    def _inference_loader(self, adata, batch_size, memory_mode, config):
+        """Read a validated query or reuse the training dataset when its memory mode matches."""
+        batch_size = inference_batch_size(batch_size, config)
+        encodings = self._model_state.encodings
         if adata is None:
             dataset = self._training_data.inference_dataset(memory_mode, config, encodings)
         else:
             dataset = query_dataset(adata, memory_mode, config, encodings)
         # A numpy integer becomes a Python int: torch's split refuses a numpy integer
-        return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers,
-                                self._model_state.network.device)
+        return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers, self.device)
 
     def load_weights(self, path, accelerator='auto', device='auto'):
         """
