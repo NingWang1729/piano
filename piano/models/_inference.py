@@ -44,16 +44,10 @@ def evaluation(network):
     if previously_training:
         network.train()
 
-def collect_batches(dataloader, device, predict, **kwargs):
-    """Stack predictions in loader order, moving each augmented batch to the network's device."""
+def predict_in_batches(dataloader, device, predict, **kwargs):
+    """Run predict on each batch and stack its output rows in loader order."""
     rows = []
     for batch in dataloader:
         batch = batch_on_device(batch, device)
         rows.append(predict(batch, **kwargs))
     return np.vstack(rows)
-
-def latent_representation(network, dataloader, mc_samples):
-    """Collect each batch's latent representation under the network's evaluation settings."""
-    with evaluation(network):
-        return collect_batches(dataloader, network.device, network.get_batch_latent_representation,
-                               mc_samples=mc_samples)

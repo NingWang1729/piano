@@ -314,17 +314,12 @@ class Etude(ModuleDevice, nn.Module):
         return _inference.batch_latents(posterior_dist, mc_samples)
 
     def get_latent_representation(self, dataloader, mc_samples=0):
-        return _inference.latent_representation(self, dataloader, mc_samples)
+        with _inference.evaluation(self):
+            return _inference.predict_in_batches(dataloader, self.device, self.get_batch_latent_representation,
+                                                 mc_samples=mc_samples)
 
     def get_batch_counterfactuals(self, x_aug, mask_matrix=None, counterfactuals_matrix=None, mc_samples=0):
-        """
-        This function applies a mask, which is multiplied with the original covariates to select which original values to keep.
-        The counterfactual covariates matrix is added to the masked original covariates to produce the final covariates matrix.
-        Covariate keys not specified in the covariates_dict are not updated, in which case the original covariate values are used.
-            I.e., covariates_used = original_covariates * mask + counterfactual_covariates * (1 - mask)
-            Note: the current implementation sets counterfactual_covariates that are NOT changed to 0s, so multiplying by (1 - mask) is a no-op.
-            The counterfactuals passed in will only have non-zeros in the columns that are masked out, so it can be directly added without masking.
-        """
+        """Decode expected counts using the original covariates or their masked replacements."""
         assert not ((mask_matrix is None) ^ (counterfactuals_matrix is None)), f"mask_matrix and covariates_matrix must be both None, or both not None, not {mask_matrix} and {counterfactuals_matrix}, respectively"
 
         # Parse augmented matrix
@@ -332,7 +327,7 @@ class Etude(ModuleDevice, nn.Module):
         x_log_padded = self._prepare_encoder_input(x_raw)
 
         if mask_matrix is None:
-            covariates_matrix = original_covariates_matrix   # Get reconstruction by default 
+            covariates_matrix = original_covariates_matrix
         else:
             covariates_matrix = original_covariates_matrix * mask_matrix + counterfactuals_matrix
 
@@ -350,28 +345,19 @@ class Etude(ModuleDevice, nn.Module):
 
     def get_counterfactuals(self, dataloader, mask=None, counterfactuals=None, mc_samples=0):
         """
-        This function applies a mask, which is multiplied with the original covariates to select which original values to keep.
-        The counterfactual covariates matrix is added to the masked original covariates to produce the final covariates matrix.
-        Covariate keys not specified in the covariates_dict are not updated, in which case the original covariate values are used.
-            I.e., covariates_used = original_covariates * mask + counterfactual_covariates * (1 - mask)
-            Note: the current implementation sets counterfactual_covariates that are NOT changed to 0s, so multiplying by (1 - mask) is a no-op.
-            The counterfactuals passed in will only have non-zeros in the columns that are masked out, so it can be directly added without masking.
+        Reconstruct each cell or replace selected covariates before decoding.
+
+        The mask and replacement values broadcast across cells. A retained covariate has mask 1 and value 0.
+        A replaced covariate has mask 0 and its requested value.
         """
         assert not ((mask is None) ^ (counterfactuals is None)), f"mask and counterfactuals must be both None, or both not None, not {mask} and {counterfactuals}, respectively"
         with _inference.evaluation(self):
             if counterfactuals is not None:
                 mask = torch.as_tensor(mask, dtype=torch.float32, device=self.device)
                 counterfactuals = torch.as_tensor(counterfactuals, dtype=torch.float32, device=self.device)
-            return _inference.collect_batches(dataloader, self.device, self._counterfactual_batch,
-                                              mask=mask, values=counterfactuals, mc_samples=mc_samples)
-
-    def _counterfactual_batch(self, batch, mask, values, mc_samples):
-        """Broadcast the requested covariates to the actual number of cells in this batch."""
-        if values is not None:
-            mask = mask.unsqueeze(0).expand(batch.shape[0], -1)
-            values = values.unsqueeze(0).expand(batch.shape[0], -1)
-        return self.get_batch_counterfactuals(batch, mask_matrix=mask, counterfactuals_matrix=values,
-                                              mc_samples=mc_samples)
+            return _inference.predict_in_batches(dataloader, self.device, self.get_batch_counterfactuals,
+                                                 mask_matrix=mask, counterfactuals_matrix=counterfactuals,
+                                                 mc_samples=mc_samples)
 
 class EtudeMuTheta(Etude):
     def __init__(

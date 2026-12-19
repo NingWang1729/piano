@@ -403,7 +403,9 @@ class EtudeSCVI(ModuleDevice, nn.Module):
 
     def get_latent_representation(self, dataloader, mc_samples=0):
         """Return each cell's latent representation in loader order."""
-        return _inference.latent_representation(self, dataloader, mc_samples)
+        with _inference.evaluation(self):
+            return _inference.predict_in_batches(dataloader, self.device, self.get_batch_latent_representation,
+                                                 mc_samples=mc_samples)
 
     @staticmethod
     def _check_distribution(distribution):
