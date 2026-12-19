@@ -39,6 +39,7 @@ PLAN_KWARGS_ALIASES = {
     'max_kl_weight': 'max_kld_weight', 'min_kl_weight': 'min_kld_weight', 'n_epochs_kl_warmup': 'n_annealing_epochs',
 }
 TRAINER_KWARGS_ALIASES = {'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta'}
+TRAIN_ALIASES = {'checkpoint_dir': 'outdir', **PLAN_KWARGS_ALIASES, **TRAINER_KWARGS_ALIASES}
 # The keywords train() takes outside its signature, which it gathers in **trainer_kwargs as scvi-tools does for its
 # trainer: the output switch, the early stopping monitor and the aliases of patience and min_delta
 TRAINER_KEYWORDS = ('enable_progress_bar', 'early_stopping_monitor', *TRAINER_KWARGS_ALIASES)
@@ -67,15 +68,6 @@ def _check_one_name_per_setting(given, aliases):
     for alias, name in aliases.items():
         if alias in given and name in given:
             raise TypeError(f"pass {name} or its alias {alias}, not both")
-
-def by_field_name(given, aliases):
-    """
-    Return the given settings {name: value} by field name, each alias in aliases ({alias: field name}) renamed.
-
-    :raises TypeError: for a setting given by both its field name and its alias, naming the fix.
-    """
-    _check_one_name_per_setting(given, aliases)
-    return {aliases.get(name, name): value for name, value in given.items()}
 
 def resolve_constructor_settings(arguments, defaults, *, exclude):
     """
@@ -214,32 +206,14 @@ def validate_unsupported_arguments_at_default(arguments):
         if not _is_default(value, default):
             raise NotImplementedError(f"{name} is not supported by piano's model classes yet: leave it at {default!r}")
 
-def validate_arguments_not_none(arguments):
-    """
-    Raise a ValueError naming the first of train()'s arguments that is None.
-
-    These arguments take no None: leaving one out gives its default.
-    """
-    for name, value in arguments.items():
-        if value is None:
-            raise ValueError(f"{name}=None is not a value: give a value, or leave {name} out for its default")
-
-def plan_settings(plan_kwargs, settings):
-    """
-    Return the settings that plan_kwargs set, by field name.
-
-    :raises NotImplementedError: for keys the class's plan_kwargs does not take, and for a key given as None.
-    :raises TypeError: for a setting given by both its field name and its alias.
-    """
-    # None: no keys (train() has refused other values that are no dict)
-    if plan_kwargs is None:
-        return {}
+def validate_plan_keys(plan_kwargs, settings):
+    """Reject unsupported plan options before checking for duplicate names."""
     _check_known_keys('plan_kwargs', plan_kwargs, (*settings, *PLAN_KWARGS_ALIASES))
     for key, value in plan_kwargs.items():
         # scvi-tools takes None for some keys (e.g. n_epochs_kl_warmup), which have no setting here
         if value is None:
             raise NotImplementedError(f"plan_kwargs {key!r}=None is not supported yet: give a number")
-    return by_field_name(plan_kwargs, PLAN_KWARGS_ALIASES)
+    _check_one_name_per_setting(plan_kwargs, PLAN_KWARGS_ALIASES)
 
 def validate_loader_arguments(shuffle, drop_last):
     """Raise a ValueError unless shuffle is a bool and drop_last is a bool or None (the mode's default)."""
@@ -263,24 +237,27 @@ def validate_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs):
         raise ValueError("checkpoint_epochs saves weights to files, which need a folder: give checkpoint_dir, or "
                          "leave checkpoint_epochs=None")
 
-def validate_train_arguments(max_epochs, batch_size, early_stopping, plan_kwargs, early_stopping_settings,
-                              trainer_kwargs, checkpoint_dir):
+def resolve_training_settings(max_epochs, batch_size, early_stopping, checkpoint_dir, plan_kwargs, trainer_kwargs):
     """
-    Raise for the first of train()'s arguments whose value its setting cannot take.
+    Return training settings by field name. Report errors using the names the caller supplied.
 
-    The error names the argument as the user typed it, by its field name or its alias, such as a plan_kwargs key
-    (n_epochs_kl_warmup) or a trainer keyword (early_stopping_patience). max_epochs=None, the class's default, is
-    not checked here, nor are patience and min_delta left as None (early_stopping_settings holds those given).
+    Check duplicate names before values. The model has already checked the plan keys and its monitor.
     """
-    # (name as typed, setting, value) of each argument that sets a setting
-    arguments = [('batch_size', 'batch_size', batch_size), ('early_stopping', 'early_stopping', early_stopping),
-                 ('checkpoint_dir', 'outdir', checkpoint_dir)]
+    _check_one_name_per_setting(trainer_kwargs, TRAINER_KWARGS_ALIASES)
+    given = {'batch_size': batch_size, 'early_stopping': early_stopping}
+    for name, value in given.items():
+        if value is None:
+            raise ValueError(f"{name}=None is not a value: give a value, or leave {name} out for its default")
+
+    given['checkpoint_dir'] = checkpoint_dir
     if max_epochs is not None:
-        arguments.append(('max_epochs', 'max_epochs', max_epochs))
-    arguments += [(key, PLAN_KWARGS_ALIASES.get(key, key), value)
-                  for key, value in ({} if plan_kwargs is None else plan_kwargs).items()]
-    arguments += [(name, name, value) for name, value in early_stopping_settings.items()]
-    arguments += [(key, TRAINER_KWARGS_ALIASES[key], value) for key, value in trainer_kwargs.items()
-                  if key in TRAINER_KWARGS_ALIASES]
-    for name, setting, value in arguments:
-        validate_setting(setting, value, name)
+        given['max_epochs'] = max_epochs
+    given.update(plan_kwargs)
+    given.update(trainer_kwargs)
+
+    settings = {}
+    for name, value in given.items():
+        field = TRAIN_ALIASES.get(name, name)
+        validate_setting(field, value, name)
+        settings[field] = value
+    return settings
