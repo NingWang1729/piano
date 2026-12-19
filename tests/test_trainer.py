@@ -137,21 +137,15 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
             self.calls.append(f'epoch_metrics {epoch_idx}')
             return {'cells': sums.n_cells}
 
-        def end_epoch(self, epoch_idx, metrics):
-            self.calls.append(f'end_epoch {epoch_idx}')
+        def summarize_epoch(self, epoch_idx, metrics):
+            self.calls.append(f'summarize_epoch {epoch_idx}')
             cells = f"Cells: {metrics['cells']}"
             return EpochSummary(losses_text=cells, metrics=metrics)
 
-        def track_best(self, epoch_idx, summary):
-            self.calls.append(f'track_best {epoch_idx}')
+        def finish_epoch(self, epoch_idx, summary):
+            self.calls.append(f'finish_epoch {epoch_idx}')
             self.best_epoch = epoch_idx + 1
-
-        def record_epoch_for_early_stopping(self, summary):
-            self.calls.append('record_epoch_for_early_stopping')
-
-        def should_stop_early(self):
-            self.calls.append('should_stop_early')
-            return False
+            return stop_after is not None and epoch_idx >= stop_after
 
         def final_weights(self):
             # Zeros, unlike the trained weights, so a test can tell where the network got its weights from
@@ -166,18 +160,8 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
             self.calls.append('best_weights')
             return copy.deepcopy(self.run.network.state_dict())
 
-    # The stop is decided from the epochs ended so far, so should_stop_early stays a question without arguments
-    class StoppingPlan(RecordingPlan):
-        def track_best(self, epoch_idx, summary):
-            super().track_best(epoch_idx, summary)
-            self.last_epoch_idx = epoch_idx
-
-        def should_stop_early(self):
-            super().should_stop_early()
-            return stop_after is not None and self.last_epoch_idx >= stop_after
-
-    StoppingPlan.checkpoint_before_epoch_end = checkpoint_before_epoch_end
-    return StoppingPlan
+    RecordingPlan.checkpoint_before_epoch_end = checkpoint_before_epoch_end
+    return RecordingPlan
 
 
 class StopBeforeFitting(Exception):
@@ -210,18 +194,18 @@ def training_run(model, **train_kwargs):
 def call_at_each_epoch_end(monkeypatch, plan_name, callback):
     """
     Call callback(metrics) at the end of each epoch that a plan of the class plan_name (piano.core.training_plans)
-    trains, with the epoch's means, before its line, checkpoint and best epoch: through the plan's end_epoch hook.
+    trains. Capture the epoch means just before the plan computes its summary.
     Other test files import it to see each epoch's end.
     """
     from piano.core import training_plans  # Here, so this file is collected where the module does not exist
     plan_class = getattr(training_plans, plan_name)
-    end_epoch = plan_class.end_epoch
+    summarize_epoch = plan_class.summarize_epoch
 
-    def call_and_end_epoch(plan, epoch_idx, metrics):
+    def capture_summary(plan, epoch_idx, metrics):
         callback(metrics)
-        return end_epoch(plan, epoch_idx, metrics)
+        return summarize_epoch(plan, epoch_idx, metrics)
 
-    monkeypatch.setattr(plan_class, 'end_epoch', call_and_end_epoch)
+    monkeypatch.setattr(plan_class, 'summarize_epoch', capture_summary)
 
 
 def fit(model, plan_class, **train_kwargs):
@@ -252,8 +236,7 @@ def expected_epoch_calls(epoch_idx, n_batches):
     return [
         f'start_epoch {epoch_idx}', 'new_epoch_sums',
         *[f'step_weights {epoch_idx} {batch_idx}' for batch_idx in range(n_batches)],
-        f'epoch_metrics {epoch_idx}', f'end_epoch {epoch_idx}', f'track_best {epoch_idx}',
-        'record_epoch_for_early_stopping', 'should_stop_early',
+        f'epoch_metrics {epoch_idx}', f'summarize_epoch {epoch_idx}', f'finish_epoch {epoch_idx}',
     ]
 
 

@@ -96,9 +96,9 @@ class TrainingPlan(ABC):
             for each minibatch: step_weights, then the training step, then the sums' add(losses, n_cells)
             epoch_metrics: the epoch's means
             [the epoch's checkpoint, here if checkpoint_before_epoch_end]
-            end_epoch: validation, history; returns the EpochSummary, whose texts the epoch line shows
+            summarize_epoch: validation, history; returns the EpochSummary, whose texts the epoch line shows
             [the epoch line; the epoch's checkpoint, here otherwise]
-            track_best, record_epoch_for_early_stopping, should_stop_early
+            finish_epoch: keep the best weights and decide whether to stop
         final_weights, describe_final_weights, best_weights
 
     After the call the Trainer reads best_epoch, history, train_indices, validation_indices and n_obs. The class
@@ -107,7 +107,7 @@ class TrainingPlan(ABC):
     """
     step_metric = 'total'
     compile_dynamic = None
-    # Whether the epoch's checkpoint is saved before end_epoch (so its note comes before the epoch line)
+    # Whether the epoch's checkpoint is saved before summarize_epoch (so its note comes before the epoch line)
     checkpoint_before_epoch_end = False
 
     def __init__(self, run, early_stopping_metric):
@@ -154,17 +154,19 @@ class TrainingPlan(ABC):
         """The epoch's means from its sums."""
 
     @abstractmethod
-    def end_epoch(self, epoch_idx, metrics):
-        """Finish the epoch (validation, history); return its EpochSummary."""
+    def summarize_epoch(self, epoch_idx, metrics):
+        """Run validation where needed and return the metrics and text for the epoch report."""
 
-    def track_best(self, epoch_idx, summary):
-        """Keep the epoch's weights if it is the best so far: none kept by default."""
+    def finish_epoch(self, epoch_idx, summary):
+        """Keep the best weights before deciding whether to stop. A new best can still fall short of min_delta."""
+        self._track_best(epoch_idx, summary)
+        return self.run.config.training.early_stopping and self._update_early_stopping(summary)
 
-    def record_epoch_for_early_stopping(self, summary):
-        """Record the epoch for early stopping (and note why training stops): nothing by default."""
+    def _track_best(self, epoch_idx, summary):
+        """Keep the selected weights if this plan tracks a best epoch."""
 
-    def should_stop_early(self):
-        """Whether training stops before max_epochs, after the epochs so far: never by default."""
+    def _update_early_stopping(self, summary):
+        """Record this epoch's metric and return whether training should stop."""
         return False
 
     @abstractmethod
@@ -219,7 +221,6 @@ class PianoTrainingPlan(TrainingPlan):
         # Early stopping: the last loss that improved by min_delta, and the epochs since then
         self._previous_loss = torch.tensor(torch.inf, dtype=torch.float32, device=device)
         self._n_epochs_no_improvement = torch.zeros((), dtype=torch.float32, device=device)
-        self._stops = False
         # Batches and cells of each epoch, as the sampler draws them (set by setup)
         self.n_batches = None
         self.n_cells = None
@@ -291,13 +292,13 @@ class PianoTrainingPlan(TrainingPlan):
             sums.losses[k] /= self.n_cells
         return sums.losses
 
-    def end_epoch(self, epoch_idx, metrics):
+    def summarize_epoch(self, epoch_idx, metrics):
         """Return the epoch's losses and the last minibatch's weights, as the epoch line shows them."""
         # Formatting the losses waits for the GPU
         losses_text = format_piano_losses(metrics, self._kld_weight, self._adv_weight)
         return EpochSummary(losses_text=losses_text, metrics=metrics)
 
-    def track_best(self, epoch_idx, summary):
+    def _track_best(self, epoch_idx, summary):
         """Keep the epoch's weights if its early stopping metric is the lowest so far."""
         loss = summary.metrics[self.early_stopping_metric]
         if loss < self._best_loss:
@@ -306,15 +307,14 @@ class PianoTrainingPlan(TrainingPlan):
             self._best_loss.fill_(loss)
             self._best_weights = copy.deepcopy(self.run.network.state_dict())
 
-    def record_epoch_for_early_stopping(self, summary):
+    def _update_early_stopping(self, summary):
         """
         With early_stopping, count the epochs since the metric last improved by min_delta (noting each improvement),
         and note when patience epochs have passed without one.
         """
         training, output = self.run.config.training, self.run.config.output
-        if not training.early_stopping:
-            return
         nvtx.range_push("Checking for early stopping")
+        should_stop = False
         loss = summary.metrics[self.early_stopping_metric]
         delta = self._previous_loss - loss
         if delta >= training.min_delta:
@@ -325,11 +325,9 @@ class PianoTrainingPlan(TrainingPlan):
             self._n_epochs_no_improvement.fill_(self._n_epochs_no_improvement + 1)
             if self._n_epochs_no_improvement >= training.patience:
                 note(output, f'No improvement in the last {training.patience} epochs. Early stopping')
-                self._stops = True
+                should_stop = True
         nvtx.range_pop()  # "Checking for early stopping"
-
-    def should_stop_early(self):
-        return self._stops
+        return should_stop
 
     def final_weights(self):
         """The best epoch's weights; raises if no epoch had a finite loss, so there is no best epoch."""
@@ -454,7 +452,7 @@ class ScviTrainingPlan(TrainingPlan):
             )
         return means
 
-    def end_epoch(self, epoch_idx, metrics):
+    def summarize_epoch(self, epoch_idx, metrics):
         """
         Score the validation set when it is needed and record the epoch's metrics in the history.
 
@@ -517,7 +515,7 @@ class ScviTrainingPlan(TrainingPlan):
         for name, value in metrics.items():
             self.history.setdefault(name, []).append(value)
 
-    def track_best(self, epoch_idx, summary):
+    def _track_best(self, epoch_idx, summary):
         """With checkpoint_epochs, keep the epoch's weights if its validation ELBO is the lowest so far."""
         if self.run.config.output.checkpoint_epochs is None:
             return
@@ -526,19 +524,16 @@ class ScviTrainingPlan(TrainingPlan):
             self._lowest_validation_elbo, self.best_epoch = validation_elbo, epoch_idx + 1
             self._best_weights = copy.deepcopy(self.run.network.state_dict())
 
-    def record_epoch_for_early_stopping(self, summary):
+    def _update_early_stopping(self, summary):
         """With early_stopping, record the epoch's validation ELBO (ScviEarlyStopping), and note when training stops."""
         training = self.run.config.training
-        if not training.early_stopping:
-            return
         self._early_stopping.record(summary.metrics['elbo_validation'])
-        if self._early_stopping.should_stop_early():
+        should_stop = self._early_stopping.should_stop_early()
+        if should_stop:
             reason = (f'No improvement of the validation ELBO in the last {training.patience} epochs'
                       if self._early_stopping.last_elbo_is_finite else 'The validation ELBO is not finite')
             note(self.run.config.output, f'{reason}. Early stopping')
-
-    def should_stop_early(self):
-        return self.run.config.training.early_stopping and self._early_stopping.should_stop_early()
+        return should_stop
 
     def final_weights(self):
         """The last epoch's weights, as scVI keeps them."""
