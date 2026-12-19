@@ -47,8 +47,8 @@ class AnnDataset(Dataset):
         obs_encoding_dict=None, obs_decoding_dict=None,
         stratify_column=None, notes=True,
     ):
-        self._initialize_metadata(memory_mode, adata.obs, obs_encoding_dict, obs_decoding_dict)
-        self._initialize_stratification(stratify_column)
+        self._initialize_cells(adata.obs, memory_mode, stratify_column, categorical_covariate_keys,
+                               continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
 
         # Counts are stored densely as uint16 when they are integers, else as float32 (see to_stored_dense, which
         # prints its notes only if notes is True)
@@ -61,11 +61,6 @@ class AnnDataset(Dataset):
             raise TypeError(f"adata.X is a {type(adata.X).__name__}; GPU and CPU memory modes take a numpy array or a scipy sparse matrix")
         self.counts = counts_to_tensor(counts)
         self.stored_counts_dtype = self.counts.dtype
-
-        # Covariates are kept separately, as float32
-        covariates = self._initialize_covariates([], categorical_covariate_keys, continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
-        self.aug_data = self._stack_covariates(covariates)
-        self._move_to_gpu()
         self.counts = self.counts.to(self.aug_data.device)
 
     def __len__(self):
@@ -82,47 +77,34 @@ class AnnDataset(Dataset):
         """Return the cells' counts as stored and their covariates, as a StoredBatch."""
         return StoredBatch(self.counts[index], self.aug_data[index])
 
-    def _initialize_metadata(self, memory_mode, obs, obs_encoding_dict, obs_decoding_dict):
+    def _initialize_cells(self, obs, memory_mode, stratify_column, categorical_covariate_keys,
+                          continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict):
+        """Prepare the cell metadata shared by all count storage modes."""
         self.memory_mode = memory_mode
-
-        # The encoding and decoding dicts come together, as piano's training data pass them
-        if obs_encoding_dict is not None or obs_decoding_dict is not None:
-            assert obs_encoding_dict is not None and obs_decoding_dict is not None
-
         self.length = len(obs.index)
         self.obs = obs
+        self._initialize_stratification(stratify_column)
+        self.aug_data = self._encode_covariates(categorical_covariate_keys, continuous_covariate_keys,
+                                                obs_encoding_dict, obs_decoding_dict)
+        self._move_to_gpu()
 
-    def _initialize_covariates(
-        self, aug_data_list: list,
-        categorical_covariate_keys, continuous_covariate_keys,
-        obs_encoding_dict, obs_decoding_dict,
-    ):
-        # Add valid one-hot encodings and invalid encodings as zeros to augmented matrix list
+    def _encode_covariates(self, categorical_covariate_keys, continuous_covariate_keys,
+                           obs_encoding_dict, obs_decoding_dict):
+        """Return float32 covariates in cell order using the training categories when supplied."""
         self.categorical_covariate_keys = categorical_covariate_keys
         self.continuous_covariate_keys = continuous_covariate_keys
-        if obs_encoding_dict is None or obs_decoding_dict is None:
-            _, self.obs_encoding_dict, self.obs_decoding_dict = encode_categorical_covariates(self.obs, self.categorical_covariate_keys)
-        else:
-            self.obs_encoding_dict, self.obs_decoding_dict = obs_encoding_dict, obs_decoding_dict
-        for covariate in self.categorical_covariate_keys:
-            aug_data_list.append(self._get_categorical_augmented_matrix(covariate))
+        assert (obs_encoding_dict is None) == (obs_decoding_dict is None)
+        if obs_encoding_dict is None:
+            # Standalone datasets have no model to provide the fitted mapping.
+            _, obs_encoding_dict, obs_decoding_dict = encode_categorical_covariates(
+                self.obs, categorical_covariate_keys)
+        self.obs_encoding_dict = obs_encoding_dict
+        self.obs_decoding_dict = obs_decoding_dict
 
-        # Add continouous covariates to augmented matrix list
-        for covariate in self.continuous_covariate_keys:
-            aug_data_list.append(self._get_continuous_augmented_matrix(covariate))
+        columns = [self._get_categorical_augmented_matrix(key) for key in categorical_covariate_keys]
+        columns.extend(self._get_continuous_augmented_matrix(key) for key in continuous_covariate_keys)
+        return torch.hstack(columns) if columns else torch.zeros((self.length, 0), dtype=torch.float32)
 
-        return aug_data_list
-
-    def _stack_covariates(self, covariates):
-        """
-        Stack encoded covariate columns into one (cells x covariates) float32 tensor.
-
-        Without covariates this is an empty (cells x 0) tensor, as torch.hstack rejects an empty list.
-        """
-        if not covariates:
-            return torch.zeros((self.length, 0))
-        return torch.hstack(covariates)
-    
     def _initialize_stratification(self, stratify_column):
         self.stratify_column = stratify_column
         if stratify_column is not None:
@@ -389,18 +371,11 @@ class SparseGPUAnnDataset(AnnDataset):
     ):
         assert memory_mode == 'SparseGPU', "ERROR: SparseGPUAnnDataset only supports SparseGPU memory mode"
         assert torch.cuda.is_available(), "ERROR: SparseGPUAnnDataset requires having a CUDA GPU available"
-        self._initialize_metadata(memory_mode, adata.obs, obs_encoding_dict, obs_decoding_dict)
-        self._initialize_stratification(stratify_column)
+        self._initialize_cells(adata.obs, memory_mode, stratify_column, categorical_covariate_keys,
+                               continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
 
-        # Initialize augmented data tensor with adata.obs
         # Counts are stored as CSR, uint16 when they are integers, else float32 (see to_stored_csr)
         self.sparse_data = _import_sparse_triton_matrix()(to_stored_csr(adata.X, notes=notes))
-        covariates = self._initialize_covariates([], categorical_covariate_keys, continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
-        self.aug_data = self._stack_covariates(covariates)
-        self._move_to_gpu()
-
-    def __len__(self):
-        return self.length
 
     def __getitem__(self, index):
         nvtx.range_push("AnnDataset.__getitem__")
@@ -416,9 +391,6 @@ class SparseGPUAnnDataset(AnnDataset):
         """Raise: SparseGPU loaders read float32 batches, widened on the GPU as they are read (see loader_dataset)."""
         raise NotImplementedError("SparseGPU datasets give float32 batches only; index the dataset instead")
 
-    def get_obs_categorical_label_from_numerical_label(self, col, numerical_label):
-        return self.obs_decoding_dict[col][numerical_label]
-
 class SparseCPUAnnDataset(AnnDataset):
     def __init__(
         self, adata, memory_mode: Literal['SparseCPU'] = 'SparseCPU',
@@ -433,30 +405,19 @@ class SparseCPUAnnDataset(AnnDataset):
         If necessary for other memory modes, then the data is too big, and will need SparseCPUAnnDataset 
         """
         assert memory_mode == 'SparseCPU', "ERROR: SparseCPUAnnDataset only supports SparseCPU memory mode"
-        self._initialize_metadata(memory_mode, adata.obs, obs_encoding_dict, obs_decoding_dict)
-        self._initialize_stratification(stratify_column)
 
-        # Initialize augmented data tensor with adata.obs
+        self._initialize_cells(adata.obs, memory_mode, stratify_column, categorical_covariate_keys,
+                               continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
+
         # Counts are stored as CSR, uint16 when they are integers, else float32 (see to_stored_csr)
         self.sparse_data = to_stored_csr(adata.X, notes=notes)
         self.stored_counts_dtype = counts_to_tensor(self.sparse_data.data[:0]).dtype  # int16 for uint16 counts
 
-        covariates = self._initialize_covariates([], categorical_covariate_keys, continuous_covariate_keys, sparse_continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict, sparse_continuous_covariates_dict)
-        self.aug_data = self._stack_covariates(covariates)
-
-    def __len__(self):
-        return self.length
-
-    def _initialize_covariates(self, aug_data_list, categorical_covariate_keys, continuous_covariate_keys, sparse_continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict, sparse_continuous_covariates_dict):
-        aug_data_list = super()._initialize_covariates(aug_data_list, categorical_covariate_keys, continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
-
         self.sparse_continuous_covariate_keys = sparse_continuous_covariate_keys
-        if sparse_continuous_covariates_dict is not None:
-            self.sparse_continuous_covariates_dict = sparse_continuous_covariates_dict
-        else:
-            self.sparse_continuous_covariates_dict = encode_sparse_continuous_covariates(self.obs, self.sparse_continuous_covariate_keys)
-
-        return aug_data_list
+        if sparse_continuous_covariates_dict is None:
+            sparse_continuous_covariates_dict = encode_sparse_continuous_covariates(
+                self.obs, sparse_continuous_covariate_keys)
+        self.sparse_continuous_covariates_dict = sparse_continuous_covariates_dict
 
     def _extract_sparse_continuous_covariates(self, sparse_continuous_covariates, index):
         n_cells = len(index)
@@ -520,9 +481,6 @@ class SparseCPUAnnDataset(AnnDataset):
         ])
         return StoredBatch(counts, covariates)
 
-    def get_obs_categorical_label_from_numerical_label(self, col, numerical_label):
-        return self.obs_decoding_dict[col][numerical_label]
-
 class BackedAnnDataset(AnnDataset):
     """
     AnnDataset whose counts stay on disk, in a .h5ad file opened in anndata's backed mode.
@@ -560,14 +518,12 @@ class BackedAnnDataset(AnnDataset):
                 f"{self.filename} stores X as CSC, so reading any cell would read the whole matrix. "
                 "Rewrite it as CSR (adata.X = adata.X.tocsr(); adata.write_h5ad(...)), or use an in-memory memory mode"
             )
-        self._initialize_metadata(memory_mode, self.adata.obs, obs_encoding_dict, obs_decoding_dict)
-        self._initialize_stratification(stratify_column)
         self.var_indices = None  # All genes, in file order
         self._warned_about_clipping = False  # Clipped counts are reported once per dataset (and per DataLoader worker)
 
         # Only the covariates are held in memory, as the rest of each training row
-        covariates = self._initialize_covariates([], categorical_covariate_keys, continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
-        self.aug_data = self._stack_covariates(covariates)
+        self._initialize_cells(self.adata.obs, memory_mode, stratify_column, categorical_covariate_keys,
+                               continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
 
     @property
     def adata(self):
@@ -589,9 +545,6 @@ class BackedAnnDataset(AnnDataset):
         state = self.__dict__.copy()
         state['_adata'] = None
         return state
-
-    def __len__(self) -> int:
-        return self.length
 
     def __getitem__(self, index):
         nvtx.range_push("BackedAnnDataset.__getitem__")
