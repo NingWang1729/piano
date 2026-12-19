@@ -300,9 +300,3 @@ class PIANO(_BaseModel):
             mask, values = counterfactual_mask_and_values(covariates, encodings)
         with inference_settings(config):
             return self.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)
-
-    def get_normalized_expression(self, *args, **kwargs):
-        """Not available: PIANO's counterpart is get_counterfactuals (NotImplementedError)."""
-        raise NotImplementedError("get_normalized_expression is not available in piano.model.PIANO: use "
-                                  "get_counterfactuals(covariates='marginal') for batch-corrected expected counts, or a "
-                                  "dict of covariate values for other counterfactuals")

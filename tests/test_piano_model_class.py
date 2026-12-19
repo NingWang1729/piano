@@ -531,9 +531,9 @@ def test_scvi_refuses_the_adversary_schedule_in_plan_kwargs(key):
         model.train(**SMALL_TRAINING, plan_kwargs={key: 1})
 
 
-def test_get_normalized_expression_points_to_get_counterfactuals():
-    with pytest.raises(NotImplementedError, match='get_counterfactuals'):
-        make_model().get_normalized_expression()
+def test_piano_exposes_only_the_supported_expression_method():
+    assert not hasattr(piano.model.PIANO, 'get_normalized_expression')
+    assert callable(piano.model.PIANO.get_counterfactuals)
 
 
 def test_unsupported_plan_kwargs_key_raises_before_training():

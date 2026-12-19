@@ -27,7 +27,7 @@ import torch
 from scipy.sparse import csc_matrix, csr_matrix
 
 import piano.model
-from piano import highly_variable_genes
+from piano.utils import highly_variable_genes
 from piano.utils.data import AnnDataset, BackedAnnDataset
 
 N_CELLS = 300

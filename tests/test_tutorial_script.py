@@ -17,7 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 # Tests of the example script run_piano_integration.py, which users copy and edit: it uses only piano's public API
-# (import piano, then names from piano.__all__ and piano.model.__all__), importing it runs nothing, and it runs end to
+# (import piano, then names from the public namespaces), importing it runs nothing, and it runs end to
 # end in both modes, writing the model, checkpoints, latents, and plots (and with --counterfactual in PIANO mode the
 # counterfactual counts) into --outdir. The end-to-end runs use a copy of the script with its size keywords shrunk, in a
 # subprocess on the CPU; each takes tens of seconds, most of it importing scanpy, UMAP, and numba. Files go to
@@ -57,7 +57,7 @@ TINY_SETTINGS = {'n_top_genes': 20, 'n_hidden': 8, 'n_layers': 1, 'latent_size':
 # Each shrunk keyword, by the call it belongs to: (called name, keyword) -> number of such calls. A renamed or moved
 # keyword fails the run instead of quietly training the script's full-size defaults
 EXPECTED_KEYWORDS = collections.Counter({
-    ('piano.highly_variable_genes', 'n_top_genes'): 1,
+    ('piano.utils.highly_variable_genes', 'n_top_genes'): 1,
     **{(model_class, keyword): 1 for model_class in ('piano.model.PIANO', 'piano.model.SCVI')
        for keyword in ('n_hidden', 'n_layers', 'latent_size', 'compile_model')},
     ('model.train', 'batch_size'): 2,
@@ -199,8 +199,7 @@ def test_script_imports_piano_only_as_a_bare_import():
 
 
 def test_script_reaches_only_public_piano_names():
-    # Every chain from the name piano starts with a name of piano.__all__, after piano.model with one of
-    # piano.model.__all__, and no name starts with '_'; piano is used only as the start of such chains
+    # Check each public namespace the tutorial uses, including its utility calls.
     tree = script_tree()
     chains = [attribute_chain(node) for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
     attribute_bases = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
@@ -211,8 +210,8 @@ def test_script_reaches_only_public_piano_names():
     assert chains, 'the script uses no piano names'
     for chain in chains:
         assert chain[0] in piano.__all__, chain
-        if chain[0] == 'model' and len(chain) > 1:
-            assert chain[1] in piano.model.__all__, chain
+        if chain[0] in ('model', 'utils') and len(chain) > 1:
+            assert chain[1] in getattr(piano, chain[0]).__all__, chain
         assert not any(name.startswith('_') for name in chain), chain
     assert bare_uses == []
 
@@ -412,9 +411,8 @@ def default_umap_labels(arg_lists):
 
 
 def gene_selection_batch_keys(data_paths, arg_lists):
-    """Return the batch_key the script passes to piano.highly_variable_genes for each argument list."""
-    # One fresh interpreter runs the script's main() on the tiny files with piano.highly_variable_genes replaced by a
-    # stand-in that records its batch_key and stops the run, so nothing is selected, trained or written
+    """Return the batch_key the script passes to piano.utils.highly_variable_genes for each argument list."""
+    # Replace the gene selector in a fresh interpreter. Record batch_key before training starts.
     code = f'''
         import json, runpy, sys
         import piano
@@ -427,7 +425,7 @@ def gene_selection_batch_keys(data_paths, arg_lists):
             raise Stop
 
         batch_keys = []
-        piano.highly_variable_genes = record
+        piano.utils.highly_variable_genes = record
         namespace = runpy.run_path({SCRIPT!r}, run_name='not_main')
         for args in {arg_lists!r}:
             sys.argv = ['run_piano_integration.py', '--adata_train_list', *{data_paths!r}, '--outdir', 'out', *args]

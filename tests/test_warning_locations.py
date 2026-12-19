@@ -298,7 +298,7 @@ def test_read_gene_set_genes_missing_genes_point_at_the_call(tmp_path):
     path.write_text('gene_0\ngene_1\nnot_a_gene\n')
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
-        piano.read_gene_set_genes(adata.var_names, str(path))
+        piano.utils.read_gene_set_genes(adata.var_names, str(path))
     assert warning_files(record, 'are not in the data') == [__file__]
 
 

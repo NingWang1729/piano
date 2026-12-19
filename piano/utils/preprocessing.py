@@ -139,7 +139,8 @@ def _check_genes_in_var_names(genes: pd.Index, var_names: pd.Index) -> None:
     if len(unknown) > 0:
         raise ValueError(
             f"{len(unknown)} of the {len(genes)} genes given in genes are not in the data's var_names, e.g. "
-            f"{list(unknown[:N_EXAMPLE_GENES])}: give only genes of adata.var_names, e.g. with piano.read_gene_set_genes"
+            f"{list(unknown[:N_EXAMPLE_GENES])}: give only genes of adata.var_names, e.g. with "
+            "piano.utils.read_gene_set_genes"
         )
 
 
@@ -320,7 +321,7 @@ def highly_variable_genes(
         piano extension: rank only these genes, e.g. those of a gene set. The statistics, the mean-variance trends
         and the ranks use only their counts, as if each AnnData held only those genes (adata[:, genes]), and
         n_top_genes of them are selected. This can select different genes than ranking all genes and keeping those
-        in the set. Every gene must be in var_names (piano.read_gene_set_genes gives the genes of a gene set file
+        in the set. Every gene must be in var_names (piano.utils.read_gene_set_genes gives the genes of a gene set file
         that are). The returned DataFrame holds only these genes, in var_names order. With inplace, the other genes
         are not highly variable and get NaN statistics (and highly_variable_nbatches 0 with batch_key); with subset
         they are removed.

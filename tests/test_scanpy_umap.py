@@ -196,7 +196,7 @@ def test_cli_embedding_backends(tmp_path, backend):
             np.testing.assert_array_equal(adata.obsm[umap_key], adata.obsm[rep][:, :2])
             plots.append((umap_key, adata.obsm[rep].shape[1]))
 
-        piano.plot_umaps = plot
+        piano.utils.plot_umaps = plot
         sys.modules['rapids_singlecell'] = None
         if backend == 'rapids':
             sys.modules['rapids_singlecell'] = SimpleNamespace(pp=SimpleNamespace(neighbors=neighbors),

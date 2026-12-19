@@ -33,7 +33,7 @@ PIANO trains on raw counts, either in `adata.X` or in a layer. The examples show
 ```python
 import piano
 
-piano.highly_variable_genes(adata, n_top_genes=4096, layer='counts', batch_key='batch', subset=True)
+piano.utils.highly_variable_genes(adata, n_top_genes=4096, layer='counts', batch_key='batch', subset=True)
 ```
 
 To adopt PIANO in an existing scvi-tools script, switch out the import, the seed line, and the class, and move the
