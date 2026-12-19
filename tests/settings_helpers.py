@@ -22,7 +22,7 @@ import dataclasses
 
 import piano
 from piano.core.config import GROUPS
-from piano.model._base import UNEXPOSED_SETTING_DEFAULTS
+from piano.model._arguments import UNEXPOSED_SETTING_DEFAULTS
 
 # The values a PIANO model on the CPU gives the settings whose field has no default and that UNEXPOSED_SETTING_DEFAULTS
 # leaves out: its constructor's defaults (num_workers 0, which 'auto' gives on the CPU), and memory_mode 'CPU', which it

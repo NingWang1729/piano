@@ -23,10 +23,11 @@ from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
     counterfactual_mask_and_values, inference_batch_size, inference_memory_mode, validate_counterfactual_query,
 )
-from piano.model._base import (
-    PLAN_KWARGS_SETTINGS, _VAEModel, _settings_from_constructor_arguments,
-    _validate_constructor_arguments, _with_canonical_covariate_keys,
+from piano.model._arguments import (
+    PLAN_KWARGS_SETTINGS, get_init_args, settings_from_constructor_arguments, validate_constructor_arguments,
+    with_canonical_covariate_keys,
 )
+from piano.model._base import _VAEModel
 
 # The adversary's schedule in train()'s plan_kwargs, by field name. scvi-tools has no adversary, so these have no
 # scvi-tools aliases
@@ -153,15 +154,15 @@ class PIANO(_VAEModel):
                  num_workers='auto', compile_model=None, matmul_precision=PIANO_DEFAULTS['matmul_precision'],
                  deterministic=False, random_seed=None, n_latent=None, gene_likelihood=None, **other_keywords):
         # First, so that locals() holds only the arguments; other_keywords are only refused, never recorded
-        init_args = self._get_init_args(locals())
+        init_args = get_init_args(locals())
         del init_args['other_keywords']
         _check_constructor_keywords(other_keywords)
         # Every value first, before any rule or warning reads one
-        _validate_constructor_arguments(init_args)
+        validate_constructor_arguments(init_args)
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")
-        arguments = _with_canonical_covariate_keys(init_args)
+        arguments = with_canonical_covariate_keys(init_args)
         # Before batch_key joins the categorical covariates, so that an error names it as typed
         check_covariate_kinds(batch_key, arguments['categorical_covariate_keys'],
                               arguments['continuous_covariate_keys'], arguments['sparse_continuous_covariate_keys'])
@@ -174,7 +175,7 @@ class PIANO(_VAEModel):
             adversarial = False
         # Every argument as a setting, but batch_key (in the categorical covariates, first) and dispersion (None)
         arguments = {name: value for name, value in arguments.items() if name not in ('batch_key', 'dispersion')}
-        model_settings = {**_settings_from_constructor_arguments(arguments, self._setting_defaults),
+        model_settings = {**settings_from_constructor_arguments(arguments, self._setting_defaults),
                           'categorical_covariate_keys': categorical_keys, 'adversarial': adversarial}
         super().__init__(adata, init_args, model_settings)
 
