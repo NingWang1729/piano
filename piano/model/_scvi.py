@@ -26,7 +26,7 @@ from piano.core.defaults import (
 )
 from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
 from piano.model._arguments import get_init_args, resolve_constructor_settings
-from piano.model._base import _VAEModel
+from piano.model._base import _BaseModel
 from piano.utils.data import count_batches
 
 # The constructor arguments of scvi-tools' that only select options piano does not have, checked and left out of the
@@ -34,7 +34,7 @@ from piano.utils.data import count_batches
 SCVI_TOOLS_ONLY_ARGUMENTS = ('labels_key', 'size_factor_key', 'use_observed_lib_size', 'latent_distribution')
 
 
-class SCVI(_VAEModel):
+class SCVI(_BaseModel):
     """
     scvi-tools' SCVI model (scvi.model.SCVI) trained by PIANO, with setup_anndata's arguments in the constructor:
 
@@ -118,7 +118,7 @@ class SCVI(_VAEModel):
     _early_stopping_monitor = 'elbo_validation'
     # scVI's split of the cells into training and validation cells, by train()'s train_size
     _has_validation_split = True
-    _saved_attributes = {**_VAEModel._saved_attributes, 'kl_weight_history_rows': '_kl_weight_history_rows'}
+    _saved_attributes = {**_BaseModel._saved_attributes, 'kl_weight_history_rows': '_kl_weight_history_rows'}
     # The class's defaults of the constructor settings that have an alias (their arguments default to None)
     _setting_defaults = {'latent_size': SCVI_DEFAULTS['latent_size'], 'distribution': SCVI_DISTRIBUTION}
     # PIANO's settings, which SCVI takes no argument for

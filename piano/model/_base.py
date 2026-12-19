@@ -15,9 +15,9 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-The plumbing shared by the model classes of piano.model.
+The shared model lifecycle for PIANO and SCVI.
 
-_VAEModel holds a model's state (its settings, encodings, network and training results) and its training data. It maps
+_BaseModel holds a model's state (its settings, encodings, network and training results) and its training data. It maps
 scvi-tools' train(), get_latent_representation(), save() and load() onto the units of piano.core.
 """
 
@@ -25,7 +25,6 @@ import os
 import sys
 import types
 
-import anndata as ad
 import numpy as np
 import pandas as pd
 import torch
@@ -52,7 +51,7 @@ from piano.core.inference import (
     query_dataset, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
-from piano.core.model_state import ModelState, read_weights_only, validate_saved_state, write_state_file
+from piano.core.model_state import ModelState, validate_saved_state
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
 from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
 from piano.core.loaders import make_loader
@@ -73,9 +72,6 @@ LOAD_WEIGHTS_ON_CPU_MEMORY_MODE_WARNING = (
     "it to the CPU: it now uses memory_mode='{fallback_memory_mode}'. To keep memory_mode='{memory_mode}', call "
     "load_weights() without accelerator='cpu'. A save of this model keeps memory_mode='{fallback_memory_mode}'."
 )
-# The fix that the errors for a save in an earlier format or with other settings give, since no other piano version
-# loads these saves
-RETRAIN_FIX = "Train the model again with this version and save it"
 # What rebuilding a model from a state file's saved state may raise when the state does not fit this version (e.g.
 # AttributeError for a list where a tensor belongs); load() turns each into one ValueError
 SAVED_STATE_ERRORS = (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError)
@@ -123,19 +119,6 @@ def _reseed_run(training):
     return loader_seeding(training)
 
 
-def _check_holds_state_file(path, saved_version):
-    """
-    Raise a ValueError if the state file path is missing, as in a folder of an earlier save format.
-
-    The message names the version that saved the folder, saved_version.
-    """
-    # Named by the current save format only, so the message changes only when the format does
-    if not os.path.isfile(path):
-        folder, name = os.path.split(path)
-        raise ValueError(f"{folder} holds no {name}: it was saved by piano {saved_version}, in a save format that this "
-                         f"version ({__version__}) cannot load. {RETRAIN_FIX}")
-
-
 def _model_state_from_saved_state(values):
     """
     Return the ModelState of the saved state read from a state file, its network on the CPU.
@@ -173,7 +156,7 @@ def _check_weights_fit_network(weights, network, path):
                              f"model's {tuple(tensor.shape)}: {fix}")
 
 
-class _VAEModel:
+class _BaseModel:
     """
     Provide the scvi-tools-style API that piano.model's SCVI and PIANO share.
 
@@ -689,12 +672,8 @@ class _VAEModel:
         # The default GPU stays 'cuda', resolved only when the network moves there
         target_device = train_device(accelerator, devices)
         self._check_load_weights_device_fits_training_data(accelerator, target_device)
-        self._check_weights_path_is_no_folder(path)
-        # read_weights_only's errors name the file and their own fix
-        weights = read_weights_only(path)
+        weights = _files.read_checkpoint(path, type(self).__name__, self._model_state.encodings.var_names)
         network = self._model_state.network
-        # The genes first: a file of a run on other genes would also fail the shapes, with a less clear fix
-        self._check_genes_file_matches(os.path.join(os.path.dirname(path), 'var_names.csv'), path)
         _check_weights_fit_network(weights, network, path)
 
         # Every check has passed, so changes start here. The network moves first, so a failed move (e.g. out of GPU
@@ -723,31 +702,6 @@ class _VAEModel:
         if accelerator == 'cpu' and has_cpu_fallback(requested):
             requested = cpu_fallback(requested)
         self._check_device_memory_mode_matches_training(memory_mode_for_device(requested, accelerator, device))
-
-    def _check_weights_path_is_no_folder(self, path):
-        """Raise a ValueError if path is a folder, such as one that save() wrote, naming load() for those."""
-        if os.path.isdir(path):
-            raise ValueError(f"{path} is a folder, not a weights file: give a weights file such as checkpoint_dir's "
-                             f"model_checkpoint.pt; for a folder that save() wrote, use "
-                             f"piano.model.{type(self).__name__}.load(dir_path)")
-
-    def _check_genes_file_matches(self, genes_path, weights_path):
-        """
-        Raise a ValueError if the genes file genes_path that training wrote next to the weights file weights_path lists
-        other genes than var_names.
-
-        A missing genes file passes.
-        """
-        if not os.path.isfile(genes_path):
-            return
-        # As written by training (one gene per line, no header); every gene name stays as written, so genes named 'NA',
-        # 'None' or '1' are not read as missing values or numbers, and an empty name is not skipped as a blank line
-        genes = pd.read_csv(genes_path, header=None, dtype=str, keep_default_na=False,
-                            skip_blank_lines=False).iloc[:, 0].tolist()
-        if genes != self.var_names.tolist():
-            raise ValueError(f"{genes_path}, beside {weights_path}, lists other genes than this model's ({len(genes)} "
-                             f"genes, the model has {len(self.var_names)}, or another order): build the model on the "
-                             "genes of the run that wrote the weights, in its order, then load them")
 
     def _check_has_adata(self, action, fix):
         """Raise a ValueError naming fix if the model has no AnnData (loaded without one), which action needs."""
@@ -782,15 +736,10 @@ class _VAEModel:
         # Checked before the folder is touched, so a model that load() could not read leaves an earlier save in place
         values = self._saved_state()
         validate_saved_state(values)
-        names = _files.get_save_file_names(prefix, save_anndata)
-        dir_path = _files.prepare_save_folder(dir_path, prefix, names, overwrite)
-
-        write_state_file(_files.get_save_path(dir_path, prefix, 'state'), values)
-        if save_anndata:
-            self._adata.write_h5ad(_files.get_save_path(dir_path, prefix, 'adata'))
-        # Last, so that a folder holding it holds a whole save
-        _files.write_info(dir_path, prefix, self._get_save_info(names))
-        return dir_path
+        return _files.write_model(
+            dir_path, prefix, overwrite, state=values, adata=self._adata if save_anndata else None,
+            model_name=type(self).__name__, init_args=self._init_args,
+        )
 
     def _check_can_save_anndata(self):
         """Raise if save_anndata=True cannot save the model's AnnData: it has none, or a list of them."""
@@ -810,18 +759,6 @@ class _VAEModel:
         return {
             'config': self._model_state.config.as_dict(), **self._model_state.as_saved_state(),
             **{key: getattr(self, name) for key, name in self._saved_attributes.items()},
-        }
-
-    def _get_save_info(self, names):
-        """
-        Return what a save's info file holds.
-
-        It holds the piano version, the class name, its constructor arguments (for the record) and the names of the
-        files the save writes.
-        """
-        return {
-            'piano_version': __version__, 'class': type(self).__name__, 'init_args': _files.as_record(self._init_args),
-            'files': names,
         }
 
     @classmethod
@@ -876,8 +813,8 @@ class _VAEModel:
         model._model_state.network.to(device).eval()
         model._use_cpu_memory_mode_without_gpu()
         model._fall_back_requested_memory_mode_on_cpu(device, LOAD_ON_CPU_MEMORY_MODE_WARNING)
-        if adata is None and _files.holds_saved_anndata(info, prefix):
-            adata = model._read_saved_adata(dir_path, prefix)
+        if adata is None:
+            adata = _files.read_saved_adata(dir_path, prefix, info, model._model_state.config.data.memory_mode)
         model._set_adata(adata)
         # Once the model has loaded
         warn_cpu_without_gpu(accelerator)
@@ -890,12 +827,7 @@ class _VAEModel:
         :param saved_version: The piano version that saved the folder, named in the errors.
         :raises ValueError: for a state file that is missing, unreadable or does not fit this version.
         """
-        _check_holds_state_file(path, saved_version)
-        # read_weights_only's errors name the file and their own fix; the version is added here, where it is known
-        try:
-            values = read_weights_only(path)
-        except ValueError as err:
-            raise ValueError(f"The model saved by piano {saved_version} cannot be loaded: {err}") from err
+        values = _files.read_saved_state(path, saved_version)
         # Only rebuilding the model from its saved state may fail here: any failure means the file does not fit this
         # version
         try:
@@ -903,7 +835,7 @@ class _VAEModel:
             attributes = {name: values[key] for key, name in self._saved_attributes.items()}
         except SAVED_STATE_ERRORS as err:
             raise ValueError(f"{path} was saved by piano {saved_version}, and this version ({__version__}) cannot load "
-                             f"it ({type(err).__name__}: {err}). {RETRAIN_FIX}") from err
+                             f"it ({type(err).__name__}: {err}). {_files.RETRAIN_FIX}") from err
         self._model_state = model_state
         for name, value in attributes.items():
             setattr(self, name, value)
@@ -943,11 +875,6 @@ class _VAEModel:
         if saved_class != cls.__name__:
             raise ValueError(f"{dir_path} holds a piano.model.{saved_class} model, not a piano.model.{cls.__name__}: "
                              f"load it with piano.model.{saved_class}.load")
-
-    def _read_saved_adata(self, dir_path, prefix):
-        """The AnnData of the save with prefix in dir_path, read backed for a model in memory_mode 'backed'."""
-        path = _files.get_save_path(dir_path, prefix, 'adata')
-        return ad.read_h5ad(path, backed='r' if self._model_state.config.data.memory_mode == 'backed' else None)
 
     def _data_source(self, adata):
         """Keep the caller's AnnData for saving and use the same input path for construction and reload."""
