@@ -11,7 +11,7 @@ scvi-tools, see [Moving from scvi-tools and scanpy](scvi_tools_migration.md).
   - PIANO treats every categorical covariate alike, the batch included, so pass the batch in
     `categorical_covariate_keys`. It also accepts `batch_key`, for scripts written for scVI, and makes it the first
     categorical covariate.
-  - Its `get_counterfactual()` gives batch-corrected or counterfactual counts.
+  - Its `get_counterfactuals()` gives batch-corrected or counterfactual counts.
 - `piano.model.SCVI` trains scvi-tools' SCVI model. With `exact=True` it is bit-identical to scvi-tools 1.4.2. See
   [Exact mode](scvi_tools_migration.md#exact-mode).
 - Both classes take the same calls. A script for `piano.model.SCVI` that uses only the keywords both classes share
@@ -160,7 +160,7 @@ Labels and missing values:
   with a missing value have no label either. The covariate of a cell without a label is all zeros, and missing values
   also give a warning. `exact=True` needs a label for every cell.
 - In `get_latent_representation`, query cells of a category not seen in training are encoded the same way, with a
-  warning. `get_counterfactual` raises a `ValueError` for them, unless `covariates` replaces that covariate.
+  warning. `get_counterfactuals` raises a `ValueError` for them, unless `covariates` replaces that covariate.
   'marginal' replaces every categorical covariate. A dict that names a sparse continuous covariate's category column
   replaces that covariate.
 - A categorical column must hold one kind of value, so not both 1 and '1'. Otherwise you get a `ValueError`.
@@ -336,7 +336,7 @@ random state.
   Use `mc_samples=1` for one draw per cell from torch's global generator or a larger integer to average draws.
 - Before training, the inference methods work from the initial weights.
 
-`piano.model.PIANO`'s `get_counterfactual()` gives each cell's expected counts, decoded with other covariate values.
+`piano.model.PIANO`'s `get_counterfactuals()` gives each cell's expected counts, decoded with other covariate values.
 Its `covariates` argument says which values:
 
 - `covariates='marginal'`, the default, gives batch-corrected counts. It averages each categorical covariate over its
@@ -354,7 +354,7 @@ Its `covariates` argument says which values:
 - The result is a dense cells x genes array. So for many cells, pass a query AnnData that holds some of them.
   `batch_size` (4096) sets how many cells are decoded at once.
 
-`get_normalized_expression` raises an error that points to `get_counterfactual`.
+`get_normalized_expression` raises an error that points to `get_counterfactuals`.
 
 ## Saving and loading
 

@@ -30,7 +30,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # adversary_warmup)}). The class runs here mostly pass scvi-tools' names, which the classes take as aliases with the
 # same inputs: n_latent, gene_likelihood, early_stopping_patience, early_stopping_min_delta, and plan_kwargs'
 # max_kl_weight and n_epochs_kl_warmup.
-# get_latent_representation(adata=None), PIANO's get_counterfactual(adata=None, covariates='marginal'), and
+# get_latent_representation(adata=None), PIANO's get_counterfactuals(adata=None, covariates='marginal'), and
 # Class.load(dir_path, adata=None, accelerator='auto') (a ValueError naming the class for the other
 # class's folder).
 #
@@ -800,14 +800,14 @@ def test_model_folder_holds_the_modes_network_constants(name, script_run):
 @pytest.mark.parametrize('name', COUNTERFACTUAL_RUNS)
 def test_plot_counterfactual_is_the_class_counterfactual(name, script_run, class_run, data_paths):
     # --plot_counterfactual in PIANO mode: the latent representation of the counterfactual counts is that of the class's
-    # get_counterfactual (marginal covariates, as before) of the validation cells, as counts with their covariates; the
+    # get_counterfactuals (marginal covariates, as before) of the validation cells, as counts with their covariates; the
     # plots are checked in test_script_writes_its_outputs
     configuration = CONFIGURATIONS[RUNS[name][1]]
     folder = run_folder(script_run, name)
     model = class_run(RUNS[name][1])
     adata = valid_adata(data_paths, configuration)
     query = None if is_training_file(configuration) else adata
-    counterfactual = ad.AnnData(X=np.asarray(model.get_counterfactual(query, covariates='marginal')),
+    counterfactual = ad.AnnData(X=np.asarray(model.get_counterfactuals(query, covariates='marginal')),
                                 obs=adata.obs.copy(), var=pd.DataFrame(index=adata.var_names.copy()))
 
     assert_same_latent(script_obsm(folder, 'X__Counterfactual__PIANO'), model.get_latent_representation(counterfactual))

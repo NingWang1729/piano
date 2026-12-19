@@ -236,7 +236,7 @@ def make_query(stratify_column_state, memory_mode, tmp_path):
     return query
 
 
-@pytest.mark.parametrize('query', ['get_latent_representation', 'get_counterfactual'])
+@pytest.mark.parametrize('query', ['get_latent_representation', 'get_counterfactuals'])
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 @pytest.mark.parametrize('stratify_column_state', ['missing', 'nan'])
 def test_query_without_stratify_column(stratified_model, query, memory_mode, stratify_column_state, tmp_path):

@@ -56,11 +56,11 @@ def get_latent_representation(model, adata, **kwargs):
     return model.get_latent_representation(adata, **kwargs)
 
 
-def get_counterfactual(model, adata, **kwargs):
-    return model.get_counterfactual(adata, **kwargs)
+def get_counterfactuals(model, adata, **kwargs):
+    return model.get_counterfactuals(adata, **kwargs)
 
 
-QUERIES = [get_latent_representation, get_counterfactual]
+QUERIES = [get_latent_representation, get_counterfactuals]
 
 
 # ---------------------------------------------------------------------------

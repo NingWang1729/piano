@@ -84,7 +84,7 @@ def record_inference(monkeypatch, model):
 
 def run_inference(model, adata=None):
     model.get_latent_representation(adata)
-    model.get_counterfactual(adata)
+    model.get_counterfactuals(adata)
 
 
 @pytest.fixture(autouse=True)
@@ -146,7 +146,7 @@ def test_caller_precision_is_restored_after_errors(monkeypatch):
 
     monkeypatch.setattr(model.module, 'get_latent_representation', failing_pass)
     monkeypatch.setattr(model.module, 'get_counterfactuals', failing_pass)
-    for get in [model.get_latent_representation, model.get_counterfactual]:
+    for get in [model.get_latent_representation, model.get_counterfactuals]:
         with pytest.raises(RuntimeError, match='model pass failed'):
             get()
         assert torch.get_float32_matmul_precision() == 'medium'

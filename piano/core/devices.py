@@ -43,7 +43,7 @@ piano distinguishes four memory modes, each passed on to the next:
   memory mode. TrainingData holds it (set_training_memory_mode) and keeps the training dataset it builds
   in it; once that dataset is kept, the training memory mode cannot change.
 - The inference memory mode (piano.core.inference.inference_memory_mode): the memory mode one call of
-  get_latent_representation or get_counterfactual reads its cells with: the call's memory_mode, or the training memory
+  get_latent_representation or get_counterfactuals reads its cells with: the call's memory_mode, or the training memory
   mode for None. It may differ from the training memory mode; the kept training dataset is reused only when they are
   the same.
 """

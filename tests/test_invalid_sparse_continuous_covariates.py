@@ -174,7 +174,7 @@ def make_dose_nan(adata):
 
 QUERY_METHODS = {
     'latent': lambda model, query: model.get_latent_representation(adata=query),
-    'counterfactual': lambda model, query: model.get_counterfactual(adata=query, covariates='marginal'),
+    'counterfactual': lambda model, query: model.get_counterfactuals(adata=query, covariates='marginal'),
 }
 
 
@@ -228,7 +228,7 @@ def test_valid_query_gives_finite_results(trained_model):
     # Coverage: a query with finite sparse continuous covariates passes the checks
     query = make_adata(seed=2)
     assert np.isfinite(trained_model.get_latent_representation(adata=query)).all()
-    assert np.isfinite(trained_model.get_counterfactual(adata=query, covariates='marginal')).all()
+    assert np.isfinite(trained_model.get_counterfactuals(adata=query, covariates='marginal')).all()
 
 
 def test_valid_query_with_unseen_category_passes_the_checks(trained_model):
@@ -239,4 +239,4 @@ def test_valid_query_with_unseen_category_passes_the_checks(trained_model):
     with pytest.warns(UserWarning, match='not seen in training'):
         assert np.isfinite(trained_model.get_latent_representation(adata=query)).all()
     with pytest.warns(UserWarning, match='not seen in training'):
-        assert np.isfinite(trained_model.get_counterfactual(adata=query, covariates={'drug': {}})).all()
+        assert np.isfinite(trained_model.get_counterfactuals(adata=query, covariates={'drug': {}})).all()

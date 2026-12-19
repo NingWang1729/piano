@@ -251,8 +251,8 @@ def test_one_element_array_holding_marginal_is_the_label_marginal(inference):
 def test_counterfactual_takes_labels_as_a_numpy_array():
     # End to end: the same counts as the list of the same labels
     model = make_model('piano')
-    np.testing.assert_array_equal(model.get_counterfactual(covariates={'tissue': np.array(['x', 'y'])}),
-                                  model.get_counterfactual(covariates={'tissue': ['x', 'y']}))
+    np.testing.assert_array_equal(model.get_counterfactuals(covariates={'tissue': np.array(['x', 'y'])}),
+                                  model.get_counterfactuals(covariates={'tissue': ['x', 'y']}))
 
 
 def test_canonical_counterfactual_covariates_list_the_categorical_labels(inference):
@@ -270,7 +270,7 @@ def test_canonical_counterfactual_covariates_list_the_categorical_labels(inferen
 def test_counterfactual_with_a_0d_array_label_raises_a_value_error():
     # Behavior change: a 0-dimensional array used to raise a bare TypeError ('iteration over a 0-d array')
     model = make_model('piano')
-    message = raised_message(lambda: model.get_counterfactual(covariates={'tissue': np.array('x')}))
+    message = raised_message(lambda: model.get_counterfactuals(covariates={'tissue': np.array('x')}))
     assert message == (
         "Categorical covariate 'tissue' got a 0-dimensional array (array('x', dtype='<U1')): pass the label itself, "
         "e.g. value.item(), or a list of labels"
@@ -347,7 +347,7 @@ def test_counterfactual_with_empty_values_raises_a_value_error():
     # The training cells and valid settings, so nothing else raises (the code before this check failed an assert in
     # the encoder, after the dataset was built)
     model = make_model('piano', categorical_covariate_keys=['cls'], continuous_covariate_keys=None)
-    message = raised_message(lambda: model.get_counterfactual(covariates={'cls': []}))
+    message = raised_message(lambda: model.get_counterfactuals(covariates={'cls': []}))
     assert message == empty_values_error('[]')
 
 
@@ -357,13 +357,13 @@ def test_counterfactual_with_empty_values_raises_before_reading_data():
     model = make_model('piano', categorical_covariate_keys=['cls'], continuous_covariate_keys=['age'])
     query = make_adata()
     del query.obs['age']
-    message = raised_message(lambda: model.get_counterfactual(query, covariates={'cls': []}, mc_samples=-1))
+    message = raised_message(lambda: model.get_counterfactuals(query, covariates={'cls': []}, mc_samples=-1))
     assert message == empty_values_error('[]')
 
 
 def test_counterfactual_checks_covariates_before_mc_samples():
     model = make_model('piano', categorical_covariate_keys=['cls'], continuous_covariate_keys=None)
-    message = raised_message(lambda: model.get_counterfactual(covariates='bad', mc_samples=-1))
+    message = raised_message(lambda: model.get_counterfactuals(covariates='bad', mc_samples=-1))
     assert message == "covariates must be 'marginal', None or a dict mapping covariate keys to values, got 'bad'"
 
 
@@ -538,7 +538,7 @@ def test_counterfactual_counts_equal_the_model_classes(settings, covariates, mc_
     config = model_config(model)
     # The same draws for mc_samples > 0: the global generator is seeded before each call
     torch.manual_seed(0)
-    expected = model.get_counterfactual(make_adata(), covariates=covariates, batch_size=3, mc_samples=mc_samples)
+    expected = model.get_counterfactuals(make_adata(), covariates=covariates, batch_size=3, mc_samples=mc_samples)
     mask, values = None, None  # A reconstruction decodes the cells' own covariates
     if covariates is not None:
         mask, values = inference.counterfactual_mask_and_values(covariates, model_encodings(config))
@@ -548,15 +548,15 @@ def test_counterfactual_counts_equal_the_model_classes(settings, covariates, mc_
     assert counts.shape == (8, len(GENES))
     np.testing.assert_array_equal(counts, expected)
 
-@pytest.mark.parametrize('name, precision, method, network_method', [
-    ('piano', 'highest', 'get_latent_representation', 'get_latent_representation'),
-    ('piano', 'high', 'get_latent_representation', 'get_latent_representation'),
-    ('piano', 'highest', 'get_counterfactual', 'get_counterfactuals'),
-    ('piano', 'high', 'get_counterfactual', 'get_counterfactuals'),
-    ('scvi', 'highest', 'get_latent_representation', 'get_latent_representation'),
-    ('scvi-exact', 'highest', 'get_latent_representation', 'get_latent_representation'),
+@pytest.mark.parametrize('name, precision, method', [
+    ('piano', 'highest', 'get_latent_representation'),
+    ('piano', 'high', 'get_latent_representation'),
+    ('piano', 'highest', 'get_counterfactuals'),
+    ('piano', 'high', 'get_counterfactuals'),
+    ('scvi', 'highest', 'get_latent_representation'),
+    ('scvi-exact', 'highest', 'get_latent_representation'),
 ])
-def test_inference_settings_during_and_after_prediction(name, precision, method, network_method, monkeypatch,
+def test_inference_settings_during_and_after_prediction(name, precision, method, monkeypatch,
                                                         caller_settings):
     model = make_model(name, matmul_precision=precision)
     observed = []
@@ -565,7 +565,7 @@ def test_inference_settings_during_and_after_prediction(name, precision, method,
         observed.append((torch.get_float32_matmul_precision(), torch.backends.cudnn.benchmark))
         return np.zeros((1, 1), dtype=np.float32)
 
-    monkeypatch.setattr(model.module, network_method, record_settings)
+    monkeypatch.setattr(model.module, method, record_settings)
     getattr(model, method)()
     assert observed == [(precision, name == 'scvi-exact')]
     assert torch.get_float32_matmul_precision() == caller_settings['matmul_precision']

@@ -95,7 +95,7 @@ def test_single_zero_cell_training_adata_raises_at_creation(memory_mode, tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# Query: a zero-cell AnnData raises in get_latent_representation and get_counterfactual, before any dataset is built
+# Query: a zero-cell AnnData raises in get_latent_representation and get_counterfactuals, before any dataset is built
 # ---------------------------------------------------------------------------
 @pytest.fixture(scope='module')
 def model():
@@ -114,11 +114,11 @@ def get_latent_representation(model, adata, **kwargs):
     return model.get_latent_representation(adata, **kwargs)
 
 
-def get_counterfactual(model, adata, **kwargs):
-    return model.get_counterfactual(adata, covariates='marginal', **kwargs)
+def get_counterfactuals(model, adata, **kwargs):
+    return model.get_counterfactuals(adata, covariates='marginal', **kwargs)
 
 
-QUERIES = [get_latent_representation, get_counterfactual]
+QUERIES = [get_latent_representation, get_counterfactuals]
 
 
 @pytest.mark.parametrize('query', QUERIES)

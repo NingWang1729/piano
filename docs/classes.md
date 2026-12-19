@@ -31,7 +31,7 @@ latents = embed(model.module, loader)
 
 `network.posterior(counts)` takes just the gene counts.
 Counterfactual inference is optional. On both PIANO variants, `network.get_counterfactuals(loader)` reconstructs
-counts. Pass `mask` and `counterfactuals` to replace encoded covariates, or use `model.get_counterfactual` with
+counts. Pass `mask` and `counterfactuals` to replace encoded covariates, or use `model.get_counterfactuals` with
 named covariates and AnnData. Both scVI variants raise `NotImplementedError` on the network call.
 
 - `EtudeKsiPsi`: PIANO's default negative binomial parameterization (`parameterization='ksi-psi'`).
@@ -92,7 +92,7 @@ flowchart TD
   T --> P["training plans (internal): PianoTrainingPlan,<br/>ScviTrainingPlan, ExactScviTrainingPlan"]
   P --> N
   R --> D
-  M -->|"get_latent_representation(), get_counterfactual()"| N
+  M -->|"get_latent_representation(), get_counterfactuals()"| N
   M -->|"prepare loader"| I["inference (internal)"]
   I -->|"query datasets"| D
   M -->|"save(), load(), load_weights()"| FS["files: settings, weights, history and training state"]

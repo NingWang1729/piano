@@ -80,12 +80,12 @@ def num_workers_warnings(record):
 
 
 def get_inference(model, function, adata, memory_mode=None):
-    """Call get_latent_representation or get_counterfactual on adata (training data if None) and check the result's shape."""
+    """Call get_latent_representation or get_counterfactuals on adata (training data if None) and check the result's shape."""
     if function == 'latent':
         result = model.get_latent_representation(adata, memory_mode=memory_mode)
         assert result.shape == (N_CELLS, N_LATENT)
     else:
-        result = model.get_counterfactual(adata, memory_mode=memory_mode)
+        result = model.get_counterfactuals(adata, memory_mode=memory_mode)
         assert result.shape == (N_CELLS, N_GENES)
     return result
 

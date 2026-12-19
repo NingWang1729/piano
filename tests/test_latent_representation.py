@@ -52,16 +52,16 @@ def model_by_parameterization(request):
 
 def test_counterfactuals_decode_the_posterior_mean_by_default(model_by_parameterization):
     # Previously counterfactuals were decoded from one random posterior draw, so two calls differed
-    first, second = model_by_parameterization.get_counterfactual(), model_by_parameterization.get_counterfactual()
+    first, second = model_by_parameterization.get_counterfactuals(), model_by_parameterization.get_counterfactuals()
     assert np.array_equal(first, second)
 
 
 def test_counterfactuals_from_posterior_draws_on_request(model_by_parameterization):
     # mc_samples=1 decodes one draw (reproducible with the same seed); many draws average towards the posterior mean's decoding
-    mean = model_by_parameterization.get_counterfactual()
+    mean = model_by_parameterization.get_counterfactuals()
     torch.manual_seed(0)
-    one_draw = model_by_parameterization.get_counterfactual(mc_samples=1)
+    one_draw = model_by_parameterization.get_counterfactuals(mc_samples=1)
     torch.manual_seed(0)
-    assert np.array_equal(one_draw, model_by_parameterization.get_counterfactual(mc_samples=1))
+    assert np.array_equal(one_draw, model_by_parameterization.get_counterfactuals(mc_samples=1))
     assert not np.allclose(one_draw, mean)
-    assert np.isfinite(model_by_parameterization.get_counterfactual(mc_samples=20)).all()
+    assert np.isfinite(model_by_parameterization.get_counterfactuals(mc_samples=20)).all()

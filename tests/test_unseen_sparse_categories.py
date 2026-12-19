@@ -262,21 +262,21 @@ def test_latent_representation_query_without_category_column_raises(model):
 
 
 # ---------------------------------------------------------------------------
-# get_counterfactual raises when the cells' own unseen category would be decoded, and warns when it is replaced
+# get_counterfactuals raises when the cells' own unseen category would be decoded, and warns when it is replaced
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('covariates', [None, 'marginal', {'batch': 'a'}], ids=['reconstruction', 'marginal', 'batch'])
 def test_counterfactual_using_unseen_category_raises(model, covariates):
     # 'marginal' averages the categorical covariates only and keeps each cell's own sparse covariate, so it raises too
-    message = raised_unseen_error(model.get_counterfactual, make_query(), covariates=covariates)
+    message = raised_unseen_error(model.get_counterfactuals, make_query(), covariates=covariates)
     assert_names_unseen(message, 'drug', [("'C'", 30)])
     assert "{'drug': {}}" in message  # The fix: replace the covariate
-    assert 'latent' not in message  # Wording that fits get_counterfactual (design review)
+    assert 'latent' not in message  # Wording that fits get_counterfactuals (design review)
 
 
 def test_counterfactual_default_covariates_raise(model):
     # Mostly repeats test_counterfactual_using_unseen_category_raises[marginal]; kept to check that the default call,
     # whose covariates are still 'marginal', now raises for such queries
-    message = raised_unseen_error(model.get_counterfactual, make_query())
+    message = raised_unseen_error(model.get_counterfactuals, make_query())
     assert_names_unseen(message, 'drug', [("'C'", 30)])
 
 
@@ -285,13 +285,13 @@ def test_counterfactual_raises_only_for_kept_columns(model_two_sparse):
     query = make_query(unseen=(('C', 30),), perturbed_genes=('X', 'Y'))
     query.obs['gene'] = query.obs['gene'].astype(object)
     query.obs.iloc[:40, query.obs.columns.get_loc('gene')] = 'Z'
-    message = raised_unseen_error(model_two_sparse.get_counterfactual, query, covariates={'drug': {'A': 1.0}})
+    message = raised_unseen_error(model_two_sparse.get_counterfactuals, query, covariates={'drug': {'A': 1.0}})
     assert_names_unseen(message, 'gene', [("'Z'", 40)])
     assert "'drug'" not in message
 
     # Replacing both only warns, once per column
     counts, messages = unseen_warnings(
-        model_two_sparse.get_counterfactual, query, covariates={'drug': {'A': 1.0}, 'gene': {}},
+        model_two_sparse.get_counterfactuals, query, covariates={'drug': {'A': 1.0}, 'gene': {}},
     )
     assert len(messages) == 2
     assert counts.shape == (N_CELLS, N_GENES)
@@ -299,7 +299,7 @@ def test_counterfactual_raises_only_for_kept_columns(model_two_sparse):
 
 @pytest.mark.parametrize('replacement', [{'A': 1.0}, {}, None], ids=['value', 'empty', 'none'])
 def test_counterfactual_replacing_unseen_category_warns(model, replacement):
-    counts, messages = unseen_warnings(model.get_counterfactual, make_query(), covariates={'drug': replacement})
+    counts, messages = unseen_warnings(model.get_counterfactuals, make_query(), covariates={'drug': replacement})
     assert len(messages) == 1
     assert_names_unseen(messages[0], 'drug', [("'C'", 30)])
     assert_replaced_wording(messages[0])
@@ -310,7 +310,7 @@ def test_counterfactual_replacing_unseen_category_warns(model, replacement):
 def test_reconstruction_of_seen_categories_does_not_warn(model, query):
     # Coverage (passes on master): reconstructions of the training data or of seen categories neither raise nor warn
     adata = make_adata(seed=1) if query else None
-    counts, messages = unseen_warnings(model.get_counterfactual, adata, covariates=None)
+    counts, messages = unseen_warnings(model.get_counterfactuals, adata, covariates=None)
     assert messages == []
     assert counts.shape == (N_CELLS, N_GENES)
 
@@ -318,4 +318,4 @@ def test_reconstruction_of_seen_categories_does_not_warn(model, query):
 def test_counterfactual_in_other_modes_still_refuses_sparse_covariates(model):
     # Coverage: outside SparseCPU the memory-mode check refuses the sparse covariates first
     with pytest.raises(ValueError, match="only memory_mode='SparseCPU' reads"):
-        model.get_counterfactual(make_query(), covariates=None, memory_mode='CPU')
+        model.get_counterfactuals(make_query(), covariates=None, memory_mode='CPU')

@@ -171,7 +171,7 @@ def test_cli_embedding_backends(tmp_path, backend):
         model = piano.model.PIANO.return_value
         counts = read_h5ad(sys.argv[2])
         model.get_latent_representation.side_effect = [np.full((counts.n_obs, 3), i) for i in (1, 2)]
-        model.get_counterfactual.return_value = np.random.default_rng(0).random(counts.shape)
+        model.get_counterfactuals.return_value = np.random.default_rng(0).random(counts.shape)
 
         plots = []
 

@@ -94,7 +94,7 @@ training. On a GPU it can use workers for `SparseCPU` and `backed` when enough C
 - `get_latent_representation()` returns posterior means. Set `mc_samples=1` for one draw per cell
   or use a larger integer to average that many draws.
   The default inference batch size is 4,096 cells, or 128 for exact SCVI.
-- `PIANO.get_counterfactual()` uses marginal covariates and decodes the posterior mean.
+- `PIANO.get_counterfactuals()` uses marginal covariates and decodes the posterior mean.
   Its default batch size is 4,096. Both inference methods use the model's memory mode by default.
 - `save()` leaves out the AnnData and refuses to overwrite an existing save by default.
   Pass `save_anndata=True` to include the data. Otherwise provide `adata` when loading

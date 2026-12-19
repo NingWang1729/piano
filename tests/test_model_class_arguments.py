@@ -944,10 +944,10 @@ def test_latent_batch_size_takes_none_and_positive_integers(batch_size):
 ])
 def test_counterfactual_batch_size_that_is_no_positive_integer_raises(batch_size, message):
     with pytest.raises(ValueError, match=message):
-        make_piano_model().get_counterfactual(batch_size=batch_size)
+        make_piano_model().get_counterfactuals(batch_size=batch_size)
 
 
 def test_counterfactual_batch_size_none_gives_the_default_counts():
     # None means the mode's default inference minibatch size, as in get_latent_representation
     model = make_piano_model()
-    np.testing.assert_array_equal(model.get_counterfactual(batch_size=None), model.get_counterfactual())
+    np.testing.assert_array_equal(model.get_counterfactuals(batch_size=None), model.get_counterfactuals())

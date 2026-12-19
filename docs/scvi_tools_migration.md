@@ -149,11 +149,11 @@ stated otherwise. The docstrings of `SCVI` and `SCVI.train` list the supported a
 | `module` (the torch network, live) | yes | yes |
 | `best_epoch` (PIANO extension) | the epoch of `model_best.pt` (None without `checkpoint_epochs`) | the epoch of the final weights |
 | `settings` (PIANO extension: the model's settings, read-only, by piano's names, as saves store them) | yes | yes; batch as the first categorical covariate key |
-| `get_latent_representation(memory_mode=...)`, `get_counterfactual(memory_mode=...)` (PIANO extension, note 5) | yes (latents) | yes |
+| `get_latent_representation(memory_mode=...)`, `get_counterfactuals(memory_mode=...)` (PIANO extension, note 5) | yes (latents) | yes |
 | `load_weights(path, accelerator, device)` (PIANO extension, note 6) | yes | yes |
 | `save`, `load` | yes; folders saved by scvi-tools raise | the same |
-| `get_normalized_expression` | not yet | raises, pointing to `get_counterfactual` |
-| `get_counterfactual` (PIANO's own) | no | batch-corrected or counterfactual expected counts |
+| `get_normalized_expression` | not yet | raises, pointing to `get_counterfactuals` |
+| `get_counterfactuals` (PIANO's own) | no | batch-corrected or counterfactual expected counts |
 | other methods (e.g. `differential_expression`, `get_elbo`, `to_device`) | not available | not available |
 
 Notes:

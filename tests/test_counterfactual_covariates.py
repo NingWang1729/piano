@@ -73,7 +73,7 @@ def model():
 
 def encode(covariates):
     """
-    Return the (mask, values) get_counterfactual uses in place of the cells' covariates (piano.core.inference).
+    Return the (mask, values) get_counterfactuals uses in place of the cells' covariates (piano.core.inference).
 
     The encodings are the core encoder's of make_adata(), as training builds them.
     """
@@ -124,11 +124,11 @@ def test_unlabeled_counterfactual_matches_unlabeled_cells(model):
     unlabeled_adata.obs['batch'] = 'Unknown'
 
     torch.manual_seed(0)  # The latent is sampled, so draw the same samples in each call
-    counterfactual = model.get_counterfactual(adata, covariates={'batch': 'Unknown'})
+    counterfactual = model.get_counterfactuals(adata, covariates={'batch': 'Unknown'})
     torch.manual_seed(0)
-    reconstruction = model.get_counterfactual(unlabeled_adata, covariates=None)
+    reconstruction = model.get_counterfactuals(unlabeled_adata, covariates=None)
     torch.manual_seed(0)
-    last_batch = model.get_counterfactual(adata, covariates={'batch': 'c'})
+    last_batch = model.get_counterfactuals(adata, covariates={'batch': 'c'})
 
     np.testing.assert_allclose(counterfactual, reconstruction, rtol=1e-6)
     assert not np.allclose(counterfactual, last_batch)
@@ -138,23 +138,23 @@ def test_unlabeled_counterfactual_matches_unlabeled_cells(model):
 def test_invalid_covariates_option_raises(model, covariates):
     # These used to return a reconstruction, as if covariates=None
     with pytest.raises(ValueError, match="covariates must be 'marginal', None or a dict"):
-        model.get_counterfactual(covariates=covariates)
+        model.get_counterfactuals(covariates=covariates)
 
 
 def test_unknown_covariate_key_raises(model):
     # Unknown keys used to be ignored, giving the original covariates
     message = "Unknown covariate keys ['batchh'] in covariates; valid keys are ['batch', 'age', 'drug']"
     with pytest.raises(ValueError, match=re.escape(message)):
-        model.get_counterfactual(covariates={'batchh': 'a'})
+        model.get_counterfactuals(covariates={'batchh': 'a'})
 
 
 def test_sparse_value_column_key_raises(model):
     # The value column of a sparse continuous covariate used to be ignored; values go under the category column
     with pytest.raises(ValueError, match="'dose' is the value column of sparse continuous covariate 'drug'"):
-        model.get_counterfactual(covariates={'dose': 0.5})
+        model.get_counterfactuals(covariates={'dose': 0.5})
 
 
 def test_valid_covariates_still_work(model):
     covariates = {'batch': ['a', 'b'], 'age': 0.0, 'drug': {'A': 0.5}}
     for option in ['marginal', None, {}, covariates]:
-        assert model.get_counterfactual(covariates=option).shape == (N_CELLS, N_GENES)
+        assert model.get_counterfactuals(covariates=option).shape == (N_CELLS, N_GENES)

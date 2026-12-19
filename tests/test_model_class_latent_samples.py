@@ -86,9 +86,9 @@ def test_bad_mc_samples_raise_in_latents(model, mc_samples):
 @pytest.mark.parametrize('mc_samples', [-1, True, 2.0])
 def test_bad_mc_samples_raise_in_counterfactuals(model, mc_samples):
     if not isinstance(model, piano.model.PIANO):
-        pytest.skip('piano.model.SCVI has no get_counterfactual')
+        pytest.skip('piano.model.SCVI has no get_counterfactuals')
     with pytest.raises(ValueError, match='mc_samples must be 0'):
-        model.get_counterfactual(mc_samples=mc_samples)
+        model.get_counterfactuals(mc_samples=mc_samples)
 
 def test_numpy_integers_are_numbers_of_draws(model):
     np.testing.assert_array_equal(seeded_latent(model, mc_samples=np.int64(3)),

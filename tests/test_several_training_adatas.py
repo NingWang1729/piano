@@ -86,9 +86,9 @@ def test_latents_of_all_training_adatas(model, memory_mode):
 @pytest.mark.parametrize('memory_mode', MEMORY_MODES)
 def test_counterfactuals_of_all_training_adatas(model, memory_mode):
     # Previously memory modes other than the training mode gave only the first AnnData's 200 cells
-    counterfactuals = model.get_counterfactual(memory_mode=memory_mode)
+    counterfactuals = model.get_counterfactuals(memory_mode=memory_mode)
     assert counterfactuals.shape == (sum(N_CELLS), N_GENES)
-    assert np.allclose(counterfactuals, model.get_counterfactual(), rtol=1e-4, atol=1e-5)
+    assert np.allclose(counterfactuals, model.get_counterfactuals(), rtol=1e-4, atol=1e-5)
 
 
 def test_rows_follow_training_order(model):

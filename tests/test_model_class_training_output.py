@@ -273,7 +273,7 @@ def test_only_train_prints_and_only_its_epoch_lines(name, tmp_path, capfd, resto
     model = make_model(name, deterministic=True)
     model.get_latent_representation()
     if name == 'PIANO':
-        model.get_counterfactual()
+        model.get_counterfactuals()
     model.save(str(tmp_path / 'model'))
     loaded = model_class(name).load(str(tmp_path / 'model'), adata=make_adata(), accelerator='cpu')
     loaded.get_latent_representation()

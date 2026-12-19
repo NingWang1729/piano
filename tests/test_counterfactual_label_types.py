@@ -68,7 +68,7 @@ def model():
 
 def encode(covariates):
     """
-    Return the (mask, values) get_counterfactual uses in place of the cells' covariates (piano.core.inference).
+    Return the (mask, values) get_counterfactuals uses in place of the cells' covariates (piano.core.inference).
 
     The encodings are the core encoder's of make_adata(), as training builds them.
     """
@@ -105,9 +105,9 @@ def test_non_string_values_match_labels(covariates, string_covariates):
     assert_same_encoding(covariates, string_covariates)
 
 
-def test_non_string_values_in_get_counterfactual(model):
+def test_non_string_values_in_get_counterfactuals(model):
     # The public entry point accepts the same values
-    counterfactual = model.get_counterfactual(covariates={'donor': 20, 'level': [0.5, 1.0], 'treated': True})
+    counterfactual = model.get_counterfactuals(covariates={'donor': 20, 'level': [0.5, 1.0], 'treated': True})
     assert counterfactual.shape == (N_CELLS, N_GENES)
 
 
@@ -139,7 +139,7 @@ def test_string_values_marginal_and_unlabeled_unchanged(model):
     counterfactuals = encode({'donor': 'Unknown'})[1]
     np.testing.assert_array_equal(counterfactuals[:len(DONORS)], [0, 0, 0])
 
-    assert model.get_counterfactual(covariates='marginal').shape == (N_CELLS, N_GENES)
+    assert model.get_counterfactuals(covariates='marginal').shape == (N_CELLS, N_GENES)
 
 
 @pytest.mark.parametrize('value', [np.nan, None, pd.NA, ['10', np.nan], [None, 20]],
@@ -148,5 +148,5 @@ def test_missing_value_raises_with_unlabeled_value(model, value):
     # Missing values are not labels: to mean 'no label', the user passes the unlabeled value. Previously np.nan and None
     # raised "Invalid value 'nan'" or "'None'" without naming the unlabeled value, and pd.NA a bare TypeError
     with pytest.raises(ValueError, match="'donor'") as error:
-        model.get_counterfactual(covariates={'donor': value})
+        model.get_counterfactuals(covariates={'donor': value})
     assert "'Unknown'" in str(error.value), str(error.value)

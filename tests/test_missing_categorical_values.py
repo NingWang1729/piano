@@ -234,7 +234,7 @@ def test_literal_missing_value_strings_stay_categories():
 
 # ---------------------------------------------------------------------------
 # Missing values warn once per column, with the number of cells: training data at model creation, query data in
-# get_latent_representation and get_counterfactual. The warnings read only obs, so one memory mode is enough
+# get_latent_representation and get_counterfactuals. The warnings read only obs, so one memory mode is enough
 # ---------------------------------------------------------------------------
 def assert_warns_once(caught, column, index, n_missing):
     # One warning for the column, with its number of missing cells and the fix, pointing at the user's call (this file)
@@ -286,12 +286,12 @@ def test_training_with_missing_values_runs_end_to_end(trained_model):
         query = make_adata({'batch': MISSING_KINDS['object_none_and_nan'], 'donor': LABELED}, seed=2)
         assert np.isfinite(trained_model.get_latent_representation()).all()
         assert np.isfinite(trained_model.get_latent_representation(query)).all()
-        assert np.isfinite(trained_model.get_counterfactual(query, covariates=None)).all()
+        assert np.isfinite(trained_model.get_counterfactuals(query, covariates=None)).all()
 
 
 QUERY_METHODS = {
     'latent': lambda model, query: model.get_latent_representation(adata=query),
-    'counterfactual': lambda model, query: model.get_counterfactual(adata=query, covariates='marginal'),
+    'counterfactual': lambda model, query: model.get_counterfactuals(adata=query, covariates='marginal'),
 }
 
 
