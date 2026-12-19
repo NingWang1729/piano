@@ -370,3 +370,10 @@ def test_etude_module_api():
         latents = module.get_latent_representation([batch[:2], batch[2:]])
         assert latents.shape == (3, 2)
         assert np.isfinite(latents).all()
+
+@pytest.mark.parametrize('network', [EtudeSCVI, ExactEtudeSCVI])
+def test_scvi_counterfactuals_are_unsupported(network):
+    module = network(input_size=4, n_batch=1, n_hidden=8, latent_size=2)
+    with pytest.raises(NotImplementedError, match='counterfactual') as error:
+        module.get_counterfactuals([], mask=[0], counterfactuals=[1], mc_samples=2)
+    assert network.__name__ in str(error.value)

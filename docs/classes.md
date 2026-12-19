@@ -16,8 +16,9 @@ Each model exposes its PyTorch network as `model.module`. The networks in `piano
 base class `Etude`. A model handles AnnData, training, and saved state. A module works with tensors.
 For example, `model.train(max_epochs=10)` fits the model and `model.module.eval()` switches the network to evaluation mode.
 
-Use the same inference call with any network. Each batch contains gene counts followed by encoded covariates
-in the order the network expects.
+For AnnData, use `model.get_latent_representation(adata)`. If you already have a loader of tensors, you can
+call any network directly. Each batch contains gene counts followed by encoded covariates in the order the
+network expects.
 
 ```python
 from piano.nn import Etude
@@ -28,8 +29,10 @@ def embed(network: Etude, loader):
 latents = embed(model.module, loader)
 ```
 
-`network.posterior(counts)` takes just the gene counts. Both PIANO variants also provide
-`get_counterfactuals` for reconstruction and covariate replacement.
+`network.posterior(counts)` takes just the gene counts.
+Counterfactual inference is optional. On both PIANO variants, `network.get_counterfactuals(loader)` reconstructs
+counts. Pass `mask` and `counterfactuals` to replace encoded covariates, or use `model.get_counterfactual` with
+named covariates and AnnData. Both scVI variants raise `NotImplementedError` on the network call.
 
 - `EtudeKsiPsi`: PIANO's default negative binomial parameterization (`parameterization='ksi-psi'`).
 - `EtudeMuTheta`: PIANO with mean and inverse dispersion (`parameterization='mu-theta'`).

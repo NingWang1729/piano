@@ -11,6 +11,7 @@ All notable changes to PIANO are listed here, newest first, in the style of
   and top-level network exports have been removed. Replace `piano.Etude(...)` with `piano.nn.EtudeKsiPsi(...)`.
   Use the abstract `piano.nn.Etude` for type checks across all four networks. The public model classes
   remain `piano.model.PIANO` and `piano.model.SCVI`.
+- All networks expose `get_counterfactuals`. The two scVI networks raise `NotImplementedError` when called.
 
 ## [0.3.1] - 2026-12-18
 
