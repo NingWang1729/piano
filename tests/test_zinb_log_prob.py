@@ -20,12 +20,12 @@ import pytest
 import torch
 from pyro.distributions import ZeroInflatedNegativeBinomial
 
-from piano.models.base_models import Etude, EtudeMuTheta
+from piano.nn import EtudeKsiPsi, EtudeMuTheta
 
 N_CELLS = 32
 N_GENES = 64
 N_COVARIATE_DIMS = 3  # One categorical covariate with 3 one-hot columns
-MODEL_CLASSES = {'ksi-psi': Etude, 'mu-theta': EtudeMuTheta}
+MODEL_CLASSES = {'ksi-psi': EtudeKsiPsi, 'mu-theta': EtudeMuTheta}
 
 # pyro stays the reference for the ZINB log-likelihood. The plain-torch helper copies pyro's ops in the same
 # order, so it was bit-identical in eager mode in a one-off check, but only a close result is required: these
@@ -130,7 +130,7 @@ def typical_inputs(seed=2):
 @pytest.mark.parametrize('adversarial', [True, False], ids=['adversarial', 'no_adversarial'])
 @pytest.mark.parametrize('parameterization', ['ksi-psi', 'mu-theta'])
 def test_zinb_forward_has_no_graph_breaks(parameterization, adversarial):
-    # Building pyro's distribution on every forward broke the graph 4 times (Etude) or 5 times (EtudeMuTheta); NB has 0
+    # Building pyro's distribution on every forward broke the graph 4 times (EtudeKsiPsi) or 5 times (EtudeMuTheta); NB has 0
     model = make_model(parameterization, adversarial)
     torch._dynamo.reset()
     try:
@@ -146,7 +146,7 @@ def test_zinb_forward_has_no_graph_breaks(parameterization, adversarial):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('inputs', [typical_inputs, extreme_inputs], ids=['typical', 'extreme'])
 def test_zinb_log_prob_matches_pyro(inputs):
-    from piano.models.base_models import _zinb_log_prob  # Inside the test, so that only this test fails without it
+    from piano.nn._piano import _zinb_log_prob  # Inside the test, so that only this test fails without it
 
     total_count, logits, gate_logits, x = inputs()
     expected, expected_gradients = log_prob_and_gradients(pyro_log_prob, total_count, logits, gate_logits, x)

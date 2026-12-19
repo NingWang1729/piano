@@ -18,15 +18,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from typing import Literal
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
 from torch.distributions import NegativeBinomial, Normal
 from torch.distributions.kl import _kl_normal_normal
 
-from piano.models.base_modules import ModuleDevice, grad_reverse
-from piano.utils.data import batch_on_device
+from . import _inference
+from ._base import Etude
 
 
 def _zinb_log_prob(total_count, logits, gate_logits, x):
@@ -49,7 +48,21 @@ def _zinb_log_prob(total_count, logits, gate_logits, x):
     return torch.where(x == 0, zero_log_prob, log_prob_minus_log_gate + log_gate)  # Shape (N, G)
 
 
-class Etude(ModuleDevice, nn.Module):
+class GradReverse(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        return -grad_output, None
+
+def grad_reverse(x):
+    return GradReverse.apply(x)
+
+class _PianoMixin:
+    """Encoder, decoder, and training step shared by the two PIANO parameterizations."""
+
     def __init__(
         self,
 
@@ -119,13 +132,7 @@ class Etude(ModuleDevice, nn.Module):
         self.decoder_recon = nn.Linear(self.n_hidden, self.input_size)
         self.decoder_recon_act = nn.Softmax(dim=-1)
 
-        # Initialize GLM weights
-        self.b_mu = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
-        self.w_mu_gene = nn.Parameter(torch.ones(self.input_size))  # Shape (G)
-        self.w_mu_lib = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
-        self.w_mu_cov = nn.Parameter(torch.zeros(self.n_total_covariate_dims, self.input_size))  # Shape (B, G)
-        self.b_psi = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
-        self.w_psi = nn.Parameter(torch.zeros(self.n_total_covariate_dims, self.input_size))  # Shape (B, G)
+        self._init_glm()
 
         # Numerical stability
         self.max_logit = 20
@@ -161,13 +168,21 @@ class Etude(ModuleDevice, nn.Module):
             self._adversarial_loss = self._zero_adversarial_loss
             self.batch_classifier = None
 
+    def _init_glm(self):
+        self.b_mu = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
+        self.w_mu_gene = nn.Parameter(torch.ones(self.input_size))  # Shape (G)
+        self.w_mu_lib = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
+        self.w_mu_cov = nn.Parameter(torch.zeros(self.n_total_covariate_dims, self.input_size))  # Shape (B, G)
+        self.b_psi = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
+        self.w_psi = nn.Parameter(torch.zeros(self.n_total_covariate_dims, self.input_size))  # Shape (B, G)
+
     def _parse_augmented_matrix(self, x_aug):
         # Extract gene data and covariates from [X_genes; X_covariates]
         x_raw = x_aug[:, :self.input_size]
-        covariates_matrix = x_aug[:, self.input_size:] #.contiguous()
-        categorical_covariates_matrix = x_aug[:, self.input_size:self.input_size + self.n_categorical_covariate_dims] #.contiguous()
+        covariates_matrix = x_aug[:, self.input_size:]
+        categorical_covariates_matrix = x_aug[:, self.input_size:self.input_size + self.n_categorical_covariate_dims]
 
-        # Save library size for to scale decoder softmax output for reconstruction
+        # Scale reconstructed proportions by the cell's library size.
         library = torch.sum(x_raw, dim=1, keepdim=True)  # Shape (N, 1)
 
         return x_raw, covariates_matrix, categorical_covariates_matrix, library
@@ -210,6 +225,100 @@ class Etude(ModuleDevice, nn.Module):
 
         return x_bar, zi_dropout_logits
 
+    def _expected_counts(self, nb_mu, zi_dropout_logits):
+        """
+        Expected counts of the (ZI)NB: the NB mean for NB, and for ZINB the NB mean times one minus the dropout (gate)
+        probability, as pyro's ZeroInflatedNegativeBinomial.mean. sigmoid(-logits) is 1 - sigmoid(logits).
+        """
+        if zi_dropout_logits is None:
+            return nb_mu  # Shape (N, G)
+        return nb_mu * torch.sigmoid(-zi_dropout_logits)  # Shape (N, G)
+
+    def _kld_loss(self, posterior_latent, posterior_dist):
+        prior_dist = Normal(torch.zeros_like(posterior_latent), torch.ones_like(posterior_latent))
+        return _kl_normal_normal(posterior_dist, prior_dist).sum()  # Shape (N, Z)
+
+    def _classifier_loss(self, posterior_latent, categorical_covariates_matrix, nll_loss):
+        z_adv = grad_reverse(posterior_latent)
+        batch_logits = self.batch_classifier(z_adv)
+        return F.binary_cross_entropy_with_logits(batch_logits, categorical_covariates_matrix, reduction='sum')
+
+    @staticmethod
+    def _zero_adversarial_loss(posterior_latent, categorical_covariates_matrix, nll_loss):
+        """Match the reconstruction loss's shape, dtype, and device when there is no classifier."""
+        return torch.zeros_like(nll_loss)
+
+    def forward(self, x_aug):
+        """Compute reconstruction, KL, and adversarial losses from one posterior draw per cell."""
+        counts, covariates, categorical, library = self._parse_augmented_matrix(x_aug)
+        posterior = self._encode_latent(self._prepare_encoder_input(counts))
+        latent = posterior.rsample()
+
+        x_bar, dropout_logits = self._decode_latent(latent, covariates)
+        parameters = self._nb_parameters(x_bar, library, covariates)
+
+        kld_loss = self._kld_loss(latent, posterior)
+        nll_loss = self._nll_loss(*parameters, counts, dropout_logits)
+        adv_loss = self._adversarial_loss(latent, categorical, nll_loss)
+        return {'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss}
+
+    def training_step(self, batch, kld_weight, adv_weight):
+        losses_dict = self.forward(batch)
+        nll_loss, kld_loss, adv_loss = losses_dict['nll'], losses_dict['kld'], losses_dict['adv']
+        elbo_loss = (nll_loss + kld_loss * kld_weight)
+        total_loss = elbo_loss + adv_loss * adv_weight
+        ref_loss = nll_loss + kld_loss + adv_loss
+
+        return {'total': total_loss, 'elbo': elbo_loss, 'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss, 'ref': ref_loss}
+
+    def posterior(self, x):
+        """Encode raw counts as a diagonal Gaussian in latent space."""
+        return self._encode_latent(self._prepare_encoder_input(x))
+
+    def get_batch_counterfactuals(self, x_aug, mask_matrix=None, counterfactuals_matrix=None, mc_samples=0):
+        """Decode expected counts using the original covariates or their masked replacements."""
+        assert not ((mask_matrix is None) ^ (counterfactuals_matrix is None)), f"mask_matrix and covariates_matrix must be both None, or both not None, not {mask_matrix} and {counterfactuals_matrix}, respectively"
+
+        # Parse augmented matrix
+        x_raw, original_covariates_matrix, original_categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
+        x_log_padded = self._prepare_encoder_input(x_raw)
+
+        if mask_matrix is None:
+            covariates_matrix = original_covariates_matrix
+        else:
+            covariates_matrix = original_covariates_matrix * mask_matrix + counterfactuals_matrix
+
+        # Encode data to isotropic Gaussian latent space
+        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
+        # Decode the posterior mean (mc_samples=0), or average the expected counts decoded from mc_samples draws
+        expected_counts_list = []
+        for posterior_latent in _inference.posterior_latents(posterior_dist, mc_samples):
+            x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
+            nb_mu = self._nb_mu(x_bar, library, covariates_matrix)
+            expected_counts_list.append(self._expected_counts(nb_mu, zi_dropout_logits))  # ZINB gate applied per draw
+        expected_counts = torch.mean(torch.stack(expected_counts_list), dim=0)  # Shape (N, G)
+
+        return expected_counts.cpu().numpy()
+
+    def get_counterfactuals(self, dataloader, mask=None, counterfactuals=None, mc_samples=0):
+        """
+        Reconstruct each cell or replace selected covariates before decoding.
+
+        The mask and replacement values broadcast across cells. A retained covariate has mask 1 and value 0.
+        A replaced covariate has mask 0 and its requested value.
+        """
+        assert not ((mask is None) ^ (counterfactuals is None)), f"mask and counterfactuals must be both None, or both not None, not {mask} and {counterfactuals}, respectively"
+        with _inference.evaluation(self):
+            if counterfactuals is not None:
+                mask = torch.as_tensor(mask, dtype=torch.float32, device=self.device)
+                counterfactuals = torch.as_tensor(counterfactuals, dtype=torch.float32, device=self.device)
+            return _inference.predict_in_batches(dataloader, self.device, self.get_batch_counterfactuals,
+                                                 mask_matrix=mask, counterfactuals_matrix=counterfactuals,
+                                                 mc_samples=mc_samples)
+
+class EtudeKsiPsi(_PianoMixin, Etude):
+    """PIANO with the ksi-psi parameterization of the negative binomial distribution."""
+
     def _nb_mu(self, x_bar, library, covariates_matrix):
         return torch.clamp(
             torch.exp(
@@ -245,19 +354,6 @@ class Etude(ModuleDevice, nn.Module):
             max=self.max_ksi_clip,  # Numerical stability
         )  # Shape (N, G)
 
-    def _expected_counts(self, nb_mu, zi_dropout_logits):
-        """
-        Expected counts of the (ZI)NB: the NB mean for NB, and for ZINB the NB mean times one minus the dropout (gate)
-        probability, as pyro's ZeroInflatedNegativeBinomial.mean. sigmoid(-logits) is 1 - sigmoid(logits).
-        """
-        if zi_dropout_logits is None:
-            return nb_mu  # Shape (N, G)
-        return nb_mu * torch.sigmoid(-zi_dropout_logits)  # Shape (N, G)
-
-    def _kld_loss(self, posterior_latent, posterior_dist):
-        prior_dist = Normal(torch.zeros_like(posterior_latent), torch.ones_like(posterior_latent))
-        return _kl_normal_normal(posterior_dist, prior_dist).sum()  # Shape (N, Z)
-
     def _nll_loss_nb(self, nb_ksi, nb_psi, x, zi_dropout_logits=None):
         return -NegativeBinomial(
             total_count=nb_ksi,  # Rate/overdispersion
@@ -269,196 +365,18 @@ class Etude(ModuleDevice, nn.Module):
         # nb_ksi: rate/overdispersion, nb_psi: log-odds
         return -_zinb_log_prob(nb_ksi, nb_psi, zi_dropout_logits, x).sum()
 
-    def _classifier_loss(self, posterior_latent, categorical_covariates_matrix, nll_loss):
-        z_adv = grad_reverse(posterior_latent)
-        batch_logits = self.batch_classifier(z_adv)
-        return F.binary_cross_entropy_with_logits(batch_logits, categorical_covariates_matrix, reduction='sum')
-
-    @staticmethod
-    def _zero_adversarial_loss(posterior_latent, categorical_covariates_matrix, nll_loss):
-        """Match the reconstruction loss's shape, dtype, and device when there is no classifier."""
-        return torch.zeros_like(nll_loss)
-
     def _nb_parameters(self, x_bar, library, covariates_matrix):
         """Return ksi and psi for the negative binomial loss."""
         nb_mu = self._nb_mu(x_bar, library, covariates_matrix)
         nb_psi = self._nb_psi(covariates_matrix)
         return self._nb_ksi(nb_mu, nb_psi), nb_psi
 
-    def forward(self, x_aug):
-        """Compute reconstruction, KL, and adversarial losses from one posterior draw per cell."""
-        counts, covariates, categorical, library = self._parse_augmented_matrix(x_aug)
-        posterior = self._encode_latent(self._prepare_encoder_input(counts))
-        latent = posterior.rsample()
+class EtudeMuTheta(_PianoMixin, Etude):
+    """PIANO with the mean and inverse dispersion parameterization."""
 
-        x_bar, dropout_logits = self._decode_latent(latent, covariates)
-        parameters = self._nb_parameters(x_bar, library, covariates)
-
-        kld_loss = self._kld_loss(latent, posterior)
-        nll_loss = self._nll_loss(*parameters, counts, dropout_logits)
-        adv_loss = self._adversarial_loss(latent, categorical, nll_loss)
-        return {'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss}
-
-    def training_step(self, batch, kld_weight, adv_weight):
-        losses_dict = self.forward(batch)
-        nll_loss, kld_loss, adv_loss = losses_dict['nll'], losses_dict['kld'], losses_dict['adv']
-        elbo_loss = (nll_loss + kld_loss * kld_weight)
-        total_loss = elbo_loss + adv_loss * adv_weight
-        ref_loss = nll_loss + kld_loss + adv_loss
-
-        return {'total': total_loss, 'elbo': elbo_loss, 'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss, 'ref': ref_loss}
-
-    @staticmethod
-    def _posterior_latents(posterior_dist, mc_samples):
-        """
-        Latents to use from each cell's posterior: its mean if mc_samples is 0, else mc_samples random draws.
-
-        The mean is deterministic and keeps each cell's neighbours; a draw moves each cell by about its posterior standard
-        deviation, so neighbourhoods change from call to call. Shape (1 or mc_samples, N, Z).
-        """
-        if mc_samples == 0:
-            return posterior_dist.loc.unsqueeze(0)
-        return posterior_dist.sample([mc_samples])
-
-    def get_batch_latent_representation(self, x_aug, mc_samples=0):
-        # Parse augmented matrix
-        x_raw, covariates_matrix, categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
-        # The posterior mean (mc_samples=0), or the average of mc_samples draws (one draw for mc_samples=1)
-        posterior_latent = torch.mean(self._posterior_latents(posterior_dist, mc_samples), dim=0)  # Shape (N, Z)
-
-        # Return latent space
-        return posterior_latent.cpu().numpy()
-
-    def get_latent_representation(self, dataloader, mc_samples=0):
-        previously_training = self.training
-        self.eval()
-
-        # Sample latent space representations
-        latent_space_representations_list = []
-        with torch.no_grad():
-            for batch in dataloader:
-                batch = batch_on_device(batch, self.device)  # Copies; widens counts sent as stored (on a GPU)
-                posterior_latent = self.get_batch_latent_representation(
-                    batch,
-                    mc_samples=mc_samples,
-                )
-                latent_space_representations_list.append(posterior_latent)
-        latent_space_representations = np.vstack(latent_space_representations_list)
-
-        if previously_training:
-            self.train()
-        return latent_space_representations
-
-    def get_batch_counterfactuals(self, x_aug, mask_matrix=None, counterfactuals_matrix=None, mc_samples=0):
-        """
-        This function applies a mask, which is multiplied with the original covariates to select which original values to keep.
-        The counterfactual covariates matrix is added to the masked original covariates to produce the final covariates matrix.
-        Covariate keys not specified in the covariates_dict are not updated, in which case the original covariate values are used.
-            I.e., covariates_used = original_covariates * mask + counterfactual_covariates * (1 - mask)
-            Note: the current implementation sets counterfactual_covariates that are NOT changed to 0s, so multiplying by (1 - mask) is a no-op.
-            The counterfactuals passed in will only have non-zeros in the columns that are masked out, so it can be directly added without masking.
-        """
-        assert not ((mask_matrix is None) ^ (counterfactuals_matrix is None)), f"mask_matrix and covariates_matrix must be both None, or both not None, not {mask_matrix} and {counterfactuals_matrix}, respectively"
-
-        # Parse augmented matrix
-        x_raw, original_covariates_matrix, original_categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
-
-        if mask_matrix is None:
-            covariates_matrix = original_covariates_matrix   # Get reconstruction by default 
-        else:
-            covariates_matrix = original_covariates_matrix * mask_matrix + counterfactuals_matrix
-
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
-        # Decode the posterior mean (mc_samples=0), or average the expected counts decoded from mc_samples draws
-        expected_counts_list = []
-        for posterior_latent in self._posterior_latents(posterior_dist, mc_samples):
-            x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
-            nb_mu = self._nb_mu(x_bar, library, covariates_matrix)
-            expected_counts_list.append(self._expected_counts(nb_mu, zi_dropout_logits))  # ZINB gate applied per draw
-        expected_counts = torch.mean(torch.stack(expected_counts_list), dim=0)  # Shape (N, G)
-
-        return expected_counts.cpu().numpy()
-
-    def get_counterfactuals(self, dataloader, mask=None, counterfactuals=None, mc_samples=0):
-        """
-        This function applies a mask, which is multiplied with the original covariates to select which original values to keep.
-        The counterfactual covariates matrix is added to the masked original covariates to produce the final covariates matrix.
-        Covariate keys not specified in the covariates_dict are not updated, in which case the original covariate values are used.
-            I.e., covariates_used = original_covariates * mask + counterfactual_covariates * (1 - mask)
-            Note: the current implementation sets counterfactual_covariates that are NOT changed to 0s, so multiplying by (1 - mask) is a no-op.
-            The counterfactuals passed in will only have non-zeros in the columns that are masked out, so it can be directly added without masking.
-        """
-        assert not ((mask is None) ^ (counterfactuals is None)), f"mask and counterfactuals must be both None, or both not None, not {mask} and {counterfactuals}, respectively"
-        previously_training = self.training
-        self.eval()
-
-        # Sample latent space representations
-        counterfactuals_list = []
-        with torch.no_grad():
-            if counterfactuals is not None:
-                mask = torch.as_tensor(mask, dtype=torch.float32, device=self.device)
-                counterfactuals = torch.as_tensor(counterfactuals, dtype=torch.float32, device=self.device)
-            for batch in dataloader:
-                batch = batch_on_device(batch, self.device)  # Copies; widens counts sent as stored (on a GPU)
-                if counterfactuals is not None:
-                    mask_matrix = mask.unsqueeze(0).expand(batch.shape[0], -1)
-                    counterfactuals_matrix = counterfactuals.unsqueeze(0).expand(batch.shape[0], -1)
-                else:
-                    mask_matrix = None
-                    counterfactuals_matrix = None
-                counterfactuals_list.append(self.get_batch_counterfactuals(batch, mask_matrix=mask_matrix, counterfactuals_matrix=counterfactuals_matrix, mc_samples=mc_samples))
-        counterfactual_counts = np.vstack(counterfactuals_list)
-
-        if previously_training:
-            self.train()
-
-        return counterfactual_counts
-
-class EtudeMuTheta(Etude):
-    def __init__(
-        self,
-
-        # Model architecture
-        input_size: int = 4096,  # Must be Python int
-        n_hidden: int = 256,  # Must be Python int
-        n_layers: int = 3,  # Must be Python int
-        latent_size: int = 32,  # Must be Python int
-        n_total_covariate_dims: int = 0,  # Must be Python int
-        n_categorical_covariate_dims: int = 0,  # Must be Python int
-
-        # Model hyperparameters
-        dropout_rate: float = 0.1,         # Encoder layers only (the adversary has no dropout)
-        decoder_dropout_rate: float | None = 0.0,  # Decoder layers; None: same as dropout_rate
-        batchnorm_eps: float = 1e-5,       # Torch default is 1e-5
-        batchnorm_momentum: float = 1e-1,  # Torch default is 1e-1
-        epsilon: float = 1e-5,             # Torch default is 1e-5
-
-        # Training mode
-        distribution: Literal['nb', 'zinb'] = 'nb',
-        adversarial: bool = True,
-    ):
-        super().__init__(
-            input_size=input_size,
-            n_hidden=n_hidden,
-            n_layers=n_layers,
-            latent_size=latent_size,
-            n_total_covariate_dims=n_total_covariate_dims,
-            n_categorical_covariate_dims=n_categorical_covariate_dims,
-            dropout_rate=dropout_rate,
-            decoder_dropout_rate=decoder_dropout_rate,
-            batchnorm_eps=batchnorm_eps,
-            batchnorm_momentum=batchnorm_momentum,
-            epsilon=epsilon,
-            distribution=distribution,
-            adversarial=adversarial,
-        )
-
-        # Initialize (and override) GLM weights
+    def _init_glm(self):
+        # Keep the six frozen parameters and their order so existing state dictionaries still load.
+        super()._init_glm()
         self.b_theta = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
         self.w_theta = nn.Parameter(torch.zeros(self.n_total_covariate_dims, self.input_size))  # Shape (B, G)
         for p in [self.b_mu, self.w_mu_gene, self.w_mu_lib, self.w_mu_cov, self.b_psi, self.w_psi]:

@@ -46,7 +46,7 @@ def train_model(parameterization='ksi-psi'):
 
 @pytest.fixture(scope='module', params=['ksi-psi', 'mu-theta'])
 def model_by_parameterization(request):
-    # Etude and EtudeMuTheta each decode counterfactuals
+    # EtudeKsiPsi and EtudeMuTheta each decode counterfactuals
     return train_model(parameterization=request.param)
 
 

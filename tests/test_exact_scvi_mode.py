@@ -27,7 +27,7 @@ from scipy.sparse import csr_matrix
 
 import piano.model
 from piano.core.config import build_config
-from piano.models import EtudeSCVI
+from piano.nn import EtudeSCVI
 from settings_helpers import config_arguments
 from test_scvi_model_class import assert_same_history
 

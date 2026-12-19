@@ -20,8 +20,8 @@ from piano._warnings import warn
 from piano.core.config import EARLY_STOPPING_MONITORS, check_covariate_kinds, validate_integer
 from piano.core.defaults import PIANO_DEFAULTS, PIANO_DISTRIBUTION, SHUFFLE
 from piano.core.inference import (
-    canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples, counterfactual_counts,
-    counterfactual_mask_and_values, inference_batch_size, inference_memory_mode, validate_counterfactual_query,
+    canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples,
+    counterfactual_mask_and_values, inference_memory_mode, inference_settings, validate_counterfactual_query,
 )
 from piano.model._arguments import (
     PLAN_KWARGS_SETTINGS, get_init_args, settings_from_constructor_arguments, validate_constructor_arguments,
@@ -301,12 +301,13 @@ class PIANO(_VAEModel):
         if adata is not None:
             validate_counterfactual_query(adata, covariates, memory_mode, config, encodings)
 
-        loader = self._inference_loader(adata, inference_batch_size(batch_size, config), memory_mode)
+        loader = self._inference_loader(adata, batch_size, memory_mode, config)
         # covariates=None decodes the cells' own covariates (a reconstruction): no mask and values
         mask, values = None, None
         if covariates is not None:
             mask, values = counterfactual_mask_and_values(covariates, encodings)
-        return counterfactual_counts(self._model_state.network, loader, config, mask, values, mc_samples)
+        with inference_settings(config):
+            return self.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)
 
     def get_normalized_expression(self, *args, **kwargs):
         """Not available: PIANO's counterpart is get_counterfactual (NotImplementedError)."""

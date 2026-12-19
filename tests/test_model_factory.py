@@ -33,8 +33,7 @@ from piano.core.model_factory import (
 )
 from piano.core.torch_settings import scvi_tools_backend_settings
 from piano.core.training_data import encode_covariates
-from piano.models.base_models import Etude, EtudeMuTheta
-from piano.models.scvi_models import EtudeSCVI, ExactEtudeSCVI
+from piano.nn import Etude, EtudeKsiPsi, EtudeMuTheta, EtudeSCVI, ExactEtudeSCVI
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 from settings_helpers import config_arguments
 
@@ -140,7 +139,7 @@ STATE_FILE = 'model_state.pt'
 # cells), and the extra training-AnnData checks (exact scVI mode: one AnnData, a label in every cell)
 ROWS = {
     'piano-ksi-psi': {
-        'network': Etude, 'network_arguments': piano_network_arguments, 'plan': 'PianoTrainingPlan',
+        'network': EtudeKsiPsi, 'network_arguments': piano_network_arguments, 'plan': 'PianoTrainingPlan',
         'encode_categorical': encode_categorical_covariates, 'inference_batch_size': 4096,
         'inference_context': nullcontext, 'adata_checks': (),
     },
@@ -234,7 +233,7 @@ def construct(name, **changes):
     _, implementation_key, sizes = CONFIGURATIONS[name]
     model_kwargs = {**make_config(name).model_kwargs, **changes}
     network_class = ROWS[implementation_key]['network']
-    if network_class in (Etude, EtudeMuTheta):
+    if network_class in (EtudeKsiPsi, EtudeMuTheta):
         return network_class(**model_kwargs, **sizes)
     scvi_kwargs = ('n_hidden', 'latent_size', 'n_layers', 'dropout_rate', 'distribution')
     return network_class(**sizes, **{key: model_kwargs[key] for key in scvi_kwargs})
@@ -355,3 +354,26 @@ def test_model_keeps_the_state_after_building_through_save_and_load(tmp_path):
     loaded = piano.model.PIANO.load(str(tmp_path / 'model'), adata=make_adata(), accelerator='cpu')
 
     np.testing.assert_array_equal(saved_random_state(loaded, tmp_path / 'loaded'), expected_state)
+
+def test_etude_module_api():
+    # A caller can request latent representations without checking which network the model uses.
+    assert issubclass(Etude, torch.nn.Module)
+    assert issubclass(ExactEtudeSCVI, EtudeSCVI)
+    assert not issubclass(EtudeMuTheta, EtudeKsiPsi)
+    batch = torch.ones(3, 5)
+    for network in (EtudeKsiPsi, EtudeMuTheta, EtudeSCVI, ExactEtudeSCVI):
+        options = (dict(n_batch=1) if issubclass(network, EtudeSCVI) else
+                   dict(n_total_covariate_dims=1, n_categorical_covariate_dims=1))
+        module = network(input_size=4, n_hidden=8, latent_size=2, **options)
+        assert isinstance(module, Etude)
+        assert module.device == batch.device
+        latents = module.get_latent_representation([batch[:2], batch[2:]])
+        assert latents.shape == (3, 2)
+        assert np.isfinite(latents).all()
+
+@pytest.mark.parametrize('network', [EtudeSCVI, ExactEtudeSCVI])
+def test_scvi_counterfactuals_are_unsupported(network):
+    module = network(input_size=4, n_batch=1, n_hidden=8, latent_size=2)
+    with pytest.raises(NotImplementedError, match='counterfactual') as error:
+        module.get_counterfactuals([], mask=[0], counterfactuals=[1], mc_samples=2)
+    assert network.__name__ in str(error.value)

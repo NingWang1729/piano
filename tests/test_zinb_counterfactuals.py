@@ -29,14 +29,14 @@ import piano.model
 from piano.core.config import build_config
 from piano.core.inference import query_dataset
 from piano.core.training_data import encode_covariates
-from piano.models.base_models import EtudeMuTheta
+from piano.nn import EtudeMuTheta
 from piano.utils.covariates import encode_categorical_covariates
 from settings_helpers import config_arguments
 
 N_CELLS = 200
 N_GENES = 50
 BATCHES = ['a', 'b', 'c']
-MIN_GATE_LOGIT = -20  # The clamp floor of the ZINB dropout logits in Etude._decode_latent_zinb
+MIN_GATE_LOGIT = -20  # The clamp floor of the ZINB dropout logits in EtudeKsiPsi._decode_latent_zinb
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 
 
@@ -158,9 +158,10 @@ def batch_and_reference_means(module, x_aug, mc_samples):
         torch.manual_seed(0)  # Same draws as above
         x_raw, covariates_matrix, _, library = module._parse_augmented_matrix(x_aug)
         posterior_dist = module._encode_latent(module._prepare_encoder_input(x_raw))
+        draws = posterior_dist.sample([mc_samples]) if mc_samples else [posterior_dist.loc]
         expected = torch.mean(torch.stack([
             zinb_mean(module, posterior_latent, covariates_matrix, library)
-            for posterior_latent in module._posterior_latents(posterior_dist, mc_samples)
+            for posterior_latent in draws
         ]), dim=0).cpu().numpy()
     return output, expected
 

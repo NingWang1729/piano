@@ -16,24 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# piano/models/__init__.py
+from ._base import Etude
+from ._piano import EtudeKsiPsi, EtudeMuTheta, GradReverse, grad_reverse
+from ._scvi import EtudeSCVI, ExactEtudeSCVI
 
-# Import all modules
-from .base_models import Etude, EtudeMuTheta
-from .base_modules import GradReverse, grad_reverse
-from .scvi_models import EtudeSCVI, ExactEtudeSCVI
-
-
-# Specify all imports (i.e. `from piano.models import *`)
-__all__ = [
-    # .models
-    ## .base_models
-    'Etude',
-    'EtudeMuTheta',
-    ## .base_modules
-    'GradReverse',
-    'grad_reverse',
-    ## .scvi_models
-    'EtudeSCVI',
-    'ExactEtudeSCVI',
-]
+__all__ = ['Etude', 'EtudeKsiPsi', 'EtudeMuTheta', 'EtudeSCVI', 'ExactEtudeSCVI', 'GradReverse', 'grad_reverse']

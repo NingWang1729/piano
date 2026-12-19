@@ -15,7 +15,7 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-piano.model: the user-facing model classes, with the API of scvi-tools' scvi.model (piano.models holds the torch
+piano.model: the user-facing model classes, with the API of scvi-tools' scvi.model (piano.nn holds the torch
 modules they train).
 """
 
