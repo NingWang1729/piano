@@ -69,6 +69,7 @@ class SCVI(_VAEModel):
 
     :param adata: An AnnData with raw counts, or a list of AnnDatas with the same genes (PIANO extension; exact=True
         needs one).
+        Wrap the input in piano.data.TrainingData to supply dataset and loader factories.
     :param layer: The layer holding the raw counts; None: X.
     :param batch_key: The batch column of obs; None: all cells in one batch.
     :param labels_key: Accepted for scvi-tools scripts; it has no effect here (warns).

@@ -69,8 +69,7 @@ def training_dataset(adatas, memory_mode, **changes):
     """
     config = training_config(adatas, memory_mode, **changes)
     data = TrainingData(adatas)
-    data.prepare_adatas(config.data.layer, config.data.copy_adata, memory_mode)
-    data.set_training_memory_mode(memory_mode)
+    data = data.prepare(config.data.layer, config.data.copy_adata, memory_mode)
     return data.dataset(config, encode_covariates(adatas, config, encode_categorical_covariates))
 
 

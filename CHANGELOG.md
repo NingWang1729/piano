@@ -5,6 +5,11 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ## [Unreleased]
 
+### Added
+
+- Pass `piano.data.TrainingData` to PIANO or SCVI to customize dataset and loader construction for
+  training, validation, and prediction. Existing AnnData inputs keep their defaults.
+
 ### Changed
 
 - Import PyTorch networks and gradient reversal utilities from `piano.nn`. The old `piano.models` package

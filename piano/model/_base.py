@@ -35,7 +35,7 @@ from piano._settings import _prints_notes, settings
 from piano._warnings import warn
 from piano.model import _arguments, _files
 from piano.core.adata_checks import (
-    checked_adata_list, check_adatas_for_trained_model, check_same_genes_as_model, check_settings_fit_cells,
+    check_adatas_for_trained_model, check_same_genes_as_model, check_settings_fit_cells,
     check_training_adatas, check_training_labels,
 )
 from piano.core.config import (
@@ -55,7 +55,8 @@ from piano.core.model_factory import build_network, model_implementation
 from piano.core.model_state import ModelState, read_weights_only, validate_saved_state, write_state_file
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
 from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
-from piano.core.training_data import TrainingData, encode_covariates
+from piano.core.loaders import make_loader
+from piano.core.training_data import TrainingData, encode_covariates, make_dataset
 
 # The setting that no model class takes an argument for, which the settings views leave out: the mode is the class
 SETTINGS_NO_CLASS_TAKES = ('mode',)
@@ -211,8 +212,8 @@ class _VAEModel:
         :param model_settings: The settings these arguments give, under the settings' names, memory_mode and random_seed
             included.
         """
-        adatas = checked_adata_list(adata)
-        self._adata = adata
+        source = self._data_source(adata)
+        adatas = source.adatas
         self._init_args = init_args
         # Each epoch's metrics over all train() calls, {name: [value per epoch]}; None before training
         self._history = None
@@ -237,7 +238,7 @@ class _VAEModel:
 
         # The AnnDatas training reads, then the covariate encodings of their categories, numbered as the implementation
         # numbers them (exact scVI mode: as scvi-tools does, in pandas' category order)
-        self._training_data = self._build_training_data(adatas, config)
+        self._training_data = source.prepare(config.data.layer, config.data.copy_adata, config.data.memory_mode)
         encodings = encode_covariates(self._training_data.adatas, config, row.encode_categorical)
         # Built on the CPU from a fork of torch's CPU generator seeded with the random seed; the caller's generators
         # are restored also for a seed of None, which draws from the caller's generator
@@ -280,20 +281,6 @@ class _VAEModel:
             'batch_size': self._DEFAULT_BATCH_SIZE, 'early_stopping_monitor': self._early_stopping_monitor,
             'outdir': None, **_model_class_output(),
         }))
-
-    @staticmethod
-    def _build_training_data(adatas, config):
-        """
-        Return the TrainingData of adatas, which are already checked.
-
-        It holds the AnnDatas that training reads, with the counts moved into X. This preparation happens once, here.
-        Its training memory mode (see piano.core.devices) is config's memory_mode setting.
-        """
-        data_config = config.data
-        data = TrainingData(adatas)
-        data.prepare_adatas(data_config.layer, data_config.copy_adata, data_config.memory_mode)
-        data.set_training_memory_mode(data_config.memory_mode)
-        return data
 
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
               shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE,
@@ -528,7 +515,7 @@ class _VAEModel:
             network=state.network, dataset=self._training_data.dataset(config, state.encodings),
             var_names=pd.Index(state.encodings.var_names), config=config, stream=sys.stdout,
             build_rng_state=state.build_rng_state,
-            reseed=lambda: _reseed_run(config.training),
+            reseed=lambda: _reseed_run(config.training), loader_factory=self._training_data.loader_factory,
         )
         metric = self._early_stopping_metric(config.training.early_stopping_monitor)
         return Trainer(run, row.plan, metric).fit()
@@ -552,7 +539,7 @@ class _VAEModel:
         """
         # The kept dataset's training memory mode, not the settings', which change only when a train() call succeeds
         training_memory_mode = self._training_data.training_memory_mode
-        if self._training_data.has_dataset() and device_memory_mode != training_memory_mode:
+        if self._training_data.cached_dataset is not None and device_memory_mode != training_memory_mode:
             raise ValueError(
                 f"An earlier train() call built the training data in memory_mode={training_memory_mode!r}, which later "
                 f"calls reuse, so this call's device cannot train in memory_mode={device_memory_mode!r}: train on the "
@@ -649,12 +636,16 @@ class _VAEModel:
         """Read a validated query or reuse the training dataset when its memory mode matches."""
         batch_size = inference_batch_size(batch_size, config)
         encodings = self._model_state.encodings
+        data = self._training_data
         if adata is None:
-            dataset = self._training_data.inference_dataset(memory_mode, config, encodings)
+            dataset = data.inference_dataset(memory_mode, config, encodings)
         else:
-            dataset = query_dataset(adata, memory_mode, config, encodings)
+            dataset_factory = make_dataset if data is None else data.dataset_factory
+            dataset = query_dataset(adata, memory_mode, config, encodings, dataset_factory)
         # A numpy integer becomes a Python int: torch's split refuses a numpy integer
-        return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers, self.device)
+        loader_factory = make_loader if data is None else data.loader_factory
+        return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers, self.device,
+                                loader_factory)
 
     def load_weights(self, path, accelerator='auto', device='auto'):
         """
@@ -845,7 +836,8 @@ class _VAEModel:
         again as at creation. A state file that is missing (as in an earlier save format), unreadable or does not fit
         this version raises a ValueError naming the file and the fix. Only load folders you trust.
 
-        :param adata: The model's AnnData (or list of AnnDatas): the model's genes in the same order (else a ValueError
+        :param adata: Pass piano.data.TrainingData to supply custom factories again. The underlying AnnData or
+            list of AnnDatas must hold the model's genes in the same order (else a ValueError
             naming the difference; reorder or subset them first), with the layer and obs columns it reads. Nothing is
             written into it. Labels of a categorical covariate the model was not trained on are fine for latents, but
             train() raises a ValueError for them. None: the saved AnnData if the folder holds one (read backed for a
@@ -960,6 +952,12 @@ class _VAEModel:
         path = _files.get_save_path(dir_path, prefix, 'adata')
         return ad.read_h5ad(path, backed='r' if self._model_state.config.data.memory_mode == 'backed' else None)
 
+    def _data_source(self, adata):
+        """Keep the caller's AnnData for saving and use the same input path for construction and reload."""
+        source = adata if isinstance(adata, TrainingData) else TrainingData(adata)
+        self._adata = source.adata
+        return source
+
     def _set_adata(self, adata):
         """
         Set adata as the model's AnnData and as its training data.
@@ -968,16 +966,17 @@ class _VAEModel:
         the checks for a trained model. Nothing is written into it. train()'s default max_epochs then follows the
         class's default for adata's cells, as for a model built on them.
         """
-        self._adata = adata
         if adata is None:
+            self._adata = None
             return
-        adatas = checked_adata_list(adata)
+        source = self._data_source(adata)
+        adatas = source.adatas
         config, var_names = self._model_state.config, pd.Index(self._model_state.encodings.var_names)
         for index, one_adata in enumerate(adatas):
             check_same_genes_as_model(one_adata, var_names, index)
         check_adatas_for_trained_model(adatas, config, var_names)
-        self._training_data = self._build_training_data(adatas, config)
-        n_cells = sum(one.n_obs for one in adatas)
+        self._training_data = source.prepare(config.data.layer, config.data.copy_adata, config.data.memory_mode)
+        n_cells = source.n_cells
         self._training_defaults = _arguments.optional_training_defaults(
             config.model, self._default_max_epochs(n_cells), self._plan_kwargs_settings,
         )

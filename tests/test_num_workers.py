@@ -26,7 +26,6 @@ import pandas as pd
 import pytest
 import torch
 from scipy.sparse import csr_matrix
-from torch.utils.data import DataLoader
 
 import piano.model
 from settings_helpers import turn_notes_on
@@ -371,11 +370,11 @@ def test_auto_is_taken_in_any_case():
     assert make_model(num_workers='AUTO').settings['num_workers'] == 'auto'
 
 
-# The three training plans, each with its own loaders: PIANO, scVI mode, and exact scVI mode
+# The three plans share one loader factory.
 PLAN_MODELS = {
-    'piano': lambda **kwargs: piano.model.PIANO(make_adata(), categorical_covariate_keys=['batch'], **kwargs),
-    'scvi': lambda **kwargs: piano.model.SCVI(make_adata(), batch_key='batch', **kwargs),
-    'exact_scvi': lambda **kwargs: piano.model.SCVI(make_adata(), batch_key='batch', exact=True, **kwargs),
+    'piano': lambda data, **kwargs: piano.model.PIANO(data, categorical_covariate_keys=['batch'], **kwargs),
+    'scvi': lambda data, **kwargs: piano.model.SCVI(data, batch_key='batch', **kwargs),
+    'exact_scvi': lambda data, **kwargs: piano.model.SCVI(data, batch_key='batch', exact=True, **kwargs),
 }
 SMALL_PLAN_SETTINGS = {'memory_mode': 'SparseCPU', 'n_hidden': 16, 'n_layers': 1, 'n_latent': N_LATENT,
                        'compile_model': False, 'random_seed': 0}
@@ -387,7 +386,7 @@ def test_each_plan_trains_with_the_workers_auto_picks(plan, devices, capsys, mon
     # workers end to end
     turn_notes_on(monkeypatch)
     monkeypatch.setattr(devices, 'auto_num_workers', lambda memory_mode, device: 2)
-    model = PLAN_MODELS[plan](num_workers='auto', **SMALL_PLAN_SETTINGS)
+    model = PLAN_MODELS[plan](make_adata(), num_workers='auto', **SMALL_PLAN_SETTINGS)
     assert '(num_workers=2)' in training_note(capsys, model, accelerator='cpu')
     assert model.get_latent_representation().shape == (N_CELLS, N_LATENT)
 
@@ -401,7 +400,7 @@ def test_deterministic_training_is_the_same_with_any_number_of_workers(plan):
     torch.set_num_threads(1)
     try:
         for num_workers in (0, 2):
-            model = PLAN_MODELS[plan](num_workers=num_workers, deterministic=True, **SMALL_PLAN_SETTINGS)
+            model = PLAN_MODELS[plan](make_adata(), num_workers=num_workers, deterministic=True, **SMALL_PLAN_SETTINGS)
             model.train(max_epochs=3, batch_size=64, accelerator='cpu')
             latents.append(model.get_latent_representation())
     finally:
@@ -414,17 +413,17 @@ def test_deterministic_training_is_the_same_with_any_number_of_workers(plan):
     # Exact scVI mode starts its workers each epoch, as scvi-tools does
     ('exact_scvi', False, False),
 ])
-def test_workers_are_kept_across_epochs_only_without_deterministic(plan, deterministic, persistent, monkeypatch):
+def test_workers_are_kept_across_epochs_only_without_deterministic(plan, deterministic, persistent):
     # Kept workers save starting them each epoch, which is the default for speed; deterministic=True starts them anew,
     # so that the batch order does not depend on the number of workers
-    training_plans = importlib.import_module('piano.core.training_plans')
-    loaders = []
+    observed = []
 
-    def recording_loader(*args, **kwargs):
-        loaders.append(kwargs)
-        return DataLoader(*args, **kwargs)
+    def recording_loader(dataset, **options):
+        loader, n_cells = piano.data.make_loader(dataset, **options)
+        observed.append(loader.persistent_workers)
+        return loader, n_cells
 
-    monkeypatch.setattr(training_plans, 'DataLoader', recording_loader)
-    model = PLAN_MODELS[plan](num_workers=2, deterministic=deterministic, **SMALL_PLAN_SETTINGS)
+    data = piano.data.TrainingData(make_adata(), loader_factory=recording_loader)
+    model = PLAN_MODELS[plan](data, num_workers=2, deterministic=deterministic, **SMALL_PLAN_SETTINGS)
     model.train(max_epochs=2, batch_size=64, accelerator='cpu')
-    assert loaders and all(kwargs['persistent_workers'] is persistent for kwargs in loaders)
+    assert observed == [persistent] * (1 if plan == 'piano' else 2)
