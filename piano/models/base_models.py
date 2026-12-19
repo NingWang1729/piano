@@ -148,17 +148,17 @@ class Etude(ModuleDevice, nn.Module):
             case _:
                 raise NotImplementedError('ERROR: Only NB and ZINB distributions are currently supported')
 
-        # Initialize adversarial training mode
+        # Select the loss here so the compiled forward pass has no adversarial branch.
         self.adversarial = adversarial
         if self.adversarial:
-            self.forward = self._forward_adv
+            self._adversarial_loss = self._classifier_loss
             self.batch_classifier = nn.Sequential(
                 nn.Linear(self.latent_size, self.n_hidden),
                 nn.ReLU(),
                 nn.Linear(self.n_hidden, self.n_categorical_covariate_dims),
             )
         else:
-            self.forward = self._forward_no_adv
+            self._adversarial_loss = self._zero_adversarial_loss
             self.batch_classifier = None
 
     def _parse_augmented_matrix(self, x_aug):
@@ -269,51 +269,35 @@ class Etude(ModuleDevice, nn.Module):
         # nb_ksi: rate/overdispersion, nb_psi: log-odds
         return -_zinb_log_prob(nb_ksi, nb_psi, zi_dropout_logits, x).sum()
 
-    def _adv_loss(self, posterior_latent, categorical_covariates_matrix):
+    def _classifier_loss(self, posterior_latent, categorical_covariates_matrix, nll_loss):
         z_adv = grad_reverse(posterior_latent)
         batch_logits = self.batch_classifier(z_adv)
         return F.binary_cross_entropy_with_logits(batch_logits, categorical_covariates_matrix, reduction='sum')
 
-    def _forward_adv(self, x_aug):
-        # Parse augmented matrix
-        x_raw, covariates_matrix, categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
-        # Reparameterization trick
-        posterior_latent = posterior_dist.rsample()  # Shape (N, Z)
-        # Run generative model
-        x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
-        # Parameterize (ZI)NB
+    @staticmethod
+    def _zero_adversarial_loss(posterior_latent, categorical_covariates_matrix, nll_loss):
+        """Match the reconstruction loss's shape, dtype, and device when there is no classifier."""
+        return torch.zeros_like(nll_loss)
+
+    def _nb_parameters(self, x_bar, library, covariates_matrix):
+        """Return ksi and psi for the negative binomial loss."""
         nb_mu = self._nb_mu(x_bar, library, covariates_matrix)
         nb_psi = self._nb_psi(covariates_matrix)
-        nb_ksi = self._nb_ksi(nb_mu, nb_psi)
-        # Calculate losses
-        kld_loss = self._kld_loss(posterior_latent, posterior_dist)
-        nll_loss = self._nll_loss(nb_ksi, nb_psi, x_raw, zi_dropout_logits)
-        adv_loss = self._adv_loss(posterior_latent, categorical_covariates_matrix)
+        return self._nb_ksi(nb_mu, nb_psi), nb_psi
 
+    def forward(self, x_aug):
+        """Compute reconstruction, KL, and adversarial losses from one posterior draw per cell."""
+        counts, covariates, categorical, library = self._parse_augmented_matrix(x_aug)
+        posterior = self._encode_latent(self._prepare_encoder_input(counts))
+        latent = posterior.rsample()
+
+        x_bar, dropout_logits = self._decode_latent(latent, covariates)
+        parameters = self._nb_parameters(x_bar, library, covariates)
+
+        kld_loss = self._kld_loss(latent, posterior)
+        nll_loss = self._nll_loss(*parameters, counts, dropout_logits)
+        adv_loss = self._adversarial_loss(latent, categorical, nll_loss)
         return {'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss}
-
-    def _forward_no_adv(self, x_aug):
-        # Parse augmented matrix
-        x_raw, covariates_matrix, categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
-        # Reparameterization trick
-        posterior_latent = posterior_dist.rsample()  # Shape (N, Z)
-        # Run generative model
-        x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
-        # Parameterize (ZI)NB
-        nb_mu = self._nb_mu(x_bar, library, covariates_matrix)
-        nb_psi = self._nb_psi(covariates_matrix)
-        nb_ksi = self._nb_ksi(nb_mu, nb_psi)
-        # Calculate losses
-        kld_loss = self._kld_loss(posterior_latent, posterior_dist)
-        nll_loss = self._nll_loss(nb_ksi, nb_psi, x_raw, zi_dropout_logits)
-
-        return {'nll': nll_loss, 'kld': kld_loss, 'adv': torch.zeros_like(nll_loss)}
 
     def training_step(self, batch, kld_weight, adv_weight):
         losses_dict = self.forward(batch)
@@ -509,65 +493,6 @@ class EtudeMuTheta(Etude):
         # theta: rate/overdispersion, logits: log-odds
         return -_zinb_log_prob(theta, logits, zi_dropout_logits, x).sum()
 
-    def _forward_adv(self, x_aug):
-        # Parse augmented matrix
-        x_raw, covariates_matrix, categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
-        # Reparameterization trick
-        posterior_latent = posterior_dist.rsample()  # Shape (N, Z)
-        # Run generative model
-        x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
-        # Parameterize (ZI)NB
-        nb_mu = self._nb_mu(x_bar, library)
-        nb_logtheta = self._nb_logtheta(covariates_matrix)
-        # Calculate losses
-        kld_loss = self._kld_loss(posterior_latent, posterior_dist)
-        nll_loss = self._nll_loss(nb_mu, nb_logtheta, x_raw, zi_dropout_logits)
-        adv_loss = self._adv_loss(posterior_latent, categorical_covariates_matrix)
-
-        return {'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss}
-
-    def _forward_no_adv(self, x_aug):
-        # Parse augmented matrix
-        x_raw, covariates_matrix, categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
-        # Reparameterization trick
-        posterior_latent = posterior_dist.rsample()  # Shape (N, Z)
-        # Run generative model
-        x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
-        # Parameterize (ZI)NB
-        nb_mu = self._nb_mu(x_bar, library)
-        nb_logtheta = self._nb_logtheta(covariates_matrix)
-        # Calculate losses
-        kld_loss = self._kld_loss(posterior_latent, posterior_dist)
-        nll_loss = self._nll_loss(nb_mu, nb_logtheta, x_raw, zi_dropout_logits)
-
-        return {'nll': nll_loss, 'kld': kld_loss, 'adv': torch.zeros_like(nll_loss)}
-
-    def get_batch_counterfactuals(self, x_aug, mask_matrix=None, counterfactuals_matrix=None, mc_samples=0):
-        assert not ((mask_matrix is None) ^ (counterfactuals_matrix is None)), f"mask_matrix and covariates_matrix must be both None, or both not None, not {mask_matrix} and {counterfactuals_matrix}, respectively"
-
-        # Parse augmented matrix
-        x_raw, original_covariates_matrix, original_categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
-
-        if mask_matrix is None:
-            covariates_matrix = original_covariates_matrix   # Get reconstruction by default 
-        else:
-            covariates_matrix = original_covariates_matrix * mask_matrix + counterfactuals_matrix
-
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
-        # Decode the posterior mean (mc_samples=0), or average the expected counts decoded from mc_samples draws
-        expected_counts_list = []
-        for posterior_latent in self._posterior_latents(posterior_dist, mc_samples):
-            x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
-            nb_mu = self._nb_mu(x_bar, library)
-            expected_counts_list.append(self._expected_counts(nb_mu, zi_dropout_logits))  # ZINB gate applied per draw
-        expected_counts = torch.mean(torch.stack(expected_counts_list), dim=0)  # Shape (N, G)
-
-        return expected_counts.cpu().numpy()
+    def _nb_parameters(self, x_bar, library, covariates_matrix):
+        """Return mu and log theta for the negative binomial loss."""
+        return self._nb_mu(x_bar, library), self._nb_logtheta(covariates_matrix)
