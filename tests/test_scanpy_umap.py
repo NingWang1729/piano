@@ -17,8 +17,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 
-import ast
-import os
+import subprocess
+import sys
+import textwrap
 
 import anndata as ad
 import numpy as np
@@ -30,8 +31,7 @@ import scipy.sparse.linalg
 from piano.utils import scanpy_umap as scanpy_umap_module
 from piano.utils.scanpy_umap import ARPACK_MAX_ENTRIES, eigensolver, scanpy_umap
 
-# Repository root, so the tests read this checkout's command line
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from test_cli_scvi_mode import CPU_ENV, REPO_ROOT, cli_args, write_adata
 
 
 def latent_adata(n_clusters, cells_per_cluster, n_dims=10, separation=0.0, seed=0):
@@ -128,13 +128,86 @@ def test_scanpy_umap_equals_sc_tl_umap_above_10000_cells():
     scanpy_umap(result, random_state=0, maxiter=20)
     np.testing.assert_array_equal(result.obsm['X_umap'], expected.obsm['X_umap'])
 
+def run_isolated_cli(code, args=()):
+    """Keep the CLI's process-wide settings and backend stubs local to this run."""
+    result = subprocess.run([sys.executable, '-c', textwrap.dedent(code), *args], cwd=REPO_ROOT, env=CPU_ENV,
+                            capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stdout + result.stderr
 
-# ---------------------------------------------------------------------------
-# The command line's CPU UMAPs use piano's copy, not sc.tl.umap (rapids' UMAP on the GPU, as before)
-# ---------------------------------------------------------------------------
-def test_command_line_does_not_call_sc_tl_umap():
-    with open(os.path.join(REPO_ROOT, 'piano', '__main__.py')) as f:
-        tree = ast.parse(f.read())
-    calls = [ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)]
-    assert 'sc.tl.umap' not in calls
-    assert calls.count('compute_umap') == 4
+def test_cli_rapids_import_preserves_scanpy_neighbors():
+    run_isolated_cli("""
+        import sys
+        from types import SimpleNamespace
+
+        import scanpy as sc
+
+        original = sc.pp.neighbors
+        sys.modules['rapids_singlecell'] = SimpleNamespace(pp=SimpleNamespace(neighbors=lambda: None),
+                                                         tl=SimpleNamespace(umap=lambda: None))
+        import piano.__main__
+        assert sc.pp.neighbors is original
+    """)
+
+@pytest.mark.parametrize('backend', ['cpu', 'rapids'])
+def test_cli_embedding_backends(tmp_path, backend):
+    """Coverage of all four plots. The input counts and CLI output stay in tmp_path."""
+    args = cli_args(tmp_path, write_adata(tmp_path), '--plot_unintegrated', '--plot_counterfactual',
+                    '--n_top_genes', '-1', '--n_pcs_pca', '5', '--random_seed', '23', '--memory_mode', 'CPU')
+    run_isolated_cli("""
+        import runpy
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+        from anndata import read_h5ad
+        import scanpy as sc
+
+        import piano.model
+        from piano.utils import scanpy_umap
+
+        backend = sys.argv.pop(1)
+        piano.model.PIANO = Mock()
+        model = piano.model.PIANO.return_value
+        counts = read_h5ad(sys.argv[2])
+        model.get_latent_representation.side_effect = [np.full((counts.n_obs, 3), i) for i in (1, 2)]
+        model.get_counterfactual.return_value = np.random.default_rng(0).random(counts.shape)
+
+        plots = []
+
+        def neighbors(adata, *, use_rep, n_neighbors, n_pcs, random_state):
+            assert n_neighbors == 15 and random_state == 23
+            assert n_pcs == adata.obsm[use_rep].shape[1]
+            assert use_rep + '__UMAP' == expected[len(plots)][0]
+            adata.uns['neighbors'] = use_rep
+            adata.obsp['distances'] = adata.obsp['connectivities'] = np.eye(adata.n_obs)
+
+        def umap(adata, *, random_state):
+            assert random_state == 23
+            adata.uns['umap'] = {}
+            adata.obsm['X_umap'] = adata.obsm[adata.uns['neighbors']][:, :2].copy()
+
+        def plot(adata, *, umap_key, umap_labels, outdir):
+            assert umap_labels == ['batch']
+            assert 'X_umap' not in adata.obsm
+            assert 'neighbors' not in adata.uns and 'umap' not in adata.uns
+            assert 'distances' not in adata.obsp and 'connectivities' not in adata.obsp
+            rep = umap_key.removesuffix('__UMAP')
+            np.testing.assert_array_equal(adata.obsm[umap_key], adata.obsm[rep][:, :2])
+            plots.append((umap_key, adata.obsm[rep].shape[1]))
+
+        piano.plot_umaps = plot
+        sys.modules['rapids_singlecell'] = None
+        if backend == 'rapids':
+            sys.modules['rapids_singlecell'] = SimpleNamespace(pp=SimpleNamespace(neighbors=neighbors),
+                                                             tl=SimpleNamespace(umap=umap))
+            sc.pp.neighbors = scanpy_umap.scanpy_umap = Mock(side_effect=AssertionError('CPU backend'))
+        else:
+            sc.pp.neighbors = neighbors
+            scanpy_umap.scanpy_umap = umap
+
+        expected = [('X__Original__PCA__UMAP', 5), ('X__Original__PIANO__UMAP', 3),
+                    ('X__Counterfactual__PIANO__UMAP', 3), ('X__Counterfactual__PCA__UMAP', 5)]
+        runpy.run_module('piano.__main__', run_name='__main__')
+        assert plots == expected
+    """, [backend, *args])

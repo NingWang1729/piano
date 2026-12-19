@@ -1,4 +1,5 @@
 import argparse
+from contextlib import nullcontext
 import multiprocessing
 import os
 
@@ -27,17 +28,19 @@ from piano.model._arguments import CONSTRUCTOR_ALIASES, PLAN_KWARGS_ALIASES, TRA
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
 from piano.utils.scanpy_umap import scanpy_umap
 
-# On the CPU, piano's copy of sc.tl.umap: the same UMAP, without umap-learn's ARPACK crash on connected components of
-# ~1.66M-2M cells
-compute_umap = scanpy_umap
-try:
-    import rapids_singlecell as rsc
-    # sc.pp.pca = rsc.pp.pca  # Can sometimes run out of memory for large datasets if using rsc
-    sc.pp.neighbors = rsc.pp.neighbors
-    compute_umap = rsc.tl.umap
-    print('Using rapids singlecell to speed up pca, neighbors, and umap', flush=True)
-except:
-    print('Warning: Unable to use rapids singlecell in this environment', flush=True)
+def embedding_backend():
+    """Choose the CLI's embedding functions without changing Scanpy."""
+    try:
+        import rapids_singlecell as rsc
+        backend = rsc.pp.neighbors, rsc.tl.umap
+    except Exception:
+        print('Warning: Unable to use rapids singlecell in this environment', flush=True)
+        # PIANO's CPU UMAP avoids umap-learn's ARPACK crash on connected components of about 1.66M to 2M cells.
+        return sc.pp.neighbors, scanpy_umap
+    print('Using rapids singlecell to speed up neighbors and umap', flush=True)
+    return backend
+
+compute_neighbors, compute_umap = embedding_backend()
 np.set_printoptions(precision=3, suppress=True)
 torch.set_printoptions(precision=3, sci_mode=False)
 sc.settings.n_jobs = -1
@@ -303,6 +306,22 @@ def save_model(model, outdir):
     """
     model.save(f'{outdir}/model', overwrite=True)
 
+def store_embedding_umap(adata, rep_key, neighbors, umap, random_state):
+    """Store the representation's UMAP in adata.obsm, removing temporary graph entries from adata."""
+    n_neighbors = 15  # Scanpy's default neighborhood size
+    neighbors(adata, n_neighbors=n_neighbors, n_pcs=adata.obsm[rep_key].shape[1], use_rep=rep_key,
+              random_state=random_state)
+    umap(adata, random_state=random_state)
+    umap_key = f'{rep_key}__UMAP'
+    adata.obsm[umap_key] = adata.obsm.pop('X_umap')
+    del adata.uns['umap'], adata.obsp['distances'], adata.obsp['connectivities'], adata.uns['neighbors']
+    return umap_key
+
+def visualize_embedding(adata, rep_key, neighbors, umap, random_state, umap_labels, outdir, *, time_umap=False):
+    """Plot the UMAP stored in adata by store_embedding_umap."""
+    with time_code('Run UMAP') if time_umap else nullcontext():
+        umap_key = store_embedding_umap(adata, rep_key, neighbors, umap, random_state)
+    plot_umaps(adata, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key=umap_key)
 
 def main(args):
     # The command line prints piano's notes (compilation, training start, early stopping, saved files), which the
@@ -323,7 +342,6 @@ def main(args):
     # Adjustable parameters
     memory_mode = args.memory_mode  #'GPU'  # Set to 'CPU' if no GPU available
     memory_mode = get_usable_memory_mode(memory_mode)
-    n_neighbors = 15  # Used for (r)sc.pp.neighbors for UMAP
     random_state = args.random_seed
     n_pcs_pca = args.n_pcs_pca
 
@@ -377,10 +395,8 @@ def main(args):
             adata_norm = adata_norm[:, adata_norm.var['highly_variable']].copy()  # Subset to save memory
             sc.pp.pca(adata_norm, n_comps=n_pcs_pca, use_highly_variable=False)  # Avoid using hvg mask
             adata_valid.obsm['X__Original__PCA'] = adata_norm.obsm['X_pca']; del adata_norm
-            sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_pcs_pca, use_rep='X__Original__PCA', random_state=random_state)
-            compute_umap(adata_valid, random_state=random_state)
-            adata_valid.obsm['X__Original__PCA__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
-            plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Original__PCA__UMAP')
+            visualize_embedding(adata_valid, 'X__Original__PCA', compute_neighbors, compute_umap,
+                                random_state, umap_labels, outdir)
 
     with time_code('Subset data to training genes'):
         # The model trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
@@ -406,12 +422,8 @@ def main(args):
     with time_code('Validating PIANO model'):
         with time_code('Sample latent representation'):
             adata_valid.obsm['X__Original__PIANO'] = model.get_latent_representation(None if same_valid_data_as_full_train_data else adata_valid)
-            n_latent = adata_valid.obsm['X__Original__PIANO'].shape[1]  # The model's latent dimensions, for the neighbors below
-        with time_code('Run UMAP'):
-            sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_latent, use_rep='X__Original__PIANO', random_state=random_state)
-            compute_umap(adata_valid, random_state=random_state)
-            adata_valid.obsm['X__Original__PIANO__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
-        plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Original__PIANO__UMAP')
+        visualize_embedding(adata_valid, 'X__Original__PIANO', compute_neighbors, compute_umap,
+                            random_state, umap_labels, outdir, time_umap=True)
 
     if args.plot_counterfactual:
         with time_code('Counterfactual analysis'):
@@ -424,19 +436,15 @@ def main(args):
                     var=pd.DataFrame(index=adata_valid.var_names.copy()),  # Do not modify reference to .var; the .copy() is probably not necessary
                 )
                 adata_valid.obsm['X__Counterfactual__PIANO'] = model.get_latent_representation(adata_cf)
-                sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_latent, use_rep='X__Counterfactual__PIANO', random_state=random_state)
-                compute_umap(adata_valid, random_state=random_state)
-                adata_valid.obsm['X__Counterfactual__PIANO__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
-                plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Counterfactual__PIANO__UMAP')
+                visualize_embedding(adata_valid, 'X__Counterfactual__PIANO', compute_neighbors, compute_umap,
+                                    random_state, umap_labels, outdir)
             with time_code('Compute Counterfactual PCA UMAPs'):
                 sc.pp.normalize_total(adata_cf, target_sum=1e4)
                 sc.pp.log1p(adata_cf)
                 sc.pp.pca(adata_cf, n_comps=n_pcs_pca, use_highly_variable=False)  # Avoid using hvg mask
                 adata_valid.obsm['X__Counterfactual__PCA'] = adata_cf.obsm['X_pca']; del adata_cf
-                sc.pp.neighbors(adata_valid, n_neighbors=n_neighbors, n_pcs=n_pcs_pca, use_rep='X__Counterfactual__PCA', random_state=random_state)
-                compute_umap(adata_valid, random_state=random_state)
-                adata_valid.obsm['X__Counterfactual__PCA__UMAP'] = adata_valid.obsm['X_umap']; del adata_valid.obsm['X_umap'], adata_valid.uns['umap'], adata_valid.obsp['distances'], adata_valid.obsp['connectivities'], adata_valid.uns['neighbors']
-                plot_umaps(adata_valid, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key='X__Counterfactual__PCA__UMAP')
+                visualize_embedding(adata_valid, 'X__Counterfactual__PCA', compute_neighbors, compute_umap,
+                                    random_state, umap_labels, outdir)
 
     # Save integration results
     print(f"Final integrated data: {adata_valid}")

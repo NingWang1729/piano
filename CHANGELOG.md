@@ -13,6 +13,10 @@ All notable changes to PIANO are listed here, newest first, in the style of
   remain `piano.model.PIANO` and `piano.model.SCVI`.
 - All networks expose `get_counterfactuals`. The two scVI networks raise `NotImplementedError` when called.
 
+### Fixed
+
+- Importing `piano.__main__` with RAPIDS installed no longer replaces `scanpy.pp.neighbors` for other callers.
+
 ## [0.3.1] - 2026-12-18
 
 ### Added
