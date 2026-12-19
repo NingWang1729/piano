@@ -73,7 +73,7 @@ Early stopping follows scvi-tools'. An epoch counts as an improvement when its v
 
 ## Settings and defaults
 
-[Settings and defaults](usage.md#settings-and-defaults) shows the defaults of both classes and of scvi-tools, side by
+[Model defaults](defaults.md) shows the defaults of both classes and of scvi-tools, side by
 side. It also lists the scvi-tools names that the classes take as aliases.
 
 ## Exact mode
@@ -160,7 +160,7 @@ Notes:
 
 1. The KL weights are `max_kld_weight`, `min_kld_weight`, and `n_annealing_epochs`. scvi-tools' names for them,
    `max_kl_weight`, `min_kl_weight`, and `n_epochs_kl_warmup`, work too. See the aliases in
-   [Settings and defaults](usage.md#settings-and-defaults).
+   [Setting names and aliases](defaults.md#setting-names-and-aliases).
 2. `train(patience, min_delta)` are piano's names for scvi-tools' `early_stopping_patience` and
    `early_stopping_min_delta`. PIANO's monitors are listed in
    [Early stopping and final weights](usage.md#early-stopping-and-final-weights).

@@ -92,8 +92,7 @@ page describes the flags, the modes, and the output.
 - [Installation](https://github.com/NingWang1729/piano/blob/master/docs/installation.md): the extras, conda, installing
   from source, the C++ compiler, and Triton on ARM.
 - [Using PIANO's model classes](https://github.com/NingWang1729/piano/blob/master/docs/usage.md): data, covariates,
-  memory modes, training, inference, saving, and checkpoints. It also lists the
-  [settings and defaults](https://github.com/NingWang1729/piano/blob/master/docs/usage.md#settings-and-defaults).
+  memory modes, training, inference, saving, and checkpoints.
 - [Moving from scvi-tools and scanpy](https://github.com/NingWang1729/piano/blob/master/docs/scvi_tools_migration.md):
   how to port a script, what the classes take, exact mode, and how the classes differ from scvi-tools.
 - [Command line](https://github.com/NingWang1729/piano/blob/master/docs/command_line.md): the modes, flags, and output
