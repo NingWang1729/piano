@@ -836,8 +836,9 @@ class OutputConfig:
         _store_builtins(self)
 
 
-# Each group's field of Config, by the name of the group's class
+# Each setting belongs to exactly one group of Config.
 GROUPS = {'model': ModelConfig, 'data': DataConfig, 'training': TrainingConfig, 'output': OutputConfig}
+_GROUP_BY_SETTING = {field.name: group for group, cls in GROUPS.items() for field in dataclasses.fields(cls)}
 
 
 @dataclass(frozen=True)
@@ -974,9 +975,7 @@ class Config:
 
         For a caller that warns once its own later checks have passed, such as train(), so that it warns once.
         """
-        changes_by_group = {group: {} for group in GROUPS}
-        for name, value in changes.items():
-            changes_by_group[_group_of(name)][name] = value
+        changes_by_group = _group_settings(changes, 'Config.replace')
         # Groups without changes are shared: they are frozen and already checked
         return Config(**{
             group: dataclasses.replace(getattr(self, group), **group_changes) if group_changes else getattr(self, group)
@@ -995,14 +994,17 @@ class Config:
 
 def is_setting(name):
     """Return True if a settings group holds the setting name."""
-    return any(name in cls.__dataclass_fields__ for cls in GROUPS.values())
+    return name in _GROUP_BY_SETTING
 
 
-def _group_of(name):
-    """The group (Config's field name) that holds the setting name, raising TypeError for an unknown name."""
-    if not is_setting(name):
-        raise TypeError(f"Config.replace() got an unexpected setting {name!r}")
-    return next(group for group, cls in GROUPS.items() if name in cls.__dataclass_fields__)
+def _group_settings(arguments, caller):
+    """Group flat settings by their owner, reporting the first unknown name at the calling interface."""
+    grouped = {group: {} for group in GROUPS}
+    for name, value in arguments.items():
+        if not is_setting(name):
+            raise TypeError(f"{caller}() got an unexpected setting {name!r}")
+        grouped[_GROUP_BY_SETTING[name]][name] = value
+    return grouped
 
 
 # ---------------------------------------------------------------------------
@@ -1013,22 +1015,6 @@ def implementation_name(model_config):
     if model_config.mode == 'piano':
         return f'piano-{model_config.parameterization}'
     return 'scvi-exact' if model_config.exact else 'scvi'
-
-
-def _group_arguments(cls, arguments):
-    """The arguments that are fields of the settings group cls."""
-    return {name: value for name, value in arguments.items() if name in cls.__dataclass_fields__}
-
-
-def _check_known_settings(arguments):
-    """
-    Raise a TypeError for the first name in arguments that no settings group holds, as Config.replace does.
-
-    build_config would otherwise drop it, and build the model without it.
-    """
-    for name in arguments:
-        if not is_setting(name):
-            raise TypeError(f"build_config() got an unexpected setting {name!r}")
 
 
 def _scvi_default_max_epochs(n_cells):
@@ -1053,27 +1039,33 @@ def build_config(n_cells, **arguments):
     samples_per_class, and a weight that falls over its warm-up (falling_weight_texts). A name that no settings group
     holds raises a TypeError, as in Config.replace.
     """
-    _check_known_settings(arguments)
-    # The network's settings first: they name the implementation, whose defaults fill in the others
-    model = ModelConfig(**_group_arguments(ModelConfig, arguments))
+    groups = _group_settings(arguments, 'build_config')
+    # Validate the requested network before using its implementation to choose defaults.
+    model = ModelConfig(**groups['model'])
     defaults = DEFAULTS_BY_IMPLEMENTATION[implementation_name(model)]
-    filled = {name: defaults[name] if value is None and name in defaults else value for name, value in arguments.items()}
+    for settings in groups.values():
+        for name, value in settings.items():
+            if value is None and name in defaults:
+                settings[name] = defaults[name]
+
+    data = groups['data']
+    training = groups['training']
     notes = []
-    if model.mode == 'piano' and filled['batch_key'] is not None:
+    if model.mode == 'piano' and data['batch_key'] is not None:
         notes.append("batch_key has no effect in mode='piano', which treats every categorical covariate alike: list the "
                      "batch in categorical_covariate_keys (batch_key is for mode='scvi')")
-    if model.mode == 'scvi' and filled['max_epochs'] is None:
-        filled['max_epochs'], epoch_notes = _scvi_default_max_epochs(n_cells)
+    if model.mode == 'scvi' and training['max_epochs'] is None:
+        training['max_epochs'], epoch_notes = _scvi_default_max_epochs(n_cells)
         notes.extend(epoch_notes)
     # The keys as their tuple, as DataConfig holds them: a pandas Index or numpy array has no truth value
-    categorical_keys = canonical_covariate_keys('categorical_covariate_keys', filled['categorical_covariate_keys'])
-    has_categorical_covariates = len(categorical_keys) > 0 or (model.mode == 'scvi' and filled['batch_key'] is not None)
-    if filled['adversarial'] and not has_categorical_covariates:
+    categorical_keys = canonical_covariate_keys('categorical_covariate_keys', data['categorical_covariate_keys'])
+    has_categorical_covariates = len(categorical_keys) > 0 or (model.mode == 'scvi' and data['batch_key'] is not None)
+    if groups['model']['adversarial'] and not has_categorical_covariates:
         notes.append("adversarial=True has no effect without categorical_covariate_keys, so adversarial training is "
                      "turned off")
-        filled['adversarial'] = False
+        groups['model']['adversarial'] = False
 
-    config = Config(**{group: cls(**_group_arguments(cls, filled)) for group, cls in GROUPS.items()})
+    config = Config.from_dict(groups)
     if config.data.stratify_column is not None and config.data.samples_per_class is None:
         notes.append(f"stratify_column '{config.data.stratify_column}' is set but samples_per_class is None, so training "
                      "uses all cells without stratification")
