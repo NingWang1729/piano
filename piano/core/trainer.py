@@ -215,14 +215,13 @@ class Trainer:
             # its epoch line, PIANO mode after it; saving draws no random numbers, so training is the same either way
             if plan.checkpoint_before_epoch_end:
                 checkpoints.save_epoch(epoch_idx, run.network)
-            summary = plan.end_epoch(epoch_idx, metrics)
+            summary = plan.summarize_epoch(epoch_idx, metrics)
             write_epoch_line(output, run.stream, epoch_idx, max_epochs, epoch_start, summary.losses_text)
             if not plan.checkpoint_before_epoch_end:
                 checkpoints.save_epoch(epoch_idx, run.network)
-            plan.track_best(epoch_idx, summary)
-            plan.record_epoch_for_early_stopping(summary)
+            should_stop = plan.finish_epoch(epoch_idx, summary)
             nvtx.range_pop()  # "Train epoch {epoch_idx}"
-            if plan.should_stop_early():
+            if should_stop:
                 break
         return epoch_idx + 1
 
