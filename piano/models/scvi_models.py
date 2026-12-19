@@ -22,7 +22,7 @@ from torch import nn
 from torch.distributions import Normal, kl_divergence
 
 from piano.core.config import DISPERSIONS, canonical_dispersion
-from piano.models.base_models import Etude
+from piano.models import _inference
 from piano.models.base_modules import ModuleDevice
 
 
@@ -399,12 +399,11 @@ class EtudeSCVI(ModuleDevice, nn.Module):
     def get_batch_latent_representation(self, x_aug, mc_samples=0):
         """Posterior mean (mc_samples=0) or the average of mc_samples posterior draws of each cell, as a numpy array."""
         posterior_dist = self.posterior(x_aug[:, :self.input_size])
-        posterior_latent = torch.mean(Etude._posterior_latents(posterior_dist, mc_samples), dim=0)  # Shape (N, Z)
-        return posterior_latent.cpu().numpy()
+        return _inference.batch_latents(posterior_dist, mc_samples)
 
     def get_latent_representation(self, dataloader, mc_samples=0):
-        """Latent representation of every cell of the dataloader's augmented batches, in eval mode, as Etude's."""
-        return Etude.get_latent_representation(self, dataloader, mc_samples=mc_samples)
+        """Return each cell's latent representation in loader order."""
+        return _inference.latent_representation(self, dataloader, mc_samples)
 
     @staticmethod
     def _check_distribution(distribution):

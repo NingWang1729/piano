@@ -18,15 +18,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from typing import Literal
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
 from torch.distributions import NegativeBinomial, Normal
 from torch.distributions.kl import _kl_normal_normal
 
+from piano.models import _inference
 from piano.models.base_modules import ModuleDevice, grad_reverse
-from piano.utils.data import batch_on_device
 
 
 def _zinb_log_prob(total_count, logits, gate_logits, x):
@@ -308,49 +307,14 @@ class Etude(ModuleDevice, nn.Module):
 
         return {'total': total_loss, 'elbo': elbo_loss, 'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss, 'ref': ref_loss}
 
-    @staticmethod
-    def _posterior_latents(posterior_dist, mc_samples):
-        """
-        Latents to use from each cell's posterior: its mean if mc_samples is 0, else mc_samples random draws.
-
-        The mean is deterministic and keeps each cell's neighbours; a draw moves each cell by about its posterior standard
-        deviation, so neighbourhoods change from call to call. Shape (1 or mc_samples, N, Z).
-        """
-        if mc_samples == 0:
-            return posterior_dist.loc.unsqueeze(0)
-        return posterior_dist.sample([mc_samples])
-
     def get_batch_latent_representation(self, x_aug, mc_samples=0):
-        # Parse augmented matrix
-        x_raw, covariates_matrix, categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
-        # The posterior mean (mc_samples=0), or the average of mc_samples draws (one draw for mc_samples=1)
-        posterior_latent = torch.mean(self._posterior_latents(posterior_dist, mc_samples), dim=0)  # Shape (N, Z)
-
-        # Return latent space
-        return posterior_latent.cpu().numpy()
+        """Return the posterior mean or average of posterior draws for each cell."""
+        counts, _, _, _ = self._parse_augmented_matrix(x_aug)
+        posterior_dist = self._encode_latent(self._prepare_encoder_input(counts))
+        return _inference.batch_latents(posterior_dist, mc_samples)
 
     def get_latent_representation(self, dataloader, mc_samples=0):
-        previously_training = self.training
-        self.eval()
-
-        # Sample latent space representations
-        latent_space_representations_list = []
-        with torch.no_grad():
-            for batch in dataloader:
-                batch = batch_on_device(batch, self.device)  # Copies; widens counts sent as stored (on a GPU)
-                posterior_latent = self.get_batch_latent_representation(
-                    batch,
-                    mc_samples=mc_samples,
-                )
-                latent_space_representations_list.append(posterior_latent)
-        latent_space_representations = np.vstack(latent_space_representations_list)
-
-        if previously_training:
-            self.train()
-        return latent_space_representations
+        return _inference.latent_representation(self, dataloader, mc_samples)
 
     def get_batch_counterfactuals(self, x_aug, mask_matrix=None, counterfactuals_matrix=None, mc_samples=0):
         """
@@ -376,7 +340,7 @@ class Etude(ModuleDevice, nn.Module):
         posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
         # Decode the posterior mean (mc_samples=0), or average the expected counts decoded from mc_samples draws
         expected_counts_list = []
-        for posterior_latent in self._posterior_latents(posterior_dist, mc_samples):
+        for posterior_latent in _inference.posterior_latents(posterior_dist, mc_samples):
             x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
             nb_mu = self._nb_mu(x_bar, library, covariates_matrix)
             expected_counts_list.append(self._expected_counts(nb_mu, zi_dropout_logits))  # ZINB gate applied per draw
@@ -394,30 +358,20 @@ class Etude(ModuleDevice, nn.Module):
             The counterfactuals passed in will only have non-zeros in the columns that are masked out, so it can be directly added without masking.
         """
         assert not ((mask is None) ^ (counterfactuals is None)), f"mask and counterfactuals must be both None, or both not None, not {mask} and {counterfactuals}, respectively"
-        previously_training = self.training
-        self.eval()
-
-        # Sample latent space representations
-        counterfactuals_list = []
-        with torch.no_grad():
+        with _inference.evaluation(self):
             if counterfactuals is not None:
                 mask = torch.as_tensor(mask, dtype=torch.float32, device=self.device)
                 counterfactuals = torch.as_tensor(counterfactuals, dtype=torch.float32, device=self.device)
-            for batch in dataloader:
-                batch = batch_on_device(batch, self.device)  # Copies; widens counts sent as stored (on a GPU)
-                if counterfactuals is not None:
-                    mask_matrix = mask.unsqueeze(0).expand(batch.shape[0], -1)
-                    counterfactuals_matrix = counterfactuals.unsqueeze(0).expand(batch.shape[0], -1)
-                else:
-                    mask_matrix = None
-                    counterfactuals_matrix = None
-                counterfactuals_list.append(self.get_batch_counterfactuals(batch, mask_matrix=mask_matrix, counterfactuals_matrix=counterfactuals_matrix, mc_samples=mc_samples))
-        counterfactual_counts = np.vstack(counterfactuals_list)
+            return _inference.collect_batches(dataloader, self.device, self._counterfactual_batch,
+                                              mask=mask, values=counterfactuals, mc_samples=mc_samples)
 
-        if previously_training:
-            self.train()
-
-        return counterfactual_counts
+    def _counterfactual_batch(self, batch, mask, values, mc_samples):
+        """Broadcast the requested covariates to the actual number of cells in this batch."""
+        if values is not None:
+            mask = mask.unsqueeze(0).expand(batch.shape[0], -1)
+            values = values.unsqueeze(0).expand(batch.shape[0], -1)
+        return self.get_batch_counterfactuals(batch, mask_matrix=mask, counterfactuals_matrix=values,
+                                              mc_samples=mc_samples)
 
 class EtudeMuTheta(Etude):
     def __init__(
