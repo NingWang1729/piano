@@ -68,7 +68,7 @@ model.train(max_epochs=2048, batch_size=128, early_stopping=True)
 adata.obsm['X_scVI'] = model.get_latent_representation()
 ```
 
-A `piano.model.PIANO` model also provides batch-corrected expected counts through `get_counterfactual()`. See
+A `piano.model.PIANO` model also provides batch-corrected expected counts through `get_counterfactuals()`. See
 [Inference](https://github.com/NingWang1729/piano/blob/master/docs/usage.md#inference) for details.
 
 `piano.model.SCVI(..., exact=True)` reproduces scvi-tools 1.4.2's SCVI bit for bit. The conditions for this are listed

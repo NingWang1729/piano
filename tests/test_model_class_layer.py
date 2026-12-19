@@ -145,8 +145,8 @@ def test_query_layer_gives_the_latents_and_counterfactuals_of_counts_in_x(memory
         from_x.get_latent_representation(make_x_adata(query_counts, seed=1)),
     )
     assert np.array_equal(
-        from_layer.get_counterfactual(make_layer_adata(query_counts, seed=1)),
-        from_x.get_counterfactual(make_x_adata(query_counts, seed=1)),
+        from_layer.get_counterfactuals(make_layer_adata(query_counts, seed=1)),
+        from_x.get_counterfactuals(make_x_adata(query_counts, seed=1)),
     )
 
 
@@ -179,7 +179,7 @@ def test_missing_training_layer_raises_at_creation(missing_index):
         make_model(adatas, layer='counts')
 
 
-@pytest.mark.parametrize('method', ['get_latent_representation', 'get_counterfactual'])
+@pytest.mark.parametrize('method', ['get_latent_representation', 'get_counterfactuals'])
 def test_missing_query_layer_raises_at_the_call(method):
     model = trained_model(make_layer_adata(make_counts()), layer='counts')
 
@@ -238,7 +238,7 @@ def test_backed_mode_with_layer_raises_before_the_data_checks():
 
 
 @pytest.mark.parametrize('backed_query', [True, False], ids=['backed_query', 'in_memory_query'])
-@pytest.mark.parametrize('method', ['get_latent_representation', 'get_counterfactual'])
+@pytest.mark.parametrize('method', ['get_latent_representation', 'get_counterfactuals'])
 def test_backed_query_on_layer_model_raises_at_the_call(method, backed_query, tmp_path):
     model = trained_model(make_layer_adata(make_counts()), layer='counts')
     query = make_layer_adata(make_counts(seed=1), seed=1)

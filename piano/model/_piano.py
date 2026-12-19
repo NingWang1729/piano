@@ -255,7 +255,7 @@ class PIANO(_VAEModel):
         """Return the training plan's name (LOSS_KEYS) of the loss early_stopping_monitor names."""
         return EARLY_STOPPING_MONITORS[early_stopping_monitor]
 
-    def get_counterfactual(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0, memory_mode=None):
+    def get_counterfactuals(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0, memory_mode=None):
         """
         Return each cell's expected counts, decoded with other covariate values.
 
@@ -310,7 +310,7 @@ class PIANO(_VAEModel):
             return self.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)
 
     def get_normalized_expression(self, *args, **kwargs):
-        """Not available: PIANO's counterpart is get_counterfactual (NotImplementedError)."""
+        """Not available: PIANO's counterpart is get_counterfactuals (NotImplementedError)."""
         raise NotImplementedError("get_normalized_expression is not available in piano.model.PIANO: use "
-                                  "get_counterfactual(covariates='marginal') for batch-corrected expected counts, or a "
+                                  "get_counterfactuals(covariates='marginal') for batch-corrected expected counts, or a "
                                   "dict of covariate values for other counterfactuals")

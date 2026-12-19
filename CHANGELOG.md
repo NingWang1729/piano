@@ -12,6 +12,10 @@ All notable changes to PIANO are listed here, newest first, in the style of
   Use the abstract `piano.nn.Etude` for type checks across all four networks. The public model classes
   remain `piano.model.PIANO` and `piano.model.SCVI`.
 - All networks expose `get_counterfactuals`. The two scVI networks raise `NotImplementedError` when called.
+- In `get_latent_representation`, pass all options after `adata` and `indices` by keyword. Remove `give_mean=True`
+  for the default posterior mean. Replace `give_mean=False` with `mc_samples=1` for a single draw or keep an
+  existing positive `mc_samples` value to average that many draws.
+- Rename `PIANO.get_counterfactual()` to `PIANO.get_counterfactuals()` to match `piano.nn.Etude`.
 
 ### Fixed
 

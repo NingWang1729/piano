@@ -237,8 +237,8 @@ def write_counterfactuals(model, obs, var, outdir):
     # averages each categorical covariate over its labels. Continuous covariates are used as given: normalize them
     # beforehand. A dict sets the covariates it names for every cell and keeps each cell's own others (name its layer
     # yourself: a label such as 'L2/3 IT' cannot name an h5ad layer):
-    # counts = model.get_counterfactual(covariates={'batch': 'a'})
-    counterfactuals = ad.AnnData(obs=obs, var=var, layers={'marginal': model.get_counterfactual(covariates='marginal')})
+    # counts = model.get_counterfactuals(covariates={'batch': 'a'})
+    counterfactuals = ad.AnnData(obs=obs, var=var, layers={'marginal': model.get_counterfactuals(covariates='marginal')})
     counterfactuals.write_h5ad(f'{outdir}/counterfactuals.h5ad')
 
 

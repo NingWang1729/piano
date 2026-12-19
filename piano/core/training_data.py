@@ -84,7 +84,7 @@ class Encodings:
     @property
     def marginal_counterfactual_values(self):
         """
-        get_counterfactual's 'marginal' covariates (float32): each category of a categorical covariate 1/n (n its number
+        Marginal covariates (float32): each category of a categorical covariate 1/n (n its number
         of categories), zeros for the continuous and sparse continuous covariates.
         """
         categorical = [1 / n for n in self.n_categories for _ in range(n)]
@@ -93,7 +93,7 @@ class Encodings:
     @property
     def marginal_counterfactual_mask(self):
         """
-        get_counterfactual's 'marginal' mask (float32): 0 for the categorical columns, which the counterfactual values
+        Marginal mask (float32): 0 for the categorical columns, which the counterfactual values
         replace, and 1 for the continuous and sparse continuous columns, which keep the cells' own values.
         """
         n_kept = self.n_continuous_dims + self.n_sparse_dims

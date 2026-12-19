@@ -234,7 +234,7 @@ def test_piano_counterfactual_reordered_genes_point_at_the_call():
     query = query[:, query.var_names[::-1]].copy()
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
-        model.get_counterfactual(query, batch_size=16)
+        model.get_counterfactuals(query, batch_size=16)
     assert warning_files(record, "adata has other genes than the model's") == [__file__]
 
 

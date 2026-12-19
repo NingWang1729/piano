@@ -85,8 +85,8 @@ def test_unknown_query_cells_are_decoded_without_a_label():
     unknown = with_unknown(n_unknown=N_CELLS, seed=1)
     labelled = make_adata(['a'] * N_CELLS, seed=1)
 
-    unknown_counts = model.get_counterfactual(unknown, covariates=None)
-    no_label_counts = model.get_counterfactual(labelled, covariates={'batch': 'Unknown'})
+    unknown_counts = model.get_counterfactuals(unknown, covariates=None)
+    no_label_counts = model.get_counterfactuals(labelled, covariates={'batch': 'Unknown'})
 
     np.testing.assert_array_equal(unknown_counts, no_label_counts)
 
@@ -147,7 +147,7 @@ def trained(request):
 
 QUERIES = {
     'latent': lambda model, query: model.get_latent_representation(query),
-    'counterfactual': lambda model, query: model.get_counterfactual(query),
+    'counterfactual': lambda model, query: model.get_counterfactuals(query),
 }
 
 
@@ -155,7 +155,7 @@ QUERIES = {
 @pytest.mark.parametrize('query', list(QUERIES))
 def test_missing_query_values_warn(trained, query, kind):
     if query == 'counterfactual' and not isinstance(trained, piano.model.PIANO):
-        pytest.skip('piano.model.SCVI has no get_counterfactual')
+        pytest.skip('piano.model.SCVI has no get_counterfactuals')
     assert_warns_missing(lambda: QUERIES[query](trained, with_missing(kind, seed=1)), 'query')
 
 
@@ -169,5 +169,5 @@ def test_missing_query_cells_are_decoded_as_unknown_cells():
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        missing_counts = model.get_counterfactual(missing, covariates=None)
-    np.testing.assert_array_equal(missing_counts, model.get_counterfactual(filled, covariates=None))
+        missing_counts = model.get_counterfactuals(missing, covariates=None)
+    np.testing.assert_array_equal(missing_counts, model.get_counterfactuals(filled, covariates=None))

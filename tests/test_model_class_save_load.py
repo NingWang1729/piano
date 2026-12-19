@@ -683,8 +683,8 @@ def test_loaded_model_gives_bit_identical_counterfactuals(tmp_path, accelerator)
     model, loaded, _ = saved_and_loaded_model(tmp_path, 'PIANO', accelerator)
 
     for covariates in ('marginal', None, {'batch': 'a'}):
-        assert np.array_equal(loaded.get_counterfactual(covariates=covariates),
-                              model.get_counterfactual(covariates=covariates)), covariates
+        assert np.array_equal(loaded.get_counterfactuals(covariates=covariates),
+                              model.get_counterfactuals(covariates=covariates)), covariates
 
 
 @pytest.mark.parametrize('exact, accelerator', [

@@ -431,7 +431,7 @@ def main(args):
                 # The batch is a categorical covariate of the model too, so its latents read it
                 batch_keys = [] if batch_key is None else [batch_key]
                 adata_cf = ad.AnnData(
-                    X=model.get_counterfactual(None if same_valid_data_as_full_train_data else adata_valid),
+                    X=model.get_counterfactuals(None if same_valid_data_as_full_train_data else adata_valid),
                     obs=adata_valid.obs[np.unique(batch_keys + args.categorical_covariate_keys + args.continuous_covariate_keys + umap_labels)].copy(),  # Copy only unique, relevant columns for dataloader and umap plotting; the .copy() is probably not necessary
                     var=pd.DataFrame(index=adata_valid.var_names.copy()),  # Do not modify reference to .var; the .copy() is probably not necessary
                 )

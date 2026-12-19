@@ -61,7 +61,7 @@ def test_training_without_covariates(memory_mode):
 
     # Inference works end to end
     assert model.get_latent_representation().shape == (N_CELLS, 4)
-    assert model.get_counterfactual().shape == (N_CELLS, N_GENES)
+    assert model.get_counterfactuals().shape == (N_CELLS, N_GENES)
 
 
 def test_counterfactual_with_an_empty_covariates_dict():
@@ -69,7 +69,7 @@ def test_counterfactual_with_an_empty_covariates_dict():
     # to replace, so {} gives the reconstruction, as None and 'marginal' do (posterior means, so all three are exact)
     model = trained_model('CPU')
 
-    counts = model.get_counterfactual(covariates={})
+    counts = model.get_counterfactuals(covariates={})
     assert counts.shape == (N_CELLS, N_GENES)
-    np.testing.assert_array_equal(counts, model.get_counterfactual(covariates=None))
-    np.testing.assert_array_equal(counts, model.get_counterfactual(covariates='marginal'))
+    np.testing.assert_array_equal(counts, model.get_counterfactuals(covariates=None))
+    np.testing.assert_array_equal(counts, model.get_counterfactuals(covariates='marginal'))

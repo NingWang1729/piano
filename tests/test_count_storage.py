@@ -198,7 +198,7 @@ def test_counterfactuals_are_re_encoded_as_they_are(memory_mode):
     adata = make_adata()
     model = train_model(adata, memory_mode)
     adata_cf = make_adata()
-    adata_cf.X = model.get_counterfactual(covariates=None)
+    adata_cf.X = model.get_counterfactuals(covariates=None)
 
     config = training_config([adata], memory_mode)
     encodings = encode_covariates([adata], config, encode_categorical_covariates)

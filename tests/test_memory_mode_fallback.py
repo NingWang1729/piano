@@ -136,7 +136,7 @@ def test_sparse_gpu_fallback_accepts_sparse_continuous_covariates(no_gpu):
 
 
 # ---------------------------------------------------------------------------
-# Inference: the memory_mode passed to get_latent_representation and get_counterfactual falls back the same way
+# Inference: the memory_mode passed to get_latent_representation and get_counterfactuals falls back the same way
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('query', [True, False], ids=['query_data', 'training_data'])
 def test_latent_representation_in_sparse_gpu_mode_falls_back(query, no_gpu):
@@ -153,7 +153,7 @@ def test_latent_representation_in_sparse_gpu_mode_falls_back(query, no_gpu):
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         assert model.get_latent_representation(adata).shape == (N_CELLS, N_LATENT)
-        assert model.get_counterfactual(adata).shape == (N_CELLS, N_GENES)
+        assert model.get_counterfactuals(adata).shape == (N_CELLS, N_GENES)
     assert memory_mode_warnings(record) == []
     assert model.settings['memory_mode'] == 'CPU'
 
@@ -162,9 +162,9 @@ def test_counterfactual_in_gpu_mode_falls_back_with_warning(no_gpu):
     model = trained_model('CPU')
 
     with pytest.warns(UserWarning, match="memory_mode='GPU'.*'CPU'") as record:
-        counterfactual = model.get_counterfactual(make_adata(), memory_mode='GPU')
+        counterfactual = model.get_counterfactuals(make_adata(), memory_mode='GPU')
     assert counterfactual.shape == (N_CELLS, N_GENES)
-    # The warning names the user's get_counterfactual(...) line
+    # The warning names the user's get_counterfactuals(...) line
     assert [warning.filename for warning in memory_mode_warnings(record)] == [__file__]
 
 
@@ -173,7 +173,7 @@ def test_counterfactual_in_sparse_gpu_mode_with_sparse_continuous_covariates(no_
 
     # The check runs on the memory mode actually used, SparseCPU, which supplies sparse continuous covariates
     with pytest.warns(UserWarning, match="memory_mode='SparseGPU'.*'SparseCPU'"):
-        counterfactual = model.get_counterfactual(memory_mode='SparseGPU')
+        counterfactual = model.get_counterfactuals(memory_mode='SparseGPU')
     assert counterfactual.shape == (N_CELLS, N_GENES)
 
 
@@ -186,5 +186,5 @@ def test_inference_without_memory_mode_does_not_warn(no_gpu):
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         assert model.get_latent_representation().shape == (N_CELLS, N_LATENT)
-        assert model.get_counterfactual().shape == (N_CELLS, N_GENES)
+        assert model.get_counterfactuals().shape == (N_CELLS, N_GENES)
     assert memory_mode_warnings(record) == []

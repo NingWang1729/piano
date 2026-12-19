@@ -16,7 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of the per-call memory_mode of the model classes' get_latent_representation and PIANO's get_counterfactual:
+# Tests of the per-call memory_mode of the model classes' get_latent_representation and PIANO's get_counterfactuals:
 # None keeps the model's memory mode, another mode reads the call's cells there and gives the same results.
 
 import warnings
@@ -89,8 +89,8 @@ def test_latents_are_the_same_in_every_cpu_memory_mode(model, memory_mode, use_q
 @pytest.mark.parametrize('use_query', [False, True])
 def test_counterfactuals_are_the_same_in_every_cpu_memory_mode(piano_model, memory_mode, use_query):
     adata = make_adata(seed=1) if use_query else None
-    default = piano_model.get_counterfactual(adata)
-    np.testing.assert_allclose(piano_model.get_counterfactual(adata, memory_mode=memory_mode), default, rtol=1e-5)
+    default = piano_model.get_counterfactuals(adata)
+    np.testing.assert_allclose(piano_model.get_counterfactuals(adata, memory_mode=memory_mode), default, rtol=1e-5)
 
 
 def test_a_backed_query_reads_from_its_file(model, tmp_path):
@@ -111,7 +111,7 @@ def test_an_unknown_memory_mode_raises(model):
 
 def test_an_unknown_memory_mode_raises_for_counterfactuals(piano_model):
     with pytest.raises(ValueError, match='memory_mode must be one of'):
-        piano_model.get_counterfactual(memory_mode='disk')
+        piano_model.get_counterfactuals(memory_mode='disk')
 
 
 @pytest.mark.parametrize('use_query', [False, True])
@@ -124,7 +124,7 @@ def test_backed_with_in_memory_cells_raises_naming_the_fix(model, use_query):
 
 def test_backed_counterfactual_with_an_in_memory_query_raises(piano_model):
     with pytest.raises(ValueError, match='is in memory, but backed mode keeps counts on disk'):
-        piano_model.get_counterfactual(make_adata(seed=1), memory_mode='backed')
+        piano_model.get_counterfactuals(make_adata(seed=1), memory_mode='backed')
 
 
 def test_sparse_continuous_covariates_are_read_only_in_sparse_cpu():
@@ -132,7 +132,7 @@ def test_sparse_continuous_covariates_are_read_only_in_sparse_cpu():
                               **{**SMALL, 'memory_mode': 'SparseCPU'})
     model.train(**TRAINING)
 
-    for method in (model.get_latent_representation, model.get_counterfactual):
+    for method in (model.get_latent_representation, model.get_counterfactuals):
         with pytest.raises(ValueError,
                            match="only memory_mode='SparseCPU' reads: pass memory_mode='SparseCPU' or None"):
             method(memory_mode='CPU')
@@ -169,8 +169,8 @@ def test_a_gpu_memory_mode_without_a_gpu_falls_back_with_a_warning(model, no_gpu
 
 def test_a_gpu_memory_mode_without_a_gpu_falls_back_for_counterfactuals(piano_model, no_gpu):
     with pytest.warns(UserWarning, match="memory_mode='GPU' needs a CUDA GPU"):
-        counts = piano_model.get_counterfactual(memory_mode='GPU')
-    np.testing.assert_allclose(counts, piano_model.get_counterfactual(), rtol=1e-5)
+        counts = piano_model.get_counterfactuals(memory_mode='GPU')
+    np.testing.assert_allclose(counts, piano_model.get_counterfactuals(), rtol=1e-5)
 
 
 def test_a_bad_counterfactual_argument_raises_before_the_gpu_fallback_warns(piano_model, no_gpu):
@@ -178,7 +178,7 @@ def test_a_bad_counterfactual_argument_raises_before_the_gpu_fallback_warns(pian
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         with pytest.raises(ValueError, match='typo'):
-            piano_model.get_counterfactual(covariates={'typo': 'A'}, memory_mode='GPU')
+            piano_model.get_counterfactuals(covariates={'typo': 'A'}, memory_mode='GPU')
 
 
 @GPU
@@ -193,7 +193,7 @@ def test_gpu_memory_modes_match_the_cpu_after_training_on_the_gpu(class_name):
         np.testing.assert_allclose(model.get_latent_representation(memory_mode=memory_mode), default,
                                    rtol=1e-4, atol=1e-5)
     if class_name == 'PIANO':
-        np.testing.assert_allclose(model.get_counterfactual(memory_mode='CPU'), model.get_counterfactual(),
+        np.testing.assert_allclose(model.get_counterfactuals(memory_mode='CPU'), model.get_counterfactuals(),
                                    rtol=1e-4, atol=1e-5)
 
     cpu_model = CLASSES[class_name](make_adata(), batch_key='batch', **{**SMALL, 'num_workers': 2})

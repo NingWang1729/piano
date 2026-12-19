@@ -220,9 +220,9 @@ def test_editing_callers_obs_after_training_leaves_training_data_unchanged():
     model.train(max_epochs=1, batch_size=64, accelerator='cpu')
 
     # Each cell's own covariates, decoded from the posterior mean, so the same for the same inputs
-    before = model.get_counterfactual(covariates=None)
+    before = model.get_counterfactuals(covariates=None)
     adata.obs['dose'] *= 100
-    np.testing.assert_array_equal(model.get_counterfactual(covariates=None), before)
+    np.testing.assert_array_equal(model.get_counterfactuals(covariates=None), before)
 
 
 # ---------------------------------------------------------------------------

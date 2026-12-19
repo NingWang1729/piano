@@ -154,7 +154,7 @@ def check_mc_samples(mc_samples):
 
 def canonical_counterfactual_covariates(covariates, config):
     """
-    The canonical form of get_counterfactual's covariates, which the checks and the encoding expect: each categorical
+    The canonical form of covariates for get_counterfactuals, which the checks and the encoding expect: each categorical
     covariate's labels as a list (_counterfactual_label_list), read from the caller's object once, so that a one-shot
     iterable (e.g. a generator) is never read again. 'marginal', the other covariates, and covariates that are not a
     dict are kept as given. Raises ValueError for a 0-dimensional array label.
@@ -261,7 +261,7 @@ def _counterfactual_label_list(key, value):
 
 def check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, config):
     """
-    Raise if get_counterfactual would decode query cells with a covariate value not seen in training: covariates keeps
+    Raise if get_counterfactuals would decode query cells with a covariate value not seen in training: covariates keeps
     the cells' own value of a column listed in unseen_sparse (unseen_sparse_categories) or unseen_categorical
     (unseen_categorical_values). The sparse continuous covariates are checked first.
     """

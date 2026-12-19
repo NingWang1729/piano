@@ -213,11 +213,11 @@ def test_query_without_the_batch_column_still_raises(model):
 
 
 # ---------------------------------------------------------------------------
-# get_counterfactual (PIANO mode): the decoder uses covariates, so kept unseen values raise and replaced ones warn
+# get_counterfactuals (PIANO mode): the decoder uses covariates, so kept unseen values raise and replaced ones warn
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('covariates', [None, {'donor': 'd1'}], ids=['reconstruction', 'other_column_replaced'])
 def test_counterfactual_keeping_an_unseen_value_raises(piano_model, covariates):
-    message = raised_unseen_error(piano_model.get_counterfactual, make_query(), covariates=covariates)
+    message = raised_unseen_error(piano_model.get_counterfactuals, make_query(), covariates=covariates)
     assert "column 'batch' of categorical_covariate_keys" in message and "'multiome': 30 cells" in message
     assert 'decoded as unlabeled' in message and "covariates='marginal'" in message
 
@@ -226,26 +226,26 @@ def test_counterfactual_raises_only_for_kept_columns(piano_model):
     query = make_query()
     query.obs['donor'] = query.obs['donor'].astype(object)
     query.obs.iloc[:7, query.obs.columns.get_loc('donor')] = 'd3'
-    message = raised_unseen_error(piano_model.get_counterfactual, query, covariates={'batch': 'sc10Xv2'})
+    message = raised_unseen_error(piano_model.get_counterfactuals, query, covariates={'batch': 'sc10Xv2'})
     assert "column 'donor'" in message and "column 'batch'" not in message
 
 
 @pytest.mark.parametrize('covariates', ['marginal', {'batch': 'sc10Xv2'}, {'batch': 'marginal'}],
                          ids=['marginal', 'value', 'column_marginal'])
 def test_counterfactual_replacing_the_unseen_value_warns(piano_model, covariates):
-    counts, messages = unseen_warnings(piano_model.get_counterfactual, make_query(), covariates=covariates)
+    counts, messages = unseen_warnings(piano_model.get_counterfactuals, make_query(), covariates=covariates)
     assert counts.shape == (N_CELLS, N_GENES) and np.isfinite(counts).all()
     assert len(messages) == 1 and 'replaced by the counterfactual values' in messages[0]
     assert 'latent' not in messages[0]
     # Replaced, the unseen value is not used at all: the same cells with a training label give the same counts
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        expected = piano_model.get_counterfactual(relabelled(make_query(), 'batch', 'sc10Xv3'), covariates=covariates)
+        expected = piano_model.get_counterfactuals(relabelled(make_query(), 'batch', 'sc10Xv3'), covariates=covariates)
     np.testing.assert_array_equal(counts, expected)
 
 
 def test_reconstruction_of_seen_values_does_not_warn(piano_model):
-    _, messages = unseen_warnings(piano_model.get_counterfactual, make_adata(seed=2), covariates=None)
+    _, messages = unseen_warnings(piano_model.get_counterfactuals, make_adata(seed=2), covariates=None)
     assert messages == []
 
 
@@ -263,7 +263,7 @@ def test_unseen_categories_of_a_categorical_dtype_are_counted_only_if_used(model
 @pytest.mark.parametrize('method', ['latent', 'counterfactual'])
 def test_query_that_is_not_an_anndata_raises_the_type_error(model, piano_model, method):
     # The query checks run before the unseen-value checks, which would otherwise fail on .obs with an AttributeError
-    function = (model.get_latent_representation if method == 'latent' else piano_model.get_counterfactual)
+    function = (model.get_latent_representation if method == 'latent' else piano_model.get_counterfactuals)
     with pytest.raises(TypeError, match='AnnData'):
         function('query.h5ad')
 
@@ -291,7 +291,7 @@ def test_backed_query_is_checked_on_the_obs_in_its_file(piano_model, tmp_path):
     # unseen batch from the counterfactual check
     query = write_backed_query(tmp_path / 'query.h5ad')
     query.obs['batch'] = 'sc10Xv2'
-    message = raised_unseen_error(piano_model.get_counterfactual, query, covariates=None, memory_mode='backed')
+    message = raised_unseen_error(piano_model.get_counterfactuals, query, covariates=None, memory_mode='backed')
     assert "'multiome': 30 cells" in message
 
 
@@ -311,7 +311,7 @@ def test_counterfactual_raises_before_building_the_query_dataset(piano_model, mo
     # private hook is needed: nothing public shows that a refused query is never copied, since the error is the same
     # either way and, on a CPU node, no GPU memory use would show the copy
     monkeypatch.setattr('piano.model._base.query_dataset', lambda *args, **kwargs: built.append(args))
-    raised_unseen_error(piano_model.get_counterfactual, query, covariates=None, memory_mode=memory_mode)
+    raised_unseen_error(piano_model.get_counterfactuals, query, covariates=None, memory_mode=memory_mode)
     assert built == []
 
 

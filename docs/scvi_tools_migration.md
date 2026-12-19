@@ -143,17 +143,17 @@ stated otherwise. The docstrings of `SCVI` and `SCVI.train` list the supported a
 | `train(train_size)` | None (scvi-tools' default split) or a number in (0, 1] (note 3) | only None (no validation cells) |
 | `train(validation_size, shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config, datamodule, trainer_config)` | only their defaults (others raise), and `datasplitter_kwargs={}`; other trainer keywords raise | the same |
 | PIANO's own `train()` keywords | `checkpoint_dir`, `checkpoint_epochs` (files only when given), `show_minibatch_progress`, `shuffle` (True; `exact=True` needs it), `drop_last` (default False) | the same; `drop_last` default True |
-| `get_latent_representation(adata, indices, give_mean, mc_samples, batch_size)` | yes (note 4); `return_dist` only False, `dataloader` only None | the same |
+| `get_latent_representation(adata, indices, *, mc_samples, batch_size)` | yes (note 4); `return_dist` only False, `dataloader` only None | the same |
 | `history`, `is_trained`, `adata`, `device`, `train_indices`, `validation_indices` | yes | yes; `history`, `train_indices` and `validation_indices` are None |
 | `var_names` (the model's genes, in order) | yes | yes |
 | `module` (the torch network, live) | yes | yes |
 | `best_epoch` (PIANO extension) | the epoch of `model_best.pt` (None without `checkpoint_epochs`) | the epoch of the final weights |
 | `settings` (PIANO extension: the model's settings, read-only, by piano's names, as saves store them) | yes | yes; batch as the first categorical covariate key |
-| `get_latent_representation(memory_mode=...)`, `get_counterfactual(memory_mode=...)` (PIANO extension, note 5) | yes (latents) | yes |
+| `get_latent_representation(memory_mode=...)`, `get_counterfactuals(memory_mode=...)` (PIANO extension, note 5) | yes (latents) | yes |
 | `load_weights(path, accelerator, device)` (PIANO extension, note 6) | yes | yes |
 | `save`, `load` | yes; folders saved by scvi-tools raise | the same |
-| `get_normalized_expression` | not yet | raises, pointing to `get_counterfactual` |
-| `get_counterfactual` (PIANO's own) | no | batch-corrected or counterfactual expected counts |
+| `get_normalized_expression` | not yet | raises, pointing to `get_counterfactuals` |
+| `get_counterfactuals` (PIANO's own) | no | batch-corrected or counterfactual expected counts |
 | other methods (e.g. `differential_expression`, `get_elbo`, `to_device`) | not available | not available |
 
 Notes:
@@ -165,9 +165,9 @@ Notes:
    `early_stopping_min_delta`. PIANO's monitors are listed in
    [Early stopping and final weights](usage.md#early-stopping-and-final-weights).
 3. Other values raise a `ValueError`. See [Training split (SCVI)](usage.md#training-split-scvi).
-4. With `give_mean=False`, `mc_samples` averages that many posterior draws. Its default, 0, lets `give_mean` decide.
-   scvi-tools' `mc_samples` is for its log-normal latent, and is ignored for the normal one. Here, though,
-   `give_mean=True` with `mc_samples` raises a `ValueError`.
+4. Pass options after `adata` and `indices` by keyword. Omit `give_mean=True` for posterior means.
+   Replace `give_mean=False` with `mc_samples=1` for one draw per cell. A larger integer averages draws.
+   Unlike scvi-tools, piano applies `mc_samples` to normal latents.
 5. This `memory_mode` says where the call reads its cells from. None, the default, means the model's memory mode.
    Without a GPU, GPU modes fall back to CPU ones, with a warning.
 6. A weights file from training's `checkpoint_dir`, or a file saved with `torch.save(model.module.state_dict(), path)`.

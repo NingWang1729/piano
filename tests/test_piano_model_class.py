@@ -18,7 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Tests of piano.model.PIANO, the scvi-tools-style model class for PIANO's own model. Its keywords are PIANO's own
 # names, or the scvi-tools-style names piano.model.SCVI uses; the KL weight is a training setting (train's plan_kwargs),
-# not a constructor argument; get_counterfactual(covariates=None) gives the reconstruction with each cell's own
+# not a constructor argument; get_counterfactuals(covariates=None) gives the reconstruction with each cell's own
 # covariates. Save and load: test_model_class_save_load.py.
 
 import copy
@@ -112,7 +112,7 @@ def default_latent():
 
 def reconstruction(model):
     """Counterfactual with each cell's own covariates: the model's reconstruction of its training cells."""
-    return np.asarray(model.get_counterfactual(covariates=None))
+    return np.asarray(model.get_counterfactuals(covariates=None))
 
 
 # ---------------------------------------------------------------------------
@@ -531,8 +531,8 @@ def test_scvi_refuses_the_adversary_schedule_in_plan_kwargs(key):
         model.train(**SMALL_TRAINING, plan_kwargs={key: 1})
 
 
-def test_get_normalized_expression_points_to_get_counterfactual():
-    with pytest.raises(NotImplementedError, match='get_counterfactual'):
+def test_get_normalized_expression_points_to_get_counterfactuals():
+    with pytest.raises(NotImplementedError, match='get_counterfactuals'):
         make_model().get_normalized_expression()
 
 
@@ -561,20 +561,21 @@ def test_latent_representation_before_and_after_training():
     assert not np.array_equal(before, after)
 
 
-def test_get_counterfactual_gives_counts_per_cell_and_gene():
+def test_get_counterfactuals_returns_counts_per_cell_per_gene():
     model = make_model()
+    assert not hasattr(model, 'get_counterfactual')
     model.train(**SMALL_TRAINING)
-    counts = np.asarray(model.get_counterfactual())
+    counts = np.asarray(model.get_counterfactuals())
 
     assert counts.shape == (N_CELLS, N_GENES)
     assert np.isfinite(counts).all()
 
 
-def test_get_counterfactual_takes_labels_as_a_generator():
+def test_get_counterfactuals_accepts_a_label_generator():
     # The labels are read once, before the checks: a generator used up by a check would leave the encoder no labels
     model = make_model()
-    np.testing.assert_array_equal(model.get_counterfactual(covariates={'batch': (label for label in ['a', 'b'])}),
-                                  model.get_counterfactual(covariates={'batch': ['a', 'b']}))
+    np.testing.assert_array_equal(model.get_counterfactuals(covariates={'batch': (label for label in ['a', 'b'])}),
+                                  model.get_counterfactuals(covariates={'batch': ['a', 'b']}))
 
 
 def test_is_trained_and_history():
@@ -594,8 +595,8 @@ def test_counterfactual_of_a_model_loaded_without_anndata_needs_one(tmp_path):
     loaded = piano.model.PIANO.load(str(tmp_path / 'model'), accelerator='cpu')
 
     with pytest.raises(ValueError, match='adata'):
-        loaded.get_counterfactual()
-    assert np.asarray(loaded.get_counterfactual(adata)).shape == (N_CELLS, N_GENES)
+        loaded.get_counterfactuals()
+    assert np.asarray(loaded.get_counterfactuals(adata)).shape == (N_CELLS, N_GENES)
 
 
 def test_training_without_checkpoint_dir_writes_no_files(tmp_path, monkeypatch):
@@ -616,7 +617,7 @@ def test_anndata_is_unchanged_by_construction_training_and_inference():
     model = make_model(adata, layer='counts', categorical_covariate_keys=['donor'])
     model.train(**SMALL_TRAINING)
     model.get_latent_representation()
-    model.get_counterfactual()
+    model.get_counterfactuals()
 
     pd.testing.assert_frame_equal(adata.obs, original.obs)
     pd.testing.assert_frame_equal(adata.var, original.var)

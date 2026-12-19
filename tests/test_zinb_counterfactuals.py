@@ -94,7 +94,7 @@ def gate_ratio(model, gate_logit, **kwargs):
     for logit in (gate_logit, MIN_GATE_LOGIT):
         with constant_gate(model.module, logit):
             torch.manual_seed(0)  # Same posterior draws for mc_samples > 0
-            outputs[logit] = model.get_counterfactual(**kwargs)
+            outputs[logit] = model.get_counterfactuals(**kwargs)
     return outputs[gate_logit] / outputs[MIN_GATE_LOGIT]
 
 

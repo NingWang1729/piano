@@ -69,7 +69,7 @@ MIXED_INT_FLOAT_WARNING = r"adata {}\.obs\['cov'\] .*int and float"
 
 QUERY_METHODS = {
     'latent': lambda model, query: model.get_latent_representation(adata=query),
-    'counterfactual': lambda model, query: model.get_counterfactual(adata=query, covariates='marginal'),
+    'counterfactual': lambda model, query: model.get_counterfactuals(adata=query, covariates='marginal'),
 }
 
 
@@ -135,9 +135,9 @@ def test_float32_categorical_covariate_trains_and_queries(memory_mode, tmp_path)
         train, query = read_backed(train, tmp_path / 'train.h5ad'), read_backed(query, tmp_path / 'query.h5ad')
     model = train_covariate_model(train, memory_mode, ['cov'])
     assert np.isfinite(model.get_latent_representation()).all()
-    assert np.isfinite(model.get_counterfactual(covariates={'cov': '0.1'})).all()
+    assert np.isfinite(model.get_counterfactuals(covariates={'cov': '0.1'})).all()
     assert np.isfinite(model.get_latent_representation(query)).all()
-    assert np.isfinite(model.get_counterfactual(query, covariates={'cov': '0.2'})).all()
+    assert np.isfinite(model.get_counterfactuals(query, covariates={'cov': '0.2'})).all()
 
 
 def test_equal_int_and_float_values_share_a_label():
@@ -146,9 +146,9 @@ def test_equal_int_and_float_values_share_a_label():
     columns = {'cov': np.array([1, 1.0, 2], dtype=object)}
     with pytest.warns(UserWarning, match=MIXED_INT_FLOAT_WARNING.format('0')):
         model = train_covariate_model(make_covariate_adata(columns), 'CPU', ['cov'])
-    assert np.isfinite(model.get_counterfactual(covariates={'cov': '1'})).all()
+    assert np.isfinite(model.get_counterfactuals(covariates={'cov': '1'})).all()
     with pytest.raises(ValueError, match=r"Invalid value '1\.0' for covariate 'cov'"):
-        model.get_counterfactual(covariates={'cov': '1.0'})
+        model.get_counterfactuals(covariates={'cov': '1.0'})
 
 
 def test_labels_that_worked_before_are_unchanged():
@@ -163,7 +163,7 @@ def test_labels_that_worked_before_are_unchanged():
     for key, label in [
         ('none_nan', 'x'), ('int_na', '1'), ('int_na', '2'), ('categorical_float32', '0.10000000149011612'),
     ]:
-        assert np.isfinite(model.get_counterfactual(covariates={key: label})).all()
+        assert np.isfinite(model.get_counterfactuals(covariates={key: label})).all()
 
 
 # ---------------------------------------------------------------------------

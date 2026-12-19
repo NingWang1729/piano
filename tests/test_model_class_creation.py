@@ -244,4 +244,4 @@ def test_memory_mode_in_any_case_is_accepted(class_name, memory_mode, canonical)
     latent = model.get_latent_representation(memory_mode=memory_mode.lower())
     assert latent.shape == (N_CELLS, SMALL_NETWORK['n_latent'])
     if class_name == 'PIANO':
-        assert model.get_counterfactual(memory_mode=memory_mode.upper()).shape == (N_CELLS, N_GENES)
+        assert model.get_counterfactuals(memory_mode=memory_mode.upper()).shape == (N_CELLS, N_GENES)

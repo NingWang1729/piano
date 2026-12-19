@@ -535,7 +535,7 @@ def test_counterfactual_writes_every_cells_marginal_counts(script_run):
 
 
 def test_without_counterfactual_piano_mode_computes_no_counterfactuals(tmp_path, data_paths):
-    # The default: a fresh interpreter runs the shrunk script in PIANO mode with get_counterfactual replaced by a
+    # The default: a fresh interpreter runs the shrunk script in PIANO mode with get_counterfactuals replaced by a
     # stand-in that stops the run, so the script finishes only if it never asks for counterfactual counts
     outdir = tmp_path / 'outdir'
     args = ['run_piano_integration.py', '--adata_train_list', *data_paths, '--outdir', str(outdir), '--max_epochs', '1',
@@ -545,9 +545,9 @@ def test_without_counterfactual_piano_mode_computes_no_counterfactuals(tmp_path,
         import piano.model
 
         def stop(*args, **kwargs):
-            raise RuntimeError('get_counterfactual was called')
+            raise RuntimeError('get_counterfactuals was called')
 
-        piano.model.PIANO.get_counterfactual = stop
+        piano.model.PIANO.get_counterfactuals = stop
         sys.argv = {args!r}
         runpy.run_path({write_tiny_script(tmp_path)!r}, run_name='__main__')
     '''
