@@ -547,27 +547,3 @@ class EtudeMuTheta(Etude):
         nll_loss = self._nll_loss(nb_mu, nb_logtheta, x_raw, zi_dropout_logits)
 
         return {'nll': nll_loss, 'kld': kld_loss, 'adv': torch.zeros_like(nll_loss)}
-
-    def get_batch_counterfactuals(self, x_aug, mask_matrix=None, counterfactuals_matrix=None, mc_samples=0):
-        assert not ((mask_matrix is None) ^ (counterfactuals_matrix is None)), f"mask_matrix and covariates_matrix must be both None, or both not None, not {mask_matrix} and {counterfactuals_matrix}, respectively"
-
-        # Parse augmented matrix
-        x_raw, original_covariates_matrix, original_categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
-
-        if mask_matrix is None:
-            covariates_matrix = original_covariates_matrix   # Get reconstruction by default 
-        else:
-            covariates_matrix = original_covariates_matrix * mask_matrix + counterfactuals_matrix
-
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
-        # Decode the posterior mean (mc_samples=0), or average the expected counts decoded from mc_samples draws
-        expected_counts_list = []
-        for posterior_latent in self._posterior_latents(posterior_dist, mc_samples):
-            x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
-            nb_mu = self._nb_mu(x_bar, library)
-            expected_counts_list.append(self._expected_counts(nb_mu, zi_dropout_logits))  # ZINB gate applied per draw
-        expected_counts = torch.mean(torch.stack(expected_counts_list), dim=0)  # Shape (N, G)
-
-        return expected_counts.cpu().numpy()
