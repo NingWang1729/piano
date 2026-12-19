@@ -29,6 +29,7 @@ from .utils.data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, Ba
 from .utils.preprocessing import highly_variable_genes, read_gene_set_genes
 from .utils.timer import time_code
 from . import model  # piano.model.SCVI and PIANO after `import piano`; it loads no further dependencies
+from . import data
 from . import utils  # Provides the lazily loaded UMAP and KNN helpers below
 
 
@@ -47,6 +48,7 @@ __all__ = [
     # .model
     'model',
     'nn',
+    'data',
     # .utils
     ## .covariates
     'encode_categorical_covariates',

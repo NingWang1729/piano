@@ -26,7 +26,8 @@ from scipy.sparse import csr_matrix
 import piano.model
 from piano.core.adata_checks import unseen_categorical_values, unseen_sparse_categories
 from piano.core.config import build_config
-from piano.core.training_data import Encodings, TrainingData, encode_covariates, make_dataset, sampler_device
+from piano.core.loaders import sampler_device
+from piano.core.training_data import Encodings, TrainingData, encode_covariates, make_dataset
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 from piano.utils.data import AnnDataset, BackedAnnDataset, SparseCPUAnnDataset
 from settings_helpers import config_arguments
@@ -152,9 +153,7 @@ def encode(adatas, **changes):
 def prepared_training_data(adatas, **changes):
     """A TrainingData over adatas, prepared for training in a Config with changes, and that Config."""
     config = make_config(n_cells=sum(adata.n_obs for adata in adatas), **changes)
-    data = TrainingData(adatas)
-    data.prepare_adatas(config.data.layer, config.data.copy_adata, config.data.memory_mode)
-    data.set_training_memory_mode(config.data.memory_mode)
+    data = TrainingData(adatas).prepare(config.data.layer, config.data.copy_adata, config.data.memory_mode)
     return data, config
 
 
@@ -300,11 +299,7 @@ def test_prepare_adatas_read_counts_from_the_layer_once():
     adata = with_counts_layer(make_adata())
     data, config = prepared_training_data([adata], layer='counts', **PIANO)
     assert data.adatas[0].X is adata.layers['counts']
-    # A second call changes nothing (the prepared AnnDatas hold the counts in X and have no layer)
-    prepared = data.adatas[0]
-    data.prepare_adatas(config.data.layer, config.data.copy_adata, config.data.memory_mode)
-    assert data.adatas[0] is prepared
-
+    assert 'counts' not in data.adatas[0].layers
 
 def counts_share_memory(prepared_counts, layer_counts):
     """True if the prepared counts and the layer's counts use the same buffer (the nonzero values for CSR)."""
@@ -353,9 +348,9 @@ def test_prepare_adatas_keep_a_backed_adata(tmp_path):
 def test_dataset_is_built_once_for_the_training_memory_mode():
     data, config = prepared_training_data([make_adata()], **PIANO)
     encodings = encode([make_adata()], **PIANO)
-    assert not data.has_dataset()
+    assert data.cached_dataset is None
     dataset = data.dataset(config, encodings)
-    assert type(dataset) is AnnDataset and data.has_dataset()
+    assert type(dataset) is AnnDataset and data.cached_dataset is not None
     np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
     assert data.dataset(config, encodings) is dataset
 
@@ -376,14 +371,14 @@ def test_inference_dataset_in_another_memory_mode_is_new_and_not_kept():
     np.testing.assert_array_equal(all_rows(other), PIANO_ROWS)
     # A dataset in a memory mode other than the training one's is never kept: each call builds it again
     assert data.inference_dataset('SparseCPU', config, encodings) is not other
-    assert data.kept_dataset() is kept
+    assert data.cached_dataset is kept
 
 
 def test_inference_dataset_before_any_dataset_keeps_none():
     # E.g. latents before any training: a dataset for this call only
     data, config = prepared_training_data([make_adata()], **PIANO)
     dataset = data.inference_dataset('CPU', config, encode([make_adata()], **PIANO))
-    assert type(dataset) is AnnDataset and not data.has_dataset()
+    assert type(dataset) is AnnDataset and data.cached_dataset is None
     np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
 
 
@@ -477,3 +472,62 @@ def test_latents_in_another_memory_mode_before_training_leave_the_training_memor
     model.get_latent_representation(memory_mode='SparseCPU')
     model.train(**MODEL_TRAINING)
     assert model.is_trained and model.settings['memory_mode'] == 'CPU'
+
+@pytest.mark.parametrize('kind', ['piano', 'scvi', 'exact'])
+def test_injected_loaders_need_no_sampler(kind, tmp_path):
+    calls = []
+
+    def batches(dataset, **options):
+        loader, cells = piano.data.make_loader(dataset, **options)
+        calls.append((options.get('exact', False), cells))
+        # A repeatable sequence has no sampler attribute.
+        return list(loader), cells
+
+    adata = make_adata()
+    data = piano.data.TrainingData(adata, loader_factory=batches)
+    if kind == 'piano':
+        model = make_model(data)
+    else:
+        model = piano.model.SCVI(data, n_hidden=8, n_latent=2, n_layers=1, memory_mode='CPU',
+                                 compile_model=False, exact=kind == 'exact', random_seed=3)
+    split = {} if kind == 'piano' else dict(train_size=0.5, early_stopping=False,
+                                             checkpoint_dir=str(tmp_path), checkpoint_epochs=[1])
+    model.train(**MODEL_TRAINING, **split)
+    if kind == 'piano':
+        assert calls == [(False, 8)]
+    else:
+        assert calls == [(kind == 'exact', 4), (kind == 'exact', 4)]
+    calls.clear()
+    np.testing.assert_array_equal(model.get_latent_representation(), model.get_latent_representation(adata))
+    assert calls == [(False, 8), (False, 8)]
+
+def test_reusing_inputs_keeps_model_caches_and_query_encodings_separate(tmp_path):
+    mappings = []
+
+    def reader(adata, memory_mode, config, encodings, stratify_column):
+        mappings.append(encodings)
+        return piano.data.make_dataset(adata, memory_mode, config, encodings, stratify_column)
+
+    adata = make_adata()
+    data = piano.data.TrainingData(adata, dataset_factory=reader)
+    first = make_model(data)
+    second = make_model(data)
+    assert first.adata is adata
+    first.train(**MODEL_TRAINING)
+    expected = first.get_latent_representation()
+    assert len(mappings) == 1
+    subset = adata[[3, 1, 3]].copy()
+    np.testing.assert_allclose(first.get_latent_representation(subset), expected[[3, 1, 3]], atol=1e-6)
+    assert mappings[1] is mappings[0]
+    second.train(**MODEL_TRAINING)
+    assert len(mappings) == 3 and mappings[2] is not mappings[0]
+
+    first.save(tmp_path / 'model', save_anndata=True)
+    loaded = piano.model.PIANO.load(tmp_path / 'model', adata=data, accelerator='cpu')
+    np.testing.assert_array_equal(loaded.get_latent_representation(), expected)
+    assert len(mappings) == 4 and mappings[-1] == mappings[0]
+
+@pytest.mark.parametrize('name', ['dataset_factory', 'loader_factory'])
+def test_training_data_requires_callable_factories(name):
+    with pytest.raises(TypeError, match=name):
+        piano.data.TrainingData(make_adata(), **{name: None})

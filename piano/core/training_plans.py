@@ -38,22 +38,20 @@ from dataclasses import dataclass
 
 import torch
 from torch.cuda import nvtx
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 
 from piano.core.config import LOSS_KEYS, check_early_stopping_metric
 from piano.core.devices import loader_num_workers
 from piano.core.random_state import exact_random_state
 from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_split
 from piano.core.torch_settings import scvi_tools_backend_settings
-from piano.core.training_data import sampler_device
 from piano.core.training_output import epoch_number, format_piano_losses, format_scvi_losses, note
-from piano.utils.data import SubsetAnnDataset, TensorBatchSampler, batch_on_device, loader_dataset
+from piano.utils.data import batch_on_device
 
 
 @dataclass(frozen=True)
 class TrainingSetup:
     """What a plan's setup builds for the Trainer: the training loader and the optimizer."""
-    train_loader: DataLoader
+    train_loader: object
     optimizer: torch.optim.Optimizer
 
 
@@ -129,6 +127,17 @@ class TrainingPlan(ABC):
         self.train_indices = None
         self.validation_indices = None
         self.n_obs = None
+
+    def _loader(self, *, indices=None, shuffle=False, drop_last=False, samples_per_class=None,
+                worker_init_fn=None, generator=None, exact=False):
+        """Build one loader for this run using the plan's sampling rules."""
+        mode = self.run.config.data.memory_mode
+        return self.run.loader_factory(
+            self.run.dataset, batch_size=self.run.config.training.batch_size, memory_mode=mode, device=self.run.device,
+            num_workers=self.num_workers, indices=indices, shuffle=shuffle, drop_last=drop_last,
+            samples_per_class=samples_per_class, worker_init_fn=worker_init_fn, generator=generator, exact=exact,
+            persistent_workers=self.persistent_workers and not exact, pin_memory=mode not in ('GPU', 'SparseGPU'),
+        )
 
     def training_context(self):
         """The context the whole training call runs in: none by default."""
@@ -231,13 +240,13 @@ class PianoTrainingPlan(TrainingPlan):
         counts the batches and cells of an epoch, which the weights and the per-cell losses need.
         """
         nvtx.range_push("Initialize training")
-        train_loader = self._loader()
-        # Batches and cells per epoch as the sampler draws them; with stratified sampling, an epoch has fewer than all
-        # cells
-        sampler = train_loader.sampler
-        self.n_batches = len(sampler)
         data, training = self.run.config.data, self.run.config.training
-        self.n_cells = self.n_batches * training.batch_size if data.drop_last else sampler.total_samples
+        worker_init_fn, generator = self.run.reseed()
+        train_loader, self.n_cells = self._loader(
+            shuffle=data.shuffle, drop_last=data.drop_last, samples_per_class=data.samples_per_class,
+            worker_init_fn=worker_init_fn, generator=generator,
+        )
+        self.n_batches = len(train_loader)
 
         note(self.run.config.output,
              f'Training started using device={self.run.device} and memory_mode={data.memory_mode} '
@@ -247,26 +256,6 @@ class PianoTrainingPlan(TrainingPlan):
         self.run.network.train()  # Set to training mode, as opposed to .eval()
         nvtx.range_pop()  # "Initialize training"
         return TrainingSetup(train_loader, optimizer)
-
-    def _loader(self):
-        """
-        The training loader after reseeding (the run's reseed, which gives its worker seeding and generator):
-        minibatches of the sampler, stratified with samples_per_class.
-        """
-        worker_init_fn, generator = self.run.reseed()
-        data, training = self.run.config.data, self.run.config.training
-        sampler = TensorBatchSampler(
-            self.run.dataset, batch_size=training.batch_size, device=sampler_device(data.memory_mode),
-            shuffle=data.shuffle, drop_last=data.drop_last, samples_per_class=data.samples_per_class,
-        )
-        # The sampler draws from the dataset (its class labels); the loader reads the dataset, or its StoredBatches view
-        # when 'CPU' and 'SparseCPU' feed a GPU (loader_dataset)
-        return DataLoader(
-            loader_dataset(self.run.dataset, data.memory_mode, self.run.device), batch_size=None,
-            num_workers=self.num_workers, sampler=sampler, worker_init_fn=worker_init_fn, generator=generator,
-            persistent_workers=self.persistent_workers,
-            pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
-        )
 
     def optimizer(self):
         """PIANO's optimizer for the network: AdamW with the settings' learning rate and weight decay."""
@@ -371,6 +360,7 @@ class ScviTrainingPlan(TrainingPlan):
         # With checkpoint_epochs, the epoch of the lowest validation ELBO is kept for model_best.pt (no min_delta)
         self._lowest_validation_elbo, self._best_weights = math.inf, None
         self._validation_loader = None
+        self._loader_generator = None  # Exact scVI draws from the global generator.
         self.history = {}
 
     def setup(self):
@@ -398,23 +388,13 @@ class ScviTrainingPlan(TrainingPlan):
         seeding and loader generator.
         """
         worker_init_fn, generator = self.run.reseed()
-        shuffle, drop_last = self.run.config.data.shuffle, self.run.config.data.drop_last
-        train_loader = self._subset_loader(train_indices, shuffle, drop_last, worker_init_fn, generator)
-        validation_loader = self._subset_loader(validation_indices, False, False, worker_init_fn, generator)
-        return train_loader, validation_loader
-
-    def _subset_loader(self, indices, shuffle, drop_last, worker_init_fn, generator):
-        """A loader over the given cells of the training dataset, in minibatches of batch_size."""
+        self._loader_generator = generator
         data = self.run.config.data
-        subset = SubsetAnnDataset(self.run.dataset, indices, device=sampler_device(data.memory_mode))
-        sampler = TensorBatchSampler(subset, batch_size=self.run.config.training.batch_size,
-                                     device=sampler_device(data.memory_mode), shuffle=shuffle, drop_last=drop_last)
-        return DataLoader(
-            loader_dataset(subset, data.memory_mode, self.run.device), batch_size=None, num_workers=self.num_workers,
-            sampler=sampler, worker_init_fn=worker_init_fn, generator=generator,
-            persistent_workers=self.persistent_workers,
-            pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
-        )
+        train_loader, _ = self._loader(indices=train_indices, shuffle=data.shuffle, drop_last=data.drop_last,
+                                       worker_init_fn=worker_init_fn, generator=generator)
+        validation_loader, _ = self._loader(indices=validation_indices, worker_init_fn=worker_init_fn,
+                                            generator=generator)
+        return train_loader, validation_loader
 
     def optimizer(self):
         """
@@ -502,7 +482,7 @@ class ScviTrainingPlan(TrainingPlan):
         # The CPU's and this CUDA device's global generators, and the loader's own generator (deterministic=True)
         device = self.run.device
         cuda_devices = [device] if device.type == 'cuda' else []
-        generator = self._validation_loader.generator
+        generator = self._loader_generator
         generator_state = generator.get_state() if generator is not None else None
         with torch.random.fork_rng(devices=cuda_devices):
             metrics = self._validation_metrics()
@@ -570,28 +550,8 @@ class ExactScviTrainingPlan(ScviTrainingPlan):
             yield
 
     def loaders(self, train_indices, validation_indices):
-        """
-        The training and validation loaders of these cells, as scvi-tools' (_exact_subset_loader). Not reseeded:
-        training goes on from the random state of training_context.
-        """
-        drop_last = self.run.config.data.drop_last
-        train_loader = self._exact_subset_loader(train_indices, shuffle=True, drop_last=drop_last)
-        validation_loader = self._exact_subset_loader(validation_indices, shuffle=False, drop_last=False)
+        """Continue from training_context's global random state, as scvi-tools does."""
+        train_loader, _ = self._loader(indices=train_indices, shuffle=True, drop_last=self.run.config.data.drop_last,
+                                       exact=True)
+        validation_loader, _ = self._loader(indices=validation_indices, exact=True)
         return train_loader, validation_loader
-
-    def _exact_subset_loader(self, indices, shuffle, drop_last):
-        """
-        A loader over the given cells of the training dataset in minibatches of batch_size, drawing its random numbers
-        as scvi-tools' loaders do: each iteration draws the loader's base seed from torch's CPU generator, then, when
-        shuffling, torch's RandomSampler draws its own seed from it and permutes the cells with a generator of that seed.
-        So the loader has no generator of its own, and no persistent workers (which would draw the base seed only once).
-        """
-        data = self.run.config.data
-        subset = SubsetAnnDataset(self.run.dataset, indices, device=sampler_device(data.memory_mode))
-        order = RandomSampler(subset) if shuffle else SequentialSampler(subset)
-        return DataLoader(
-            loader_dataset(subset, data.memory_mode, self.run.device), batch_size=None, num_workers=self.num_workers,
-            sampler=BatchSampler(order, batch_size=self.run.config.training.batch_size, drop_last=drop_last),
-            persistent_workers=False,
-            pin_memory=(data.memory_mode not in ('GPU', 'SparseGPU')),  # speeds up host to device copy
-        )

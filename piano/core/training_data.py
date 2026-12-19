@@ -15,12 +15,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Training data: the encodings of the training covariates (Encodings, from encode_covariates), the training AnnDatas
-(TrainingData: the caller's, then the AnnDatas training reads), the datasets built over them for a memory mode
-(make_dataset, which core/inference also uses for queries), and the device of the minibatch indices drawn from them
-(sampler_device).
-Settings come from a Config passed to each call, never stored, apart from the training memory mode, which decides the
-one dataset TrainingData keeps. No function here prints (the dataset classes it builds may) or warns.
+Training inputs, fitted covariate encodings and dataset construction for training and queries.
+Each model prepares its own cells and owns the dataset it caches.
 """
 
 from dataclasses import asdict, dataclass
@@ -28,9 +24,9 @@ from dataclasses import asdict, dataclass
 import anndata as ad
 import numpy as np
 import pandas as pd
-import torch
 
-from piano.core.adata_checks import check_adata_memory_mode, class_sizes
+from piano.core.adata_checks import check_adata_memory_mode, checked_adata_list, class_sizes
+from piano.core.loaders import make_loader
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset
 from piano.utils.preprocessing import _get_counts_matrix
@@ -204,25 +200,31 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     raise NotImplementedError('Only GPU, SparseGPU, SparseCPU, CPU, and backed modes are supported')
 
 
-def sampler_device(memory_mode):
-    """Return the device of the minibatch indices: the GPU in the GPU memory modes if one is available, else the CPU."""
-    return 'cuda' if memory_mode in ("GPU", "SparseGPU") and torch.cuda.is_available() else 'cpu'
-
-
 class TrainingData:
-    """
-    The training AnnDatas: first the caller's, then (prepare_adatas) the AnnDatas training reads; and the training
-    dataset over them, built once for the training memory mode and kept. Saves do not hold it.
+    """Share AnnData inputs and the functions that build datasets and loaders across models.
+
+    Pass one AnnData or a list or tuple of AnnDatas in cell order. Models fit their own covariate mappings and keep separate
+    training caches. Supplying factories changes how batches are read without changing the training loop.
     """
 
-    def __init__(self, adatas):
-        self.adatas = list(adatas)
-        # Whether prepare_adatas ran, so a second call changes nothing
-        self._adatas_prepared = False
-        # The training memory mode (set_training_memory_mode; piano.core.devices), the only memory mode whose dataset is
-        # kept
-        self._training_memory_mode = None
-        self._dataset = None
+    def __init__(self, adata, *, dataset_factory=make_dataset, loader_factory=make_loader):
+        if not callable(dataset_factory) or not callable(loader_factory):
+            raise TypeError("dataset_factory and loader_factory must be callable")
+        self.adata = adata
+        self.adatas = checked_adata_list(adata)
+        self.dataset_factory = dataset_factory
+        self.loader_factory = loader_factory
+        self.training_memory_mode = None
+        self.cached_dataset = None
+
+    def prepare(self, layer, copy_adata, memory_mode):
+        """Prepare independent model inputs, preserving backed reads and materializing views once."""
+        adatas = self.adatas
+        if memory_mode != 'backed':
+            adatas = [_training_adata(a, layer, _must_copy_counts(a, copy_adata)) for a in adatas]
+        prepared = TrainingData(adatas, dataset_factory=self.dataset_factory, loader_factory=self.loader_factory)
+        prepared.training_memory_mode = memory_mode
+        return prepared
 
     @property
     def n_cells(self):
@@ -233,34 +235,17 @@ class TrainingData:
         """The number of training cells of each class of stratify_column, {label: number of cells} (class_sizes)."""
         return class_sizes(self.adatas, stratify_column)
 
-    def prepare_adatas(self, layer, copy_adata, memory_mode):
-        """
-        Replace the caller's training AnnDatas by the AnnDatas training reads, once (a second call changes nothing, even
-        with other arguments):
-        - memory_mode, the training memory mode (piano.core.devices): 'backed' AnnDatas are used as they are (their
-          counts stay on disk); in any other memory mode each AnnData is replaced by one with only X, obs and var, obs
-          and var always copied;
-        - layer: the layer that holds the counts (None: X), which become the new AnnData's X;
-        - copy_adata: copy the counts; otherwise they are shared with the caller's AnnData, unless it is a view, whose
-          counts are always copied (_must_copy_counts).
-        """
-        if self._adatas_prepared:
-            return
-        if memory_mode != 'backed':
-            self.adatas = [_training_adata(adata, layer, _must_copy_counts(adata, copy_adata)) for adata in self.adatas]
-        self._adatas_prepared = True
-
     def set_training_memory_mode(self, memory_mode):
         """
         Make memory_mode the training memory mode (piano.core.devices). Raises RuntimeError if a training dataset of
         another training memory mode is kept.
         """
-        if self.has_dataset() and memory_mode != self._training_memory_mode:
+        if self.cached_dataset is not None and memory_mode != self.training_memory_mode:
             raise RuntimeError(
-                f"The training dataset was built in memory_mode='{self._training_memory_mode}', so the training memory "
+                f"The training dataset was built in memory_mode='{self.training_memory_mode}', so the training memory "
                 f"mode cannot change to '{memory_mode}'"
             )
-        self._training_memory_mode = memory_mode
+        self.training_memory_mode = memory_mode
 
     def check_memory_mode(self, memory_mode):
         """
@@ -271,42 +256,16 @@ class TrainingData:
         for index, adata in enumerate(self.adatas):
             check_adata_memory_mode(adata, index, memory_mode)
 
-    @property
-    def training_memory_mode(self):
-        """
-        Return the training memory mode (see piano.core.devices), or None before it is set.
-
-        The kept training dataset is built in this memory mode.
-        """
-        return self._training_memory_mode
-
-    def has_dataset(self):
-        """Whether the training dataset was built and kept (dataset() in the training memory mode)."""
-        return self._dataset is not None
-
-    def kept_dataset(self):
-        """The kept training dataset (call only if has_dataset()); never builds one."""
-        return self._dataset
-
     def dataset(self, config, encodings):
-        """
-        The training dataset, in the training memory mode (set_training_memory_mode): built on the first call, then kept
-        and returned by later calls. config gives the stratify column and the other settings; its memory_mode is not
-        read. A caller wanting another memory mode uses inference_dataset.
-        """
-        if not self.has_dataset():
-            self._dataset = self._build_dataset(self._training_memory_mode, config, encodings)
-        return self.kept_dataset()
+        """Build the training dataset once. Only training populates this cache."""
+        if self.cached_dataset is None:
+            self.cached_dataset = self._build_dataset(self.training_memory_mode, config, encodings)
+        return self.cached_dataset
 
     def inference_dataset(self, memory_mode, config, encodings):
-        """
-        The dataset of the training cells for one inference call in memory_mode, the call's inference memory mode
-        (piano.core.devices): the kept training dataset when one is kept in memory_mode (has_dataset() and memory_mode
-        is the training memory mode), else a new one that is not kept (built after checking that memory_mode can read
-        the training AnnDatas; ValueError otherwise).
-        """
-        if self.has_dataset() and memory_mode == self._training_memory_mode:
-            return self.kept_dataset()
+        """Reuse a matching training dataset or read a temporary one for this prediction."""
+        if self.cached_dataset is not None and memory_mode == self.training_memory_mode:
+            return self.cached_dataset
         self.check_memory_mode(memory_mode)
         return self._build_dataset(memory_mode, config, encodings)
 
@@ -316,7 +275,8 @@ class TrainingData:
         stratify_column; the caller decides whether to keep it (dataset) or not (inference_dataset).
         """
         stratify_column = config.data.stratify_column
-        datasets = [make_dataset(adata, memory_mode, config, encodings, stratify_column) for adata in self.adatas]
+        datasets = [self.dataset_factory(adata, memory_mode, config, encodings, stratify_column)
+                    for adata in self.adatas]
         if len(datasets) > 1:
             return ConcatAnnDataset(datasets)
         return datasets[0]
