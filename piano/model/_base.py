@@ -410,29 +410,26 @@ class _VAEModel:
         self._check_shuffle_fits_sampling(shuffle)
         _arguments.validate_progress_settings_agree(show_minibatch_progress, show_training_output)
 
-        # Check for duplicate names before validating values. None means that a stopping option was omitted.
-        plan = _arguments.plan_settings(plan_kwargs, self._plan_kwargs_settings)
-        stopping = {name: value for name, value in (('patience', patience), ('min_delta', min_delta))
-                    if value is not None}
-        trainer_kwargs = {key: value for key, value in trainer_kwargs.items()
-                          if not (key in _arguments.TRAINER_KWARGS_ALIASES and value is None)}
+        if plan_kwargs is None:
+            plan_kwargs = {}
+        _arguments.validate_plan_keys(plan_kwargs, self._plan_kwargs_settings)
         _arguments.validate_known_trainer_keywords(trainer_kwargs)
         if 'early_stopping_monitor' in trainer_kwargs:
             self._check_early_stopping_monitor(trainer_kwargs['early_stopping_monitor'])
-        trainer = _arguments.by_field_name({**stopping, **trainer_kwargs}, _arguments.TRAINER_KWARGS_ALIASES)
-        _arguments.validate_arguments_not_none({'batch_size': batch_size, 'early_stopping': early_stopping})
-        _arguments.validate_train_arguments(max_epochs, batch_size, early_stopping, plan_kwargs, stopping,
-                                            trainer_kwargs, checkpoint_dir)
+
+        # Only stopping options treat None as omitted, by either spelling.
+        trainer = {'patience': patience, 'min_delta': min_delta, **trainer_kwargs}
+        trainer = {name: value for name, value in trainer.items()
+                   if value is not None or name == 'early_stopping_monitor'}
+        settings = _arguments.resolve_training_settings(
+            max_epochs, batch_size, early_stopping, checkpoint_dir, plan_kwargs, trainer)
         _arguments.validate_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
 
         changes = {
-            **self._training_defaults, 'early_stopping_monitor': self._early_stopping_monitor,
-            'batch_size': batch_size, 'early_stopping': early_stopping, 'shuffle': shuffle, **plan, **trainer,
-            'outdir': checkpoint_dir, 'checkpoint_epochs': checkpoint_epochs,
+            **self._training_defaults, 'early_stopping_monitor': self._early_stopping_monitor, **settings,
+            'shuffle': shuffle, 'checkpoint_epochs': checkpoint_epochs,
             'print_epoch_lines': show_training_output, 'show_minibatch_progress': show_minibatch_progress,
         }
-        if max_epochs is not None:
-            changes['max_epochs'] = max_epochs
         if drop_last is not None:
             changes['drop_last'] = drop_last
         # None restores the default split even if a previous call specified a training fraction.

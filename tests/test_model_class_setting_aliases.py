@@ -196,6 +196,17 @@ def test_train_refuses_a_setting_and_its_alias(setting):
         model.train(**TRAINING, **{setting: value, alias: value})
 
 
+@pytest.mark.parametrize('kwargs, message', [
+    ({'plan_kwargs': {'lr': None, 'unknown': 1}}, "plan_kwargs 'unknown'"),
+    ({'plan_kwargs': {'max_kld_weight': 1, 'max_kl_weight': 1, 'lr': None}}, "plan_kwargs 'lr'=None"),
+    ({'patience': 1, 'early_stopping_patience': 1, 'early_stopping_monitor': None}, 'early_stopping_monitor=None'),
+])
+def test_train_reports_the_first_option_error(kwargs, message):
+    model = make_model('SCVI', latent_size=4)
+    with pytest.raises(NotImplementedError, match=message):
+        model.train(**TRAINING, **kwargs)
+
+
 # Values each name of a train() setting is given, valid and invalid, None included
 PLAN_KWARGS_INPUTS = [None, 0.5, 0, -1, 'a']
 TRAIN_INPUTS = {'patience': [None, 7, 0, -1, 2.5, 'a'], 'min_delta': [None, 0.5, 0, -1, 'a']}
