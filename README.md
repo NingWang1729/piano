@@ -98,6 +98,7 @@ page describes the flags, the modes, and the output.
   how to port a script, what the classes take, exact mode, and how the classes differ from scvi-tools.
 - [Command line](https://github.com/NingWang1729/piano/blob/master/docs/command_line.md): the modes, flags, and output
   of `python -m piano`.
+- [Model defaults](https://github.com/NingWang1729/piano/blob/master/docs/defaults.md) compares Python and CLI settings.
 - [Classes and functions](https://github.com/NingWang1729/piano/blob/master/docs/classes.md): the public API, and how
   the classes fit together.
 - [CHANGELOG](https://github.com/NingWang1729/piano/blob/master/CHANGELOG.md): what changed in each version. If you
