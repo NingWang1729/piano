@@ -16,7 +16,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import dataclasses
 import importlib
 import os
 import warnings
@@ -105,37 +104,23 @@ def restore_determinism_flags(monkeypatch):
     torch.use_deterministic_algorithms(algorithms, warn_only=warn_only)
 
 
-def settings_in_effect(torch_settings, set_cublas_workspace_config):
-    """The DeterminismSettings that torch's flags and the environment now hold."""
-    return torch_settings.DeterminismSettings(
-        cudnn_deterministic=torch.backends.cudnn.deterministic, cudnn_benchmark=torch.backends.cudnn.benchmark,
-        deterministic_algorithms=torch.are_deterministic_algorithms_enabled(),
-        cublas_workspace_config=os.environ.get('CUBLAS_WORKSPACE_CONFIG'),
-        set_cublas_workspace_config=set_cublas_workspace_config,
-    )
-
-
 def test_set_deterministic_true_sets_flags_and_variable(restore_determinism_flags, torch_settings):
-    """
-    Without CUBLAS_WORKSPACE_CONFIG, flag True sets it to ':4096:8' and turns on the flags, and its record says so and
-    that it set the variable.
-    """
+    """Enabling determinism sets the workspace variable only on the first call."""
     monkeypatch = restore_determinism_flags
     monkeypatch.delenv('CUBLAS_WORKSPACE_CONFIG')
     torch.backends.cudnn.benchmark = True
 
-    applied = torch_settings.set_deterministic(True)
+    set_workspace = torch_settings.set_deterministic(True)
     assert torch.backends.cudnn.deterministic is True
     assert torch.backends.cudnn.benchmark is False
     assert torch.are_deterministic_algorithms_enabled()
     assert os.environ['CUBLAS_WORKSPACE_CONFIG'] == ':4096:8'
-    assert applied == settings_in_effect(torch_settings, set_cublas_workspace_config=True)
+    assert set_workspace is True
+    assert torch_settings.set_deterministic(True) is False
 
 
 def test_set_deterministic_prints_and_warns_nothing(restore_determinism_flags, capsys, torch_settings):
-    """
-    train() prints the note and gives the CUDA warning; set_deterministic only returns what it applied.
-    """
+    """The caller handles the note and CUDA warning."""
     monkeypatch = restore_determinism_flags
     monkeypatch.delenv('CUBLAS_WORKSPACE_CONFIG')
     monkeypatch.setattr(torch.cuda, 'is_initialized', lambda: True)
@@ -147,41 +132,31 @@ def test_set_deterministic_prints_and_warns_nothing(restore_determinism_flags, c
 
 
 def test_set_deterministic_true_keeps_users_variable(restore_determinism_flags, torch_settings):
-    """A CUBLAS_WORKSPACE_CONFIG the user set is kept, and the record says set_deterministic did not set it."""
+    """Keep the user's workspace setting without claiming to have set it."""
     monkeypatch = restore_determinism_flags
     monkeypatch.setenv('CUBLAS_WORKSPACE_CONFIG', ':16:8')
 
-    applied = torch_settings.set_deterministic(True)
+    set_workspace = torch_settings.set_deterministic(True)
     assert os.environ['CUBLAS_WORKSPACE_CONFIG'] == ':16:8'
     assert torch.backends.cudnn.deterministic is True
     assert torch.are_deterministic_algorithms_enabled()
-    assert applied == settings_in_effect(torch_settings, set_cublas_workspace_config=False)
+    assert set_workspace is False
 
 
 def test_set_deterministic_false_turns_flags_off(restore_determinism_flags, torch_settings):
-    """
-    Flag False turns off what an earlier deterministic run turned on and leaves cudnn.benchmark and the variable alone,
-    and its record says so.
-    """
+    """Disabling determinism leaves cudnn.benchmark and the workspace variable alone."""
     monkeypatch = restore_determinism_flags
     monkeypatch.delenv('CUBLAS_WORKSPACE_CONFIG')
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = True
     torch.use_deterministic_algorithms(True)
 
-    applied = torch_settings.set_deterministic(False)
+    set_workspace = torch_settings.set_deterministic(False)
     assert torch.backends.cudnn.deterministic is False
     assert torch.backends.cudnn.benchmark is True
     assert not torch.are_deterministic_algorithms_enabled()
     assert 'CUBLAS_WORKSPACE_CONFIG' not in os.environ
-    assert applied == settings_in_effect(torch_settings, set_cublas_workspace_config=False)
-
-
-def test_set_deterministic_record_is_frozen(restore_determinism_flags, torch_settings):
-    """The record is what was applied: it cannot be changed afterwards."""
-    applied = torch_settings.set_deterministic(True)
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        applied.cudnn_benchmark = True
+    assert set_workspace is False
 
 
 # ---------------------------------------------------------------------------

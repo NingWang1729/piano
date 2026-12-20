@@ -17,28 +17,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 torch's precision and determinism settings, all process-wide: context managers that change some of them inside a with
 block and restore the caller's settings on exit, also on an exception (other threads of the process see them inside
-the block too), and set_deterministic, which sets the determinism flags for the rest of the process and returns what
-it applied (DeterminismSettings). Nothing here prints or warns, so each caller keeps its own messages.
+the block too), and set_deterministic, which sets the determinism flags for the rest of the process and reports whether
+it set CUBLAS_WORKSPACE_CONFIG. Nothing here prints or warns, so each caller keeps its own messages.
 """
 
 import os
 from contextlib import contextmanager
-from dataclasses import dataclass
 
 import torch
-
-
-@dataclass(frozen=True)
-class DeterminismSettings:
-    """
-    torch's process-wide determinism settings in effect after set_deterministic, and whether set_deterministic set
-    CUBLAS_WORKSPACE_CONFIG itself (the user had not), so the caller can tell the user.
-    """
-    cudnn_deterministic: bool
-    cudnn_benchmark: bool
-    deterministic_algorithms: bool
-    cublas_workspace_config: str | None  # The value in effect, None if unset
-    set_cublas_workspace_config: bool
 
 
 @contextmanager
@@ -74,18 +60,14 @@ def scvi_tools_backend_settings():
         torch.use_deterministic_algorithms(caller_settings[2], warn_only=caller_settings[3])
 
 
-def set_deterministic(flag):
-    """
-    Turn torch's deterministic algorithms on (flag True) or off (flag False), process-wide, and return the settings
-    then in effect as a DeterminismSettings. It sets the environment variable CUBLAS_WORKSPACE_CONFIG only with flag
-    True, and only if the user had not set it.
-    """
+def set_deterministic(flag) -> bool:
+    """Set torch's process-wide determinism flags. Return True only when this call sets CUBLAS_WORKSPACE_CONFIG."""
     if not flag:
         # These settings are process-wide, so turn off what an earlier deterministic run turned on; cudnn.benchmark
         # is left as it is
         torch.backends.cudnn.deterministic = False
         torch.use_deterministic_algorithms(False)
-        return _determinism_settings(set_cublas_workspace_config=False)
+        return False
 
     # Deterministic cuBLAS matrix products need a fixed workspace size, set by an environment variable
     # (https://docs.nvidia.com/cuda/cublas/index.html#results-reproducibility); without it, deterministic training on a
@@ -99,15 +81,4 @@ def set_deterministic(flag):
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
     torch.use_deterministic_algorithms(True)
-    return _determinism_settings(set_cublas_workspace_config=sets_variable)
-
-
-def _determinism_settings(set_cublas_workspace_config):
-    """Return torch's determinism settings now in effect, read from torch and the environment."""
-    return DeterminismSettings(
-        cudnn_deterministic=torch.backends.cudnn.deterministic,
-        cudnn_benchmark=torch.backends.cudnn.benchmark,
-        deterministic_algorithms=torch.are_deterministic_algorithms_enabled(),
-        cublas_workspace_config=os.environ.get('CUBLAS_WORKSPACE_CONFIG'),
-        set_cublas_workspace_config=set_cublas_workspace_config,
-    )
+    return sets_variable
