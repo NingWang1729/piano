@@ -243,7 +243,7 @@ def write_model(dir_path, prefix, overwrite, *, state, adata, model_name, init_a
 
     # Write the info file last so load() only sees complete saves.
     info = {
-        'piano_version': __version__, 'class': model_name, 'init_args': as_record(init_args), 'files': names,
+        'piano_version': __version__, 'class': model_name, 'init_args': init_args, 'files': names,
     }
     text = json.dumps(info, indent=1, default=_numpy_to_json)
     with open(get_save_path(dir_path, prefix, 'info'), 'w') as file:
@@ -253,6 +253,9 @@ def write_model(dir_path, prefix, overwrite, *, state, adata, model_name, init_a
 
 def _numpy_to_json(value):
     """The JSON form of numpy scalars, numpy arrays and pandas Indexes as Python values; others raise TypeError."""
+    # longdouble.item() can return another NumPy scalar, causing recursive JSON conversion.
+    if isinstance(value, np.floating):
+        return float(value)
     if isinstance(value, np.generic):
         return value.item()
     if isinstance(value, (np.ndarray, pd.Index)):

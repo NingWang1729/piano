@@ -352,6 +352,25 @@ def test_save_folder_holds_the_info_file_and_the_model_state(tmp_path, save_annd
     assert written <= set(json.loads((tmp_path / 'model' / 'piano_model.json').read_text())['files'])
 
 
+def test_save_records_extended_precision_dropout_as_a_number(tmp_path):
+    # A NumPy longdouble can remain a NumPy scalar after item(), causing recursive JSON conversion.
+    model = make_model('PIANO', dropout_rate=np.longdouble('0.125'))
+    folder = tmp_path / 'model'
+    model.save(str(folder))
+    info = json.loads((folder / 'piano_model.json').read_text())
+    assert info['init_args']['dropout_rate'] == 0.125
+
+
+def test_save_records_constructor_arguments_before_caller_mutation(tmp_path):
+    keys = ['donor']
+    model = make_model('PIANO', categorical_covariate_keys=keys)
+    keys.append('another_column')
+    folder = tmp_path / 'model'
+    model.save(str(folder))
+    info = json.loads((folder / 'piano_model.json').read_text())
+    assert info['init_args']['categorical_covariate_keys'] == ['donor']
+
+
 @pytest.mark.parametrize('class_name, kwargs', MODELS)
 def test_untrained_model_on_fewer_cells_than_the_default_batch_size_saves_and_loads(tmp_path, class_name, kwargs):
     # 100 cells are fewer than both default batch sizes: construction, save and load work (no batch check before

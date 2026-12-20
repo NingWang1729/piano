@@ -182,7 +182,6 @@ class _BaseModel:
         """
         adatas = checked_adata_list(adata)
         self._adata = adata
-        self._init_args = init_args
         # Each epoch's metrics over all train() calls, {name: [value per epoch]}; None before training
         self._history = None
         # The (accelerator, devices) the user last chose, in load(), load_weights(), or a train() call that succeeded,
@@ -194,6 +193,7 @@ class _BaseModel:
         self._requested_memory_mode = (None if requested_memory_mode is None
                                        else canonical_memory_mode(requested_memory_mode))
         config, notes = self._creation_config(adatas, model_settings)
+        self._init_args = _files.as_record(init_args)
 
         # The checks of creation, in order: compiling on the CPU needs a C++ compiler (without a GPU
         # training runs on the CPU), then the AnnDatas; the notes are warned once the AnnDatas passed
@@ -712,8 +712,9 @@ class _BaseModel:
     def save(self, dir_path, prefix=None, overwrite=False, save_anndata=False):
         """
         Save the model to the folder dir_path, as scvi-tools' save(), for load(): its class, constructor arguments,
-        weights, history and training state, and with save_anndata=True its AnnData. Missing parent folders are created,
+        weights, history, and training state, and with save_anndata=True its AnnData. Missing parent folders are created,
         and files that this save did not write before are never changed or removed.
+        The saved arguments reflect the values at construction, even if you later edit an input list or array.
 
         :param prefix: Put before each file name (no path separators), so several models can be saved in one folder;
             load() needs the same.
