@@ -103,25 +103,30 @@ PIANO fits one batch vocabulary across sources and applies `drop_last` once per 
 batch of one cell is incompatible with batch normalization.
 
 Use one `memory_mode` for the model. For a backed H5AD with an AnnTile, pass `memory_mode="backed"`.
-Mixed training uses indexed reads from the tile store so the sampler can draw cells across inputs.
 Keep the sources open and unchanged. Save the model without embedding the data and pass the same
 sources to `piano.model.PIANO.load(path, adata=sources)` to train again from the saved weights.
 
 ### How PIANO chooses the loader
 
-AnnData alone uses the usual PyTorch loader. For PIANO training on one or more AnnTile stores,
-PIANO selects `AnnTileLoader` automatically when all stores use the same cell block size and
-`batch_size` is a multiple of that size. Gene-only views work directly. CPU and SparseCPU use
-AnnTile's compressed CPU mode, GPU and SparseGPU use GPU mode, and backed reads from disk.
+AnnData alone uses the usual PyTorch loader. With a mixture of sources, PIANO shuffles
+individual AnnData cells and blocks from randomized AnnTile stores in one pool each epoch.
+Each store uses its own block size. A short final block stays in the pool. The proportions
+of the sources can vary across minibatches. PIANO chooses a random starting cell so that
+every cell has the same chance of falling in a dropped final batch.
 
-With `shuffle=True`, AnnTile shuffles blocks each epoch. Cells within a block usually stay together.
-Consider shuffling cells when writing the store if the original order groups similar cells.
-PIANO keeps its own default of `drop_last=True`. Pass `drop_last=False` to include a partial batch.
-Compiled training can then cache separate graphs for the full and final batch sizes.
+A single randomized store with an aligned batch size uses `AnnTileLoader` directly.
+With `shuffle=False`, PIANO keeps input order and can stream compatible whole stores
+together. Gene-only views work directly. CPU and SparseCPU use AnnTile's compressed
+CPU mode, GPU and SparseGPU use GPU mode, and backed reads from disk.
 
-Mixed inputs, cell subsets, stratified sampling, scVI splits, incompatible blocks, and explicit
-positive PyTorch worker counts use indexed reads. PIANO warns when training takes this path.
-Inference always uses indexed reads for AnnTile.
+When shuffling, PIANO samples file-order and user-ordered stores by cell because their
+neighbors may be correlated. These stores and cell subsets use indexed reads from disk.
+Other eligible stores can still stream blocks in the same run. Stratified sampling, scVI
+splits, and explicit positive worker counts use indexed reads for all tiles. PIANO warns
+when training takes this path. Inference always uses indexed reads for AnnTile.
+
+PIANO applies `drop_last=True` once across all sources. Pass `drop_last=False` to include
+a partial batch. Compiled block training can cache separate graphs for the two sizes.
 
 ## Command line
 ```bash

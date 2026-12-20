@@ -73,12 +73,10 @@ def expected_rows(originals):
         expected.append(np.column_stack((original.X.toarray(), np.eye(3)[codes], original.obs['dose'])))
     return np.vstack(expected).astype(np.float32)
 
-def test_training_defaults(stores, used_loaders, batches):
+def test_training_defaults(stores, batches):
     originals, tiles = stores
     model = make_model(PIANO, tiles)
     model.train(max_epochs=1, accelerator='cpu', batch_size=32)
-    assert used_loaders
-    assert all(loader.shuffle and loader.drop_last for loader in used_loaders)
     assert [len(batch) for batch in batches] == [32, 32]
     # Each dose identifies one original cell even after shuffling and dropping the tail.
     expected = expected_rows(originals)
@@ -121,16 +119,87 @@ def test_reload_with_supplied_store_and_query_view(stores, tmp_path):
     actual = loaded.get_latent_representation(view, indices=rows, batch_size=32)
     np.testing.assert_allclose(actual, expected[order[rows]], rtol=1e-5, atol=1e-6)
 
-@pytest.mark.parametrize('case', ['split', 'batch_size', 'mixed'])
-def test_indexed_fallback(stores, used_loaders, capsys, recwarn, case):
+@pytest.fixture
+def scheduled_blocks(monkeypatch):
+    consumed = []
+    read = anntile.AnnTileDataset.iter_blocks
+
+    def record(dataset, block_ids, *, blocks_per_read):
+        blocks = read(dataset, block_ids, blocks_per_read=blocks_per_read)
+        for block_id, block in zip(block_ids, blocks, strict=True):
+            consumed.append((dataset.cell_block, int(block_id)))
+            yield block
+
+    monkeypatch.setattr(anntile.AnnTileDataset, 'iter_blocks', record)
+    return consumed
+
+@pytest.mark.parametrize('case', ['split', 'file', 'given'])
+def test_indexed_fallback(stores, tmp_path, used_loaders, scheduled_blocks, capsys, recwarn, case):
     originals, tiles = stores
-    if case == 'mixed':
-        tiles[1] = originals[1]
+    if case == 'given':
+        # Write a user permutation separately so it cannot be mistaken for a writer shuffle.
+        path = tmp_path / 'given.anntile'
+        anntile.write(originals[0], path, cell_order=np.arange(39)[::-1])
+        tiles[0] = anntile.open(path)
     # SCVI defaults to a validation split. PIANO uses all cells.
-    model = make_model(SCVI if case == 'split' else PIANO, tiles[0] if case == 'split' else tiles)
-    model.train(max_epochs=1, accelerator='cpu', batch_size=24 if case == 'batch_size' else 32, drop_last=False)
+    model = make_model(SCVI if case == 'split' else PIANO, tiles[0])
+    model.train(max_epochs=1, accelerator='cpu', batch_size=32, drop_last=False)
     assert not used_loaders
+    assert not scheduled_blocks
     out, err = capsys.readouterr()
     messages = [out, err, *(str(w.message) for w in recwarn)]
-    lines = [line.lower().replace(' ', '_') for message in messages for line in message.splitlines()]
-    assert any('indexed' in line and case in line for line in lines)
+    notices = [line.lower() for message in messages for line in message.splitlines() if 'indexed' in line.lower()]
+    assert notices
+    if case == 'split':
+        assert any('split' in line for line in notices)
+
+@pytest.fixture
+def mixed_sources(tmp_path):
+    # Temporary stores have unequal block sizes and short tails on both sides of AnnData.
+    originals = [make_store(39, 1, ['a', 'b']), make_store(25, 2, ['b', 'c']), make_store(35, 3, ['c', 'a'])]
+    sources = originals.copy()
+    for i, width in [(0, 16), (2, 32)]:
+        path = tmp_path / f'{i}.anntile'
+        anntile.write(originals[i], path, cell_block=width, cell_order='shuffle', seed=i)
+        sources[i] = anntile.open(path)
+        originals[i] = originals[i][sources[i].obs_names].copy()
+    return sources, expected_rows(originals)
+
+def train_mixed(sources, batches, **options):
+    batches.clear()
+    model = make_model(PIANO, sources)
+    model.train(max_epochs=2, accelerator='cpu', batch_size=24, **options)
+    return np.vstack(batches).reshape(2, -1, batches[0].shape[1])
+
+@pytest.mark.parametrize('shuffle', [True, False])
+def test_mixed_epochs(mixed_sources, scheduled_blocks, batches, shuffle):
+    sources, expected = mixed_sources
+    epochs = train_mixed(sources, batches, shuffle=shuffle, drop_last=False)
+    assert [len(batch) for batch in batches] == [24, 24, 24, 24, 3] * 2
+    blocks = [(16, 0), (16, 1), (16, 2), (32, 0), (32, 1)]
+    for i, rows in enumerate(epochs):
+        assert sorted(scheduled_blocks[i * 5:(i + 1) * 5]) == blocks
+        if shuffle:
+            positions = {dose: j for j, dose in enumerate(rows[:, -1])}
+            for start, stop in [(0, 16), (16, 32), (32, 39), (64, 96), (96, 99)]:
+                block = [positions[dose] for dose in expected[start:stop, -1]]
+                assert np.all(np.diff(block) % len(rows) == 1)
+            individual = np.isin(rows[:, -1], expected[39:64, -1])
+            assert np.count_nonzero(individual & ~np.roll(individual, 1)) > 1
+            # Dose identifies each cell independently of the physical order.
+            np.testing.assert_array_equal(rows[rows[:, -1].argsort()], expected[expected[:, -1].argsort()])
+        else:
+            np.testing.assert_array_equal(rows, expected)
+    if shuffle:
+        assert not np.array_equal(epochs[0], epochs[1])
+        np.testing.assert_array_equal(train_mixed(sources, batches, shuffle=True, drop_last=False), epochs)
+
+def test_mixed_drop_last(mixed_sources, scheduled_blocks, batches):
+    sources, expected = mixed_sources
+    epochs = train_mixed(sources, batches, drop_last=True)
+    assert scheduled_blocks
+    assert [len(batch) for batch in batches] == [24] * 8
+    by_dose = {row[-1]: row for row in expected}
+    for rows in epochs:
+        assert len(np.unique(rows[:, -1])) == 96
+        np.testing.assert_array_equal(rows, np.vstack([by_dose[dose] for dose in rows[:, -1]]))

@@ -230,15 +230,16 @@ class PianoTrainingPlan(TrainingPlan):
         """Return the epoch loader and the number of cells contributing to its losses."""
         data, training = self.run.config.data, self.run.config.training
         worker_init_fn, generator = self.run.reseed()
-        loader = tile_loader(self.run)
+        loader = tile_loader(self.run, self._resources)
         if loader is None:
             return self._loader(
                 shuffle=data.shuffle, drop_last=data.drop_last, samples_per_class=data.samples_per_class,
                 worker_init_fn=worker_init_fn, generator=generator,
             )
 
-        self._resources.enter_context(loader)
-        self._loader_description = f'AnnTileLoader, backend={loader.backend}'
+        self._loader_description = type(loader).__name__
+        if hasattr(loader, 'backend'):
+            self._loader_description += f', backend={loader.backend}'
         n_cells = len(self.run.dataset)
         # Epoch losses are per cell. Exclude the dropped tail from the denominator.
         if data.drop_last:

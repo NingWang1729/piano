@@ -29,6 +29,7 @@ import torch
 
 from piano._warnings import warn
 from piano.core.adata_checks import check_adata_memory_mode, class_sizes, is_indexed_source
+from piano.core.multi_source import MultiSourceLoader
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import (
@@ -194,38 +195,41 @@ def indexed_datasets(dataset):
     parts = dataset.datasets if isinstance(dataset, ConcatAnnDataset) else [dataset]
     return parts if any(isinstance(part, _IndexedDataset) for part in parts) else []
 
-def _indexed_reason(parts, data, batch_size, tile_type):
-    """Explain which sampling or storage requirement prevents whole-store loading."""
-    if data.num_workers != 'auto' and data.num_workers:
-        return 'num_workers requests PyTorch worker processes'
-    if data.samples_per_class is not None:
-        return 'stratified sampling needs individual cells'
-    if not all(isinstance(part, _IndexedDataset) for part in parts):
-        return 'mixed AnnData and indexed sources'
-    if not all(isinstance(part.source, tile_type) for part in parts):
-        return 'some sources are not AnnTile stores'
-    if any(part.source.is_view and part.source.X.cells is not None for part in parts):
+def _indexed_reason(part, shuffle, tile_type):
+    """Explain why this source requires individual row reads."""
+    if not isinstance(part.source, tile_type):
+        return 'the source is not an AnnTile store'
+    source = part.source
+    if source.is_view and source.X.cells is not None:
         return 'an AnnTile view selects individual cells'
-    if any(not np.array_equal(part.columns, np.arange(part.source.n_vars)) for part in parts):
+    if not np.array_equal(part.columns, np.arange(source.n_vars)):
         return 'training genes differ from the stored genes or their order'
-    matrices = [part.source.X.root if part.source.is_view else part.source.X for part in parts]
-    block = matrices[0].cell_block
-    if any(matrix.cell_block != block for matrix in matrices):
-        return 'stores have different cell block sizes'
-    if batch_size % block:
-        return f'batch_size must be a multiple of {block} cells for AnnTileLoader'
+    if shuffle and source.cell_order['kind'] != 'shuffle':
+        return 'the store was not randomized when written'
     return None
+
+def _tile_sources(parts, shuffle, tile_type):
+    """Return eligible stores keyed by their position among all training inputs."""
+    stores = {}
+    for i, part in enumerate(parts):
+        if isinstance(part, _IndexedDataset):
+            reason = _indexed_reason(part, shuffle, tile_type)
+            if reason:
+                warn(f'Using indexed reads for source {i} because {reason}')
+            else:
+                stores[i] = part.source
+    return stores
 
 # Draw a nonnegative signed 32-bit seed when the user leaves the shuffle order unseeded.
 _SHUFFLE_SEED_LIMIT = 2**31
 
-def tile_loader(run):
+def tile_loader(run, resources):
     """Build the joined loader for compatible whole stores, or leave sampling to PIANO."""
     parts = indexed_datasets(run.dataset)
     if not parts:
         return None
     try:
-        from anntile import AnnTile, AnnTileLoader
+        from anntile import AnnTile, AnnTileDataset, AnnTileLoader
     except ModuleNotFoundError as error:
         if error.name != 'anntile':
             raise
@@ -233,21 +237,39 @@ def tile_loader(run):
         return None
 
     data, training = run.config.data, run.config.training
-    reason = _indexed_reason(parts, data, training.batch_size, AnnTile)
-    if reason:
-        warn(f'Using indexed reads because {reason}')
+    if data.samples_per_class is not None or data.num_workers not in (0, 'auto'):
+        warn('Using indexed reads because stratified sampling or explicit workers require individual cells')
         return None
-
+    stores = _tile_sources(parts, data.shuffle, AnnTile)
+    if not stores:
+        return None
     mode = data.memory_mode.removeprefix('Sparse').lower()
-    covariates = [part.aug_data for part in parts] if parts[0].aug_data.shape[1] else None
     seed = training.random_seed if data.shuffle else None
     if data.shuffle and seed is None:
-        # AnnTile treats None as a fixed zero seed.
         seed = torch.randint(_SHUFFLE_SEED_LIMIT, ()).item()
-    return AnnTileLoader(
-        [part.source for part in parts], batch_size=training.batch_size, mode=mode, device=run.device,
-        covariates=covariates, output='joined', shuffle=data.shuffle, drop_last=data.drop_last, seed=seed,
-    )
+
+    widths = {(t.X.root if t.is_view else t.X).cell_block for t in stores.values()}
+    # A single native loader needs a common block width that divides the batch.
+    # For shuffled multi-store runs, let PIANO interleave blocks across stores.
+    if (len(stores) == len(parts) and len(widths) == 1 and not training.batch_size % next(iter(widths))
+            and (len(parts) == 1 or not data.shuffle)):
+        covariates = [part.aug_data for part in parts] if parts[0].aug_data.shape[1] else None
+        loader = AnnTileLoader(
+            list(stores.values()), batch_size=training.batch_size, mode=mode, device=run.device,
+            covariates=covariates, output='joined', shuffle=data.shuffle, drop_last=data.drop_last, seed=seed,
+        )
+        return resources.enter_context(loader)
+
+    tiles = {}
+    for i, store in stores.items():
+        cov = parts[i].aug_data
+        dataset = AnnTileDataset(store, mode=mode, device=run.device, covariates=cov if cov.shape[1] else None)
+        tiles[i] = resources.enter_context(dataset)
+    loader = MultiSourceLoader(parts, tiles, run, seed)
+    # ExitStack unwinds in reverse order. Stop outstanding reads before closing
+    # the datasets that own their buffers.
+    resources.callback(loader.close)
+    return loader
 
 def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     """
