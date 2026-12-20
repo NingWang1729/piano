@@ -25,11 +25,15 @@ from dataclasses import asdict, dataclass
 import anndata as ad
 import numpy as np
 import pandas as pd
+import torch
 
 from piano.core.adata_checks import check_adata_memory_mode, class_sizes
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
-from piano.utils.data import AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset
+from piano.utils.data import (
+    AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset, StoredBatch,
+    counts_to_tensor,
+)
 from piano.utils.preprocessing import _get_counts_matrix
 
 
@@ -157,6 +161,31 @@ def _training_adata(adata, layer, copy_adata):
     return ad.AnnData(X=X, obs=adata.obs.copy(), var=adata.var.copy())
 
 
+class _IndexedDataset(AnnDataset):
+    """Read uint16 counts in view coordinates, keeping only covariates and the model's column order in memory."""
+
+    stored_counts_dtype = torch.int16  # counts_to_tensor preserves the bits of uint16 counts
+
+    def __init__(self, source, genes, **settings):
+        self.matrix = source.X
+        # Map model genes to positions in this view once. A missing label maps to -1,
+        # which a reader could otherwise interpret as the last gene.
+        self.columns = source.var_names.get_indexer(genes)
+        if (self.columns < 0).any():
+            missing = np.asarray(genes)[self.columns < 0]
+            raise ValueError(f"Source is missing {len(missing)} training genes, e.g. {list(missing[:5])}")
+        self._initialize_cells(source.obs, **settings)
+
+    def stored_batch(self, index):
+        # The reader takes a vector of CPU positions, even for one cell. Keep a
+        # one-row matrix through conversion and remove that axis only for a scalar index.
+        rows = torch.as_tensor(index).cpu()
+        counts = self.matrix.read(np.atleast_1d(rows.numpy()), self.columns).toarray()
+        if counts.dtype != np.uint16:
+            raise TypeError(f"X.read returned {counts.dtype} counts, expected uint16")
+        tensor = counts_to_tensor(counts).to(self.aug_data.device)
+        return StoredBatch(tensor[0] if rows.ndim == 0 else tensor, self.aug_data[index])
+
 def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     """
     Return the dataset over adata in memory_mode, encoded with encodings.
@@ -176,6 +205,8 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
         obs_decoding_dict=encodings.decoding,
         stratify_column=stratify_column,
     )
+    if not isinstance(adata, ad.AnnData) and callable(getattr(adata.X, 'read', None)):
+        return _IndexedDataset(adata, encodings.var_names, **dataset_kwargs)
     match memory_mode:
         case 'GPU' | 'CPU':
             return AnnDataset(adata, notes=notes, **dataset_kwargs)
