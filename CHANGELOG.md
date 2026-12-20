@@ -15,8 +15,9 @@ All notable changes to PIANO are listed here, newest first, in the style of
   The public `TrainingData` wrapper and its dataset and loader customization options have been removed.
 - Replace `piano.highly_variable_genes` with `piano.pp.highly_variable_genes` and `piano.plot_umaps`
   with `piano.pl.plot_umaps`. Use `piano.pp.neighbors` to build the graph, `piano.tl.umap` to compute
-  coordinates, and `piano.pl.umap` for Scanpy plotting. Import covariate encoders and
-  timing helpers from `piano.utils`. See the [import paths](docs/classes.md#import-paths).
+  coordinates, and `piano.pl.umap` for Scanpy plotting. See the [import paths](docs/classes.md#import-paths).
+- Removed `encode_categorical_covariates`, `encode_continuous_covariates`, and `SparseTritonMatrix`
+  from the public API. Models handle covariate encoding and sparse GPU storage internally.
 - Removed the unsupported `PIANO.get_normalized_expression` method. For marginal expected counts,
   use `model.get_counterfactuals(covariates="marginal")`.
 

@@ -39,7 +39,6 @@ LAZY_NAMES = {
     'optimize_embedding': 'piano.utils.umap',
     'faiss_umap': 'piano.utils.umap',
     'FAISS_KNN': 'piano.utils.knn',
-    'SparseTritonMatrix': 'piano.utils.triton_sparse',
 }
 
 
@@ -92,12 +91,11 @@ def test_public_exports():
         assert not hasattr(piano, name)
     for name in ('TrainingData', 'make_dataset', 'make_loader'):
         assert not hasattr(piano.data, name)
-    utilities = {
-        'encode_categorical_covariates', 'encode_continuous_covariates',
-        'read_gene_set_genes', 'time_code', *LAZY_NAMES,
-    }
-    assert utilities <= set(piano.utils.__all__)
-    assert 'highly_variable_genes' not in piano.utils.__all__
+    utilities = {'read_gene_set_genes', 'time_code', *LAZY_NAMES}
+    assert set(piano.utils.__all__) == utilities
+    for name in ('encode_categorical_covariates', 'encode_continuous_covariates', 'SparseTritonMatrix'):
+        assert not hasattr(piano.utils, name)
+        assert not hasattr(piano, name)
     assert callable(piano.pp.highly_variable_genes)
     assert callable(piano.pp.neighbors)
     assert callable(piano.tl.umap)

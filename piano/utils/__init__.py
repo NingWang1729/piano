@@ -16,19 +16,12 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# piano/utils/__init__.py
-
 import importlib
 
-# Import all modules
-from .covariates import encode_categorical_covariates, encode_continuous_covariates
 from .preprocessing import read_gene_set_genes
 from .timer import time_code
 
-# The UMAP and KNN helpers import umap, pynndescent and faiss, which take several seconds to load
-# (much longer on a cold cache, when numba compiles), so they are imported on first use instead.
-# SparseTritonMatrix needs triton, which only the SparseGPU memory mode uses and which exists only on Linux (it comes
-# with torch there), so piano imports without it elsewhere
+# Load embedding helpers on demand to avoid importing UMAP and FAISS at startup.
 _LAZY_IMPORTS = {
     'faiss_knn': '.umap',
     'faiss_knn_to_umap_graph': '.umap',
@@ -36,9 +29,8 @@ _LAZY_IMPORTS = {
     'optimize_embedding': '.umap',
     'faiss_umap': '.umap',
     'FAISS_KNN': '.knn',
-    'SparseTritonMatrix': '.triton_sparse',
 }
-
+__all__ = ['read_gene_set_genes', 'time_code', *_LAZY_IMPORTS]
 
 def __getattr__(name):
     """Import the lazily loaded names in _LAZY_IMPORTS on first access (PEP 562)."""
@@ -46,25 +38,3 @@ def __getattr__(name):
         module = importlib.import_module(_LAZY_IMPORTS[name], __name__)
         return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-# Specify all imports (i.e., `from piano.utils import *`)
-__all__ = [
-    # .utils
-    ## .covariates
-    'encode_categorical_covariates',
-    'encode_continuous_covariates',
-    ## .preprocessing
-    'read_gene_set_genes',
-    ## .timer
-    'time_code',
-    ## .triton_sparse
-    'SparseTritonMatrix',
-    ## .umap
-    'faiss_knn',
-    'faiss_knn_to_umap_graph',
-    'pca_init',
-    'optimize_embedding',
-    'faiss_umap',
-    ## .knn
-    'FAISS_KNN',
-]

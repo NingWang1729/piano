@@ -15,7 +15,7 @@ After `import piano`, choose the namespace by task.
 | Select highly variable genes or build a neighbor graph | `piano.pp` |
 | Compute a UMAP embedding | `piano.tl` |
 | Plot a UMAP or export one PNG per label | `piano.pl` |
-| Read a gene list or encode covariates | `piano.utils` |
+| Read a gene list or time a block of code | `piano.utils` |
 | Set the package seed | `piano.settings` |
 
 ## Model classes
@@ -77,8 +77,8 @@ currently require AnnData.
 The PyTorch datasets in `piano.data` hold counts and encoded covariates. The memory mode selects the dataset.
 
 - `AnnDataset`: dense counts, in CPU or GPU memory. It serves the memory modes 'CPU' and 'GPU'.
-- `SparseGPUAnnDataset`: sparse counts in GPU memory, for 'SparseGPU'. The counts are stored as a
-  `SparseTritonMatrix`, a CSR matrix on the GPU, which needs triton.
+- `SparseGPUAnnDataset`: sparse counts in GPU memory, for 'SparseGPU'. It stores counts in CSR
+  format and requires Triton.
 - `SparseCPUAnnDataset`: sparse counts in CPU memory, for 'SparseCPU'. It is the only dataset that takes sparse
   continuous covariates.
 - `BackedAnnDataset`: counts read from a .h5ad file on disk, for 'backed'.
@@ -92,9 +92,6 @@ The PyTorch datasets in `piano.data` hold counts and encoded covariates. The mem
 - `piano.pp.highly_variable_genes`: selects Seurat v3 highly variable genes from raw counts, with scanpy's API. It works across
   one or several AnnDatas, in memory or backed.
 - `piano.utils.read_gene_set_genes`: returns the genes of `var_names` (e.g. `adata.var_names`) that a gene set file lists.
-- `piano.utils.encode_categorical_covariates`: gives the integer codes of categorical covariates, as the datasets use them.
-- `piano.utils.encode_continuous_covariates`: gives z-scored continuous covariates. The model classes themselves use continuous
-  covariates as given.
 - `piano.utils.time_code`: a context manager that prints how long its block took.
 
 ## UMAP and KNN helpers
