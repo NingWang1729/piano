@@ -389,19 +389,12 @@ def _check_exact_random_seed(random_seed):
                          "from 0 to 2**32 - 1")
 
 
-def _is_train_fraction(train_size):
-    """
-    Return True if train_size is a number (is_number) above 0 and at most 1.
-
-    Bools are refused, unlike in scvi-tools, which reads True as 1.0.
-    """
-    # NaN fails the comparison too
-    return is_number(train_size) and 0 < train_size <= 1
-
-
 def _check_scvi_train_size(train_size):
     """Raise for a train_size scVI mode cannot take: anything but None or a number above 0 and at most 1."""
-    if train_size is not None and not _is_train_fraction(train_size):
+    if train_size is None:
+        return
+    # Unlike scvi-tools, reject True as a fraction. NaN also fails the range check.
+    if not (is_number(train_size) and 0 < train_size <= 1):
         raise ValueError(
             f"train_size must be None (scVI's default split, {SCVI_TRAIN_FRACTION:.0%} of the cells for training) "
             f"or a number above 0 and at most 1, not {train_size!r}"
@@ -859,7 +852,7 @@ class Config:
         if self.model.mode == 'scvi':
             self._check_scvi_settings()
         else:
-            self._check_piano_settings()
+            _check_piano_train_size(self.training.train_size)
         if self.model.exact:
             self._check_exact_settings()
         self._check_stratified_sampling()
@@ -900,10 +893,6 @@ class Config:
         if data.stratify_column is not None or data.samples_per_class is not None:
             raise NotImplementedError("scVI mode does not support stratified sampling yet: leave stratify_column and samples_per_class as None")
         _check_scvi_fixed_settings(self.training)
-
-    def _check_piano_settings(self):
-        """Raise for a train_size, which PIANO mode cannot apply."""
-        _check_piano_train_size(self.training.train_size)
 
     def _check_exact_settings(self):
         """Raise for settings that exact scVI mode cannot honor (it reproduces a seeded, uncompiled scvi-tools run)."""
