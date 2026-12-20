@@ -35,7 +35,7 @@ from piano._warnings import warn
 from piano.model import _arguments, _files
 from piano.core.adata_checks import (
     check_adatas_for_trained_model, check_same_genes_as_model, check_settings_fit_cells,
-    check_training_adatas, check_training_labels, checked_adata_list,
+    check_training_adatas, check_training_labels, checked_adata_list, is_indexed_source,
 )
 from piano.core.config import (
     GROUPS, build_config, canonical_memory_mode, validate_bool, validate_integer, warn_creation_notes,
@@ -188,7 +188,7 @@ class _BaseModel:
         row = model_implementation(config.model)
         check_training_adatas(adatas, config, row.adata_checks)
         warn_creation_notes(notes)
-        self._warn_copy_adata_without_effect(config)
+        self._warn_copy_adata_without_effect(config, adatas)
 
         # The AnnDatas training reads, then the covariate encodings of their categories, numbered as the implementation
         # numbers them (exact scVI mode: as scvi-tools does, in pandas' category order)
@@ -205,9 +205,14 @@ class _BaseModel:
         )
 
     @staticmethod
-    def _warn_copy_adata_without_effect(config):
-        """Warn if copy_adata=True has no effect: backed mode reads the counts from the file and copies none."""
-        if config.data.copy_adata and config.data.memory_mode == 'backed':
+    def _warn_copy_adata_without_effect(config, adatas):
+        """Explain which sources remain shared when a copy is requested."""
+        if not config.data.copy_adata:
+            return
+        if any(is_indexed_source(a) for a in adatas):
+            warn("copy_adata=True only copies in-memory AnnData counts. Counts from indexed sources stay shared. "
+                 "Leave the sources unchanged while using the model.")
+        elif config.data.memory_mode == 'backed':
             warn("copy_adata=True has no effect with memory_mode='backed', which reads the counts from the file: leave "
                  "copy_adata=False, or use an in-memory memory mode")
 
@@ -681,7 +686,8 @@ class _BaseModel:
             ones are written. False (default): if dir_path holds a file this save would write, the model is saved to a
             new folder beside it instead, dir_path_<YYYYmmdd_HHMMSS>, with a warning naming it (scvi-tools raises).
             With True too, if a file this save would write is in dir_path but not the earlier save's.
-        :param save_anndata: Also save the model's AnnData (one, not a list), which load() then uses without adata.
+        :param save_anndata: Include one AnnData in the save. For indexed sources, leave this False and supply
+            the open source again when calling load().
         :return: The absolute path of the folder the model was saved to: dir_path, or the new folder beside it.
         :raises ValueError: if the model holds a value that load() could not read back, such as a pandas Timestamp among
             a sparse continuous covariate's categories. Nothing is written then.
@@ -704,6 +710,9 @@ class _BaseModel:
         """Raise if save_anndata=True cannot save the model's AnnData: it has none, or a list of them."""
         if self._adata is None:
             raise ValueError("This model has no AnnData to save (it was loaded without one): pass save_anndata=False")
+        if is_indexed_source(self._adata):
+            raise NotImplementedError("Indexed sources cannot be saved as H5AD. Pass save_anndata=False and "
+                                      "supply the source with adata= when loading the model")
         if isinstance(self._adata, (list, tuple)):
             raise NotImplementedError("save_anndata=True saves one AnnData, but this model has several: save them "
                                       "yourself (e.g. write_h5ad) and pass save_anndata=False")

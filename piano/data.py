@@ -32,7 +32,12 @@ __all__ = [
 ]
 
 class DataSource(Protocol):
-    """Metadata shared by data sources. Model inputs currently require AnnData for count access."""
+    """Metadata shared by AnnData and indexed count sources such as an open AnnTile.
+
+    An indexed source also supplies X.shape and X.read(cells, genes). The reader returns sparse uint16
+    counts in the requested order, including repeated positions. Positions are local to the supplied view.
+    Keep the source open and its metadata unchanged for the lifetime of the model.
+    """
 
     @property
     def obs(self) -> pd.DataFrame: ...

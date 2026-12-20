@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from piano.core.adata_checks import check_adata_memory_mode, class_sizes
+from piano.core.adata_checks import check_adata_memory_mode, class_sizes, is_indexed_source
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import (
@@ -153,6 +153,8 @@ def _training_adata(adata, layer, copy_adata):
     The AnnData training reads for in-memory AnnData adata, with only X, obs and var. X holds adata's counts (adata.X,
     or adata.layers[layer] if layer is not None), copied on request or for a view, otherwise shared.
     """
+    if is_indexed_source(adata):
+        return adata
     # Each dataset stores its own copy of the counts (to_stored_dense, to_stored_csr), so training never changes them
     counts = _get_counts_matrix(adata, layer)
     # Materialize views so reads do not re-slice the parent or follow edits to it.
@@ -205,7 +207,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
         obs_decoding_dict=encodings.decoding,
         stratify_column=stratify_column,
     )
-    if not isinstance(adata, ad.AnnData) and callable(getattr(adata.X, 'read', None)):
+    if is_indexed_source(adata):
         return _IndexedDataset(adata, encodings.var_names, **dataset_kwargs)
     match memory_mode:
         case 'GPU' | 'CPU':
@@ -225,7 +227,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
 
 
 class TrainingData:
-    """Prepare validated AnnDatas for one model and cache its training dataset on first use."""
+    """Prepare validated count sources for one model and cache its training dataset on first use."""
 
     def __init__(self, adatas, layer, copy_adata, memory_mode):
         if memory_mode == 'backed':

@@ -108,7 +108,8 @@ def _check_adata(adata, index, memory_mode, layer):
     """
     Check one dataset for memory_mode, so unsupported inputs fail here rather than during training or inference.
 
-    The model classes take AnnData objects only; reading files is left to the caller (e.g. the command line interface).
+    Pass open sources. Indexed readers keep view-local coordinates and read X in every memory mode.
+    The following file and view restrictions apply only to AnnData.
     Backed mode keeps counts on disk, so it takes AnnDatas read with read_h5ad(path, backed='r'), whose obs and var
     are in memory, and views of them that keep every cell in order (e.g. adata[:, genes]); a view that drops,
     reorders or renames cells is refused, since cells are read by their position in the file. The other memory
@@ -120,9 +121,13 @@ def _check_adata(adata, index, memory_mode, layer):
     layer exists. Backed counts are not checked, as that would read the whole file; invalid backed counts fail at the
     first batch that holds them, with an error from torch.
     """
-    check_is_anndata(adata, index)
+    validate_source(adata, index)
     _check_adata_has_cells(adata, index)
     check_adata_memory_mode(adata, index, memory_mode)
+    if is_indexed_source(adata):
+        if layer is not None:
+            raise ValueError(f"adata {index} reads counts from X only, so pass layer=None instead of {layer!r}")
+        return
     _check_adata_has_layer(adata, f'adata {index}', layer)
     if adata.isbacked:
         _check_backed_view_keeps_cells(adata, f'adata {index}')
@@ -132,29 +137,42 @@ def _check_adata(adata, index, memory_mode, layer):
 
 def checked_adata_list(adata):
     """
-    Return the AnnDatas passed to a model as a list.
+    Return the count sources passed to a model as a list.
 
-    A single AnnData becomes a one-element list. A list or tuple is copied into a new list.
+    A single source becomes a one-element list. A list or tuple is copied into a new list.
 
     :raises ValueError: if adata is an empty list or tuple.
-    :raises TypeError: if an item is not an AnnData.
+    :raises TypeError: if an item has no supported count reader.
     """
     adatas = list(adata) if isinstance(adata, (list, tuple)) else [adata]
     if not adatas:
         raise ValueError("adata is empty: pass an AnnData or a non-empty list of AnnDatas")
     for index, one in enumerate(adatas):
-        check_is_anndata(one, index)
+        validate_source(one, index)
     return adatas
 
 
-def check_is_anndata(adata, index):
-    """Raise a TypeError unless adata is an AnnData, since piano reads no files."""
-    if not isinstance(adata, ad.AnnData):
+def is_indexed_source(adata):
+    """Recognize a position-based reader without touching AnnData.X, which may materialize a view."""
+    return not isinstance(adata, ad.AnnData) and callable(getattr(getattr(adata, 'X', None), 'read', None))
+
+def validate_source(adata, index):
+    """Check the metadata used to align an indexed count matrix without reading any rows."""
+    if isinstance(adata, ad.AnnData):
+        return
+    if not is_indexed_source(adata):
         raise TypeError(
             f"adata {index} is a {type(adata).__name__}, but piano takes AnnData objects: read the file first, "
             "e.g. ad.read_h5ad(path), or ad.read_h5ad(path, backed='r') for memory_mode='backed'"
         )
-
+    for axis, size in [('obs', 'n_obs'), ('var', 'n_vars')]:
+        table = getattr(adata, axis, None)
+        if not isinstance(table, pd.DataFrame) or len(table) != getattr(adata, size, None):
+            raise ValueError(f"adata {index}.{axis} must be a DataFrame with {size} rows")
+    if getattr(adata.X, 'shape', None) != (adata.n_obs, adata.n_vars):
+        raise ValueError(f"adata {index}.X.shape must match (n_obs, n_vars)")
+    if not adata.var.index.equals(getattr(adata, 'var_names', None)) or not adata.var.index.is_unique:
+        raise ValueError(f"adata {index}.var_names must match the unique index of var")
 
 def _check_adata_has_cells(adata, index):
     """
@@ -174,6 +192,8 @@ def check_adata_memory_mode(adata, index, memory_mode):
     Raise an error if memory_mode cannot use adata: backed mode needs a backed AnnData, the other modes an in-memory
     one. Reads no counts, so it is cheap enough to check the training AnnDatas again for another memory mode.
     """
+    if is_indexed_source(adata):
+        return
     if memory_mode == 'backed' and not adata.isbacked:
         raise ValueError(
             f"adata {index} is in memory, but backed mode keeps counts on disk: read it with ad.read_h5ad(path, backed='r'), "
@@ -455,6 +475,8 @@ def _check_sparse_continuous_covariates(adata, index, sparse_continuous_covariat
     nullable included) that are finite in every cell, whatever its category. The category column may hold any labels:
     its values (NaN or unseen categories) are not checked here; they are handled separately.
     """
+    if sparse_continuous_covariate_keys and is_indexed_source(adata):
+        raise NotImplementedError("Indexed sources do not yet support sparse_continuous_covariate_keys")
     for category_column, value_column in sparse_continuous_covariate_keys:
         _check_obs_has_column(adata, index, category_column, 'sparse_continuous_covariate_keys')
         _check_obs_has_column(adata, index, value_column, 'sparse_continuous_covariate_keys')
@@ -681,7 +703,7 @@ def query_obs(adata, memory_mode):
     The obs a query dataset for adata will encode, without building the dataset: in backed mode the obs stored in
     adata's file (BackedAnnDataset reopens the file, so in-memory changes to adata.obs are not used), else adata.obs.
     """
-    if memory_mode != 'backed':
+    if memory_mode != 'backed' or is_indexed_source(adata):
         return adata.obs
     return _read_stored_obs(backed_h5ad_path(adata))
 

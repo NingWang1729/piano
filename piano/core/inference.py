@@ -28,7 +28,7 @@ import pandas as pd
 
 from piano._warnings import warn
 from piano.core.adata_checks import (
-    categorical_argument, check_query_adata, format_unseen_values, query_obs, unseen_categorical_values,
+    categorical_argument, check_query_adata, format_unseen_values, is_indexed_source, query_obs, unseen_categorical_values,
     unseen_sparse_categories, warn_missing_categorical_values, warn_unseen_categorical_values,
     warn_unseen_sparse_categories,
 )
@@ -79,7 +79,7 @@ def query_dataset(adata, memory_mode, config, encodings):
     training genes or another order (only the training genes are used).
     """
     warn_missing_categorical_values(adata, 'query', config)
-    if memory_mode != 'backed':
+    if memory_mode != 'backed' and not is_indexed_source(adata):
         var_names = pd.Index(encodings.var_names)
         if config.data.layer is not None:
             # The datasets read counts from X: an AnnData whose X is the query's layer, not copied (the datasets copy

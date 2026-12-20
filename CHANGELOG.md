@@ -3,6 +3,13 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
+## Unreleased
+
+### Added
+
+- Pass an open AnnTile or a compatible indexed count source to PIANO or SCVI for training and inference.
+  Supply the source again when loading saved weights. AnnData users need no extra dependency.
+
 ## [0.4.0] - 2026-12-20
 
 ### Summary

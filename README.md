@@ -74,6 +74,39 @@ A `piano.model.PIANO` model also provides batch-corrected expected counts throug
 `piano.model.SCVI(..., exact=True)` reproduces scvi-tools 1.4.2's SCVI bit for bit. The conditions for this are listed
 under [Exact mode](https://github.com/NingWang1729/piano/blob/master/docs/scvi_tools_migration.md#exact-mode).
 
+## Training across AnnData and AnnTile
+
+Pass open objects to the Python model API. Each input needs the same genes in the same order and
+the covariate columns used by the model. Select a shared panel before training. Both inputs here
+contain raw counts in `X` and batch labels in `obs["batch"]`.
+
+```python
+import anndata as ad
+import anntile
+import piano
+
+adata = ad.read_h5ad("rna.h5ad")
+tiles = anntile.open("spatial.anntile")
+genes = adata.var_names.intersection(tiles.var_names, sort=False)
+sources = [adata[:, genes], tiles[:, genes]]
+model = piano.model.PIANO(sources, batch_key="batch")
+model.train(batch_size=512, drop_last=False)
+latent = model.get_latent_representation()
+```
+
+Both gene slices create views. When you construct the model, PIANO copies the selected
+counts from the in-memory AnnData view, even with `copy_adata=False`. It keeps the AnnTile
+view and shares its compressed counts. Training may cache data according to `memory_mode`.
+
+The first rows of `latent` correspond to `adata`, followed by the cells in the store's current order.
+PIANO fits one batch vocabulary across sources and applies `drop_last` once per epoch. A final training
+batch of one cell is incompatible with batch normalization.
+
+Use one `memory_mode` for the model. For a backed H5AD with an AnnTile, pass `memory_mode="backed"`.
+Mixed training uses indexed reads from the tile store so the sampler can draw cells across inputs.
+Keep the sources open and unchanged. Save the model without embedding the data and pass the same
+sources to `piano.model.PIANO.load(path, adata=sources)` to train again from the saved weights.
+
 ## Command line
 ```bash
 python -m piano --adata_train_list adata.h5ad --outdir results \
