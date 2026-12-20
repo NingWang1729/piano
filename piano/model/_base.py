@@ -47,7 +47,7 @@ from piano.core.devices import (
     memory_mode_for_device, train_device, warn_cpu_without_gpu,
 )
 from piano.core.inference import (
-    check_mc_samples, inference_batch_size, inference_loader, inference_memory_mode, inference_settings,
+    check_mc_samples, inference_loader, inference_memory_mode, inference_settings,
     query_dataset, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
@@ -615,7 +615,9 @@ class _BaseModel:
 
     def _inference_loader(self, adata, batch_size, memory_mode, config):
         """Read a validated query or reuse the training dataset when its memory mode matches."""
-        batch_size = inference_batch_size(batch_size, config)
+        # Exact scVI matches scvi-tools' 128 cells per batch because the batch size can change floating-point results.
+        if batch_size is None:
+            batch_size = model_implementation(config.model).inference_batch_size
         encodings = self._model_state.encodings
         data = self._training_data
         if adata is None:

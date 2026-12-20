@@ -92,18 +92,6 @@ def query_dataset(adata, memory_mode, config, encodings):
     return make_dataset(adata, memory_mode, config, encodings, None)
 
 
-def inference_batch_size(batch_size, config):
-    """
-    Return the number of cells per minibatch for latents and counterfactuals.
-
-    A given batch_size is used as is. None gives the mode's default. Exact scVI mode uses scvi-tools' own 128, because
-    the minibatch size can change the float bits of the results.
-    """
-    if batch_size is None:
-        return model_implementation(config.model).inference_batch_size
-    return batch_size
-
-
 def _inference_num_workers(num_workers, memory_mode, device):
     """
     Return the number of DataLoader workers for an inference loader over a dataset in memory_mode (the one it actually
