@@ -17,7 +17,7 @@ from piano import pl, pp, tl
 from piano.utils import read_gene_set_genes, time_code
 from piano.utils.io import read_adata
 from piano.core.config import (
-    EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,
+    EARLY_STOPPING_MONITORS, MEMORY_MODE_BY_NAME, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,
     is_number, validate_setting,
 )
 from piano.core.defaults import (
@@ -256,7 +256,7 @@ def early_stopping_monitor_keyword(args):
 
 def canonical_memory_mode_flag(memory_mode):
     """Return the canonical spelling of a --memory_mode given in any case, or None for an unknown one."""
-    return {mode.lower(): mode for mode in MEMORY_MODES}.get(memory_mode.lower())
+    return MEMORY_MODE_BY_NAME.get(memory_mode.lower())
 
 
 def get_usable_memory_mode(memory_mode):
