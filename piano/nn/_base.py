@@ -42,7 +42,8 @@ class Etude(nn.Module, ABC):
     def get_batch_latent_representation(self, x_aug, mc_samples=0):
         """Return each cell's posterior mean or the average of mc_samples draws."""
         posterior = self.posterior(x_aug[:, :self.input_size])
-        return _inference.batch_latents(posterior, mc_samples)
+        latents = _inference.posterior_latents(posterior, mc_samples)
+        return latents.mean(dim=0).cpu().numpy()
 
     def get_latent_representation(self, dataloader, mc_samples=0):
         """Return a NumPy array with one latent vector per cell in loader order."""
