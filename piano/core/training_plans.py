@@ -33,18 +33,20 @@ loaders), so the loop and every other hook are shared.
 import copy
 import math
 from abc import ABC, abstractmethod
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 
 import torch
 from torch.cuda import nvtx
 
+from piano._warnings import warn
 from piano.core.config import LOSS_KEYS, check_early_stopping_metric
 from piano.core.devices import loader_num_workers
 from piano.core.loaders import make_loader
 from piano.core.random_state import exact_random_state
 from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_split
 from piano.core.torch_settings import scvi_tools_backend_settings
+from piano.core.training_data import indexed_datasets, tile_loader
 from piano.core.training_output import epoch_number, format_piano_losses, format_scvi_losses, note
 from piano.utils.data import batch_on_device
 
@@ -217,6 +219,35 @@ class PianoTrainingPlan(TrainingPlan):
         self.n_batches = None
         self.n_cells = None
 
+        self._resources = ExitStack()
+        self._loader_description = f'num_workers={self.num_workers}'
+
+    def training_context(self):
+        """Close the AnnTile loader even if setup or an epoch fails."""
+        return self._resources
+
+    def _training_loader(self):
+        """Return the epoch loader and the number of cells contributing to its losses."""
+        data, training = self.run.config.data, self.run.config.training
+        worker_init_fn, generator = self.run.reseed()
+        loader = tile_loader(self.run)
+        if loader is None:
+            return self._loader(
+                shuffle=data.shuffle, drop_last=data.drop_last, samples_per_class=data.samples_per_class,
+                worker_init_fn=worker_init_fn, generator=generator,
+            )
+
+        self._resources.enter_context(loader)
+        self._loader_description = f'AnnTileLoader, backend={loader.backend}'
+        n_cells = len(self.run.dataset)
+        # Epoch losses are per cell. Exclude the dropped tail from the denominator.
+        if data.drop_last:
+            n_cells = len(loader) * training.batch_size
+        elif n_cells % training.batch_size:
+            # Compile separate graphs for full and partial batches.
+            self.compile_dynamic = False
+        return loader, n_cells
+
     def setup(self):
         """
         The training loader over all cells (or stratified samples) and AdamW, after reseeding from the settings; also
@@ -224,16 +255,12 @@ class PianoTrainingPlan(TrainingPlan):
         """
         nvtx.range_push("Initialize training")
         data, training = self.run.config.data, self.run.config.training
-        worker_init_fn, generator = self.run.reseed()
-        train_loader, self.n_cells = self._loader(
-            shuffle=data.shuffle, drop_last=data.drop_last, samples_per_class=data.samples_per_class,
-            worker_init_fn=worker_init_fn, generator=generator,
-        )
+        train_loader, self.n_cells = self._training_loader()
         self.n_batches = len(train_loader)
 
         note(self.run.config.output,
              f'Training started using device={self.run.device} and memory_mode={data.memory_mode} '
-             f'(num_workers={self.num_workers}) with up to '
+             f'({self._loader_description}) with up to '
              f'{training.max_epochs} epochs and random seed {training.random_seed}')
         optimizer = self.optimizer()
         self.run.network.train()  # Set to training mode, as opposed to .eval()
@@ -355,6 +382,8 @@ class ScviTrainingPlan(TrainingPlan):
         note the training settings.
         """
         data, training, output = self.run.config.data, self.run.config.training, self.run.config.output
+        if indexed_datasets(self.run.dataset):
+            warn('Using indexed reads for the scVI training and validation split')
         # scVI's split; the validation loader reads its cells in order, as scVI's does
         self.n_obs = len(self.run.dataset)
         self.train_indices, self.validation_indices = scvi_split(

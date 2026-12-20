@@ -9,6 +9,8 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 - Pass an open AnnTile or a compatible indexed count source to PIANO or SCVI for training and inference.
   Supply the source again when loading saved weights. AnnData users need no extra dependency.
+- PIANO automatically selects AnnTileLoader for compatible stores and reports when sampling requires
+  indexed reads. With shuffling enabled, AnnTileLoader shuffles blocks each epoch.
 
 ## [0.4.0] - 2026-12-20
 

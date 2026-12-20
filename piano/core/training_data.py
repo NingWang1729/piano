@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 import torch
 
+from piano._warnings import warn
 from piano.core.adata_checks import check_adata_memory_mode, class_sizes, is_indexed_source
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
@@ -169,7 +170,7 @@ class _IndexedDataset(AnnDataset):
     stored_counts_dtype = torch.int16  # counts_to_tensor preserves the bits of uint16 counts
 
     def __init__(self, source, genes, **settings):
-        self.matrix = source.X
+        self.source = source
         # Map model genes to positions in this view once. A missing label maps to -1,
         # which a reader could otherwise interpret as the last gene.
         self.columns = source.var_names.get_indexer(genes)
@@ -182,11 +183,71 @@ class _IndexedDataset(AnnDataset):
         # The reader takes a vector of CPU positions, even for one cell. Keep a
         # one-row matrix through conversion and remove that axis only for a scalar index.
         rows = torch.as_tensor(index).cpu()
-        counts = self.matrix.read(np.atleast_1d(rows.numpy()), self.columns).toarray()
+        counts = self.source.X.read(np.atleast_1d(rows.numpy()), self.columns).toarray()
         if counts.dtype != np.uint16:
             raise TypeError(f"X.read returned {counts.dtype} counts, expected uint16")
         tensor = counts_to_tensor(counts).to(self.aug_data.device)
         return StoredBatch(tensor[0] if rows.ndim == 0 else tensor, self.aug_data[index])
+
+def indexed_datasets(dataset):
+    """Return the component datasets when at least one reads indexed counts."""
+    parts = dataset.datasets if isinstance(dataset, ConcatAnnDataset) else [dataset]
+    return parts if any(isinstance(part, _IndexedDataset) for part in parts) else []
+
+def _indexed_reason(parts, data, batch_size, tile_type):
+    """Explain which sampling or storage requirement prevents whole-store loading."""
+    if data.num_workers != 'auto' and data.num_workers:
+        return 'num_workers requests PyTorch worker processes'
+    if data.samples_per_class is not None:
+        return 'stratified sampling needs individual cells'
+    if not all(isinstance(part, _IndexedDataset) for part in parts):
+        return 'mixed AnnData and indexed sources'
+    if not all(isinstance(part.source, tile_type) for part in parts):
+        return 'some sources are not AnnTile stores'
+    if any(part.source.is_view and part.source.X.cells is not None for part in parts):
+        return 'an AnnTile view selects individual cells'
+    if any(not np.array_equal(part.columns, np.arange(part.source.n_vars)) for part in parts):
+        return 'training genes differ from the stored genes or their order'
+    matrices = [part.source.X.root if part.source.is_view else part.source.X for part in parts]
+    block = matrices[0].cell_block
+    if any(matrix.cell_block != block for matrix in matrices):
+        return 'stores have different cell block sizes'
+    if batch_size % block:
+        return f'batch_size must be a multiple of {block} cells for AnnTileLoader'
+    return None
+
+# Draw a nonnegative signed 32-bit seed when the user leaves the shuffle order unseeded.
+_SHUFFLE_SEED_LIMIT = 2**31
+
+def tile_loader(run):
+    """Build the joined loader for compatible whole stores, or leave sampling to PIANO."""
+    parts = indexed_datasets(run.dataset)
+    if not parts:
+        return None
+    try:
+        from anntile import AnnTile, AnnTileLoader
+    except ModuleNotFoundError as error:
+        if error.name != 'anntile':
+            raise
+        warn('Using indexed reads because AnnTileLoader is unavailable')
+        return None
+
+    data, training = run.config.data, run.config.training
+    reason = _indexed_reason(parts, data, training.batch_size, AnnTile)
+    if reason:
+        warn(f'Using indexed reads because {reason}')
+        return None
+
+    mode = data.memory_mode.removeprefix('Sparse').lower()
+    covariates = [part.aug_data for part in parts] if parts[0].aug_data.shape[1] else None
+    seed = training.random_seed if data.shuffle else None
+    if data.shuffle and seed is None:
+        # AnnTile treats None as a fixed zero seed.
+        seed = torch.randint(_SHUFFLE_SEED_LIMIT, ()).item()
+    return AnnTileLoader(
+        [part.source for part in parts], batch_size=training.batch_size, mode=mode, device=run.device,
+        covariates=covariates, output='joined', shuffle=data.shuffle, drop_last=data.drop_last, seed=seed,
+    )
 
 def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     """

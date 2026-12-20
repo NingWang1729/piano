@@ -107,6 +107,22 @@ Mixed training uses indexed reads from the tile store so the sampler can draw ce
 Keep the sources open and unchanged. Save the model without embedding the data and pass the same
 sources to `piano.model.PIANO.load(path, adata=sources)` to train again from the saved weights.
 
+### How PIANO chooses the loader
+
+AnnData alone uses the usual PyTorch loader. For PIANO training on one or more AnnTile stores,
+PIANO selects `AnnTileLoader` automatically when all stores use the same cell block size and
+`batch_size` is a multiple of that size. Gene-only views work directly. CPU and SparseCPU use
+AnnTile's compressed CPU mode, GPU and SparseGPU use GPU mode, and backed reads from disk.
+
+With `shuffle=True`, AnnTile shuffles blocks each epoch. Cells within a block usually stay together.
+Consider shuffling cells when writing the store if the original order groups similar cells.
+PIANO keeps its own default of `drop_last=True`. Pass `drop_last=False` to include a partial batch.
+Compiled training can then cache separate graphs for the full and final batch sizes.
+
+Mixed inputs, cell subsets, stratified sampling, scVI splits, incompatible blocks, and explicit
+positive PyTorch worker counts use indexed reads. PIANO warns when training takes this path.
+Inference always uses indexed reads for AnnTile.
+
 ## Command line
 ```bash
 python -m piano --adata_train_list adata.h5ad --outdir results \
