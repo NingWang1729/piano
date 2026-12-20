@@ -85,16 +85,6 @@ def trainer_api():
     return Trainer, TrainingPlan, TrainingSetup, EpochSummary
 
 
-class CellCount:
-    """Epoch sums of a recording plan: the cells of the epoch's minibatches, as the Trainer reports them."""
-
-    def __init__(self):
-        self.n_cells = 0
-
-    def add(self, losses, n_cells):
-        self.n_cells += n_cells
-
-
 def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
     """
     A plan class whose instances record each hook call of the Trainer (in self.calls), train the network over all cells
@@ -124,18 +114,18 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
 
         def start_epoch(self, epoch_idx):
             self.calls.append(f'start_epoch {epoch_idx}')
-
-        def new_epoch_sums(self):
-            self.calls.append('new_epoch_sums')
-            return CellCount()
+            self.n_cells = 0
 
         def step_weights(self, epoch_idx, batch_idx):
             self.calls.append(f'step_weights {epoch_idx} {batch_idx}')
             return 1.0, 0.0
 
-        def epoch_metrics(self, epoch_idx, sums):
+        def accumulate(self, losses, n_cells):
+            self.n_cells += n_cells
+
+        def epoch_metrics(self, epoch_idx):
             self.calls.append(f'epoch_metrics {epoch_idx}')
-            return {'cells': sums.n_cells}
+            return {'cells': self.n_cells}
 
         def summarize_epoch(self, epoch_idx, metrics):
             self.calls.append(f'summarize_epoch {epoch_idx}')
@@ -234,7 +224,7 @@ def diverge(network):
 def expected_epoch_calls(epoch_idx, n_batches):
     """The hook calls of one epoch of a recording plan that does not stop."""
     return [
-        f'start_epoch {epoch_idx}', 'new_epoch_sums',
+        f'start_epoch {epoch_idx}',
         *[f'step_weights {epoch_idx} {batch_idx}' for batch_idx in range(n_batches)],
         f'epoch_metrics {epoch_idx}', f'summarize_epoch {epoch_idx}', f'finish_epoch {epoch_idx}',
     ]
