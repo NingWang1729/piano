@@ -23,7 +23,6 @@ arguments for save() and resolve aliases separately for the model configuration.
 
 import dataclasses
 import functools
-import numbers
 
 from piano._warnings import warn
 from piano.core.config import (
@@ -40,9 +39,6 @@ PLAN_KWARGS_ALIASES = {
 }
 TRAINER_KWARGS_ALIASES = {'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta'}
 TRAIN_ALIASES = {'checkpoint_dir': 'outdir', **PLAN_KWARGS_ALIASES, **TRAINER_KWARGS_ALIASES}
-# The keywords train() takes outside its signature, which it gathers in **trainer_kwargs as scvi-tools does for its
-# trainer: the output switch, the early stopping monitor and the aliases of patience and min_delta
-TRAINER_KEYWORDS = ('enable_progress_bar', 'early_stopping_monitor', *TRAINER_KWARGS_ALIASES)
 # The settings train()'s plan_kwargs take, by field name (PIANO adds its adversary's)
 PLAN_KWARGS_SETTINGS = ('lr', 'weight_decay', 'max_kld_weight', 'min_kld_weight', 'n_annealing_epochs')
 # The settings with a value (not None) that a model class's constructor does not take, at their defaults:
@@ -69,7 +65,7 @@ def _check_one_name_per_setting(given, aliases):
         if alias in given and name in given:
             raise TypeError(f"pass {name} or its alias {alias}, not both")
 
-def resolve_constructor_settings(arguments, defaults, *, exclude):
+def resolve_constructor_settings(arguments, defaults, *, exclude=()):
     """
     Return model settings by field name, preserving the original arguments for save().
 
@@ -132,83 +128,18 @@ def optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
     names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'drop_last', 'batch_size')
     return {'max_epochs': max_epochs, **{name: defaults[name] for name in names}}
 
-def _is_default(value, default):
-    """
-    Return True if value is the default value of an argument.
-
-    Defaults are None, a bool or a number. A value matches if it is the same object, or if both are numbers and equal
-    (so 1 matches True). Other types, such as arrays, are never compared with ==.
-    """
-    return value is default or (isinstance(value, numbers.Number) and isinstance(default, numbers.Number)
-                                and value == default)
-
-def _check_known_keys(dict_name, given, keys_taken):
-    """
-    Raise NotImplementedError for the first key of given, the keys of a dict train() takes, that is not in keys_taken.
-
-    dict_name names the dict in the message, which also lists keys_taken, so the reader sees at once what to pass
-    instead. The wording is neutral on purpose: an unknown key may be an scvi-tools option piano does not take yet, a
-    typo, or a key of another tool, and piano keeps no list of scvi-tools' keys that would tell these apart.
-    """
-    for key in given:
-        if key not in keys_taken:
-            taken = f"the keys it takes are {', '.join(keys_taken)}" if keys_taken else "it takes no keys"
-            raise NotImplementedError(f"{dict_name} {key!r} is not a key piano's model classes take: {taken}")
-
-def validate_known_trainer_keywords(trainer_kwargs):
-    """
-    Raise NotImplementedError for the first keyword of trainer_kwargs that is not in TRAINER_KEYWORDS.
-
-    trainer_kwargs holds train()'s keywords outside its signature. The message lists TRAINER_KEYWORDS and also names
-    patience and min_delta: these are arguments in the signature, so they are never in trainer_kwargs, but a reader who
-    misspells one should find it in the message. The wording is neutral, as in _check_known_keys.
-    """
-    for key in trainer_kwargs:
-        if key not in TRAINER_KEYWORDS:
-            raise NotImplementedError(
-                f"train() keyword {key!r} is not one piano's model classes take: besides the arguments in its "
-                f"signature, such as {' and '.join(TRAINER_KWARGS_ALIASES.values())}, train() takes "
-                f"{', '.join(TRAINER_KEYWORDS)}"
-            )
-
-def _check_dict_or_none(name, value, fix):
-    """
-    Raise a ValueError naming name and fix unless value is None or a dict.
-
-    Only None means not given: another value that is no dict (False, 0, '', a string of keys) raises rather than passing
-    as no keys or being read one character per key.
-    """
-    if value is not None and not isinstance(value, dict):
-        raise ValueError(f"{name} must be None or a dict, not {value!r}: {fix}")
-
-def validate_datasplitter_kwargs(datasplitter_kwargs):
-    """
-    Raise unless datasplitter_kwargs is None or a dict without keys, since piano's own data splitter takes none.
-
-    A value that is no dict raises a ValueError, and a dict with a key raises NotImplementedError, as unknown
-    plan_kwargs keys do.
-    """
-    _check_dict_or_none('datasplitter_kwargs', datasplitter_kwargs, "leave it out")
-    if datasplitter_kwargs is not None:
-        _check_known_keys('datasplitter_kwargs', datasplitter_kwargs, ())
-
 def validate_plan_kwargs_is_dict(plan_kwargs):
     """Raise a ValueError unless plan_kwargs is None or a dict."""
-    _check_dict_or_none('plan_kwargs', plan_kwargs, "give a dict such as {'lr': 1e-3}")
-
-def validate_unsupported_arguments_at_default(arguments):
-    """
-    Raise NotImplementedError if a scvi-tools argument that piano does not support yet differs from its default.
-
-    arguments maps each argument's name to its (value, default). The error names the first one that differs.
-    """
-    for name, (value, default) in arguments.items():
-        if not _is_default(value, default):
-            raise NotImplementedError(f"{name} is not supported by piano's model classes yet: leave it at {default!r}")
+    if plan_kwargs is not None and not isinstance(plan_kwargs, dict):
+        raise ValueError(f"plan_kwargs must be None or a dict, not {plan_kwargs!r}: give a dict such as {{'lr': 1e-3}}")
 
 def validate_plan_keys(plan_kwargs, settings):
     """Reject unsupported plan options before checking for duplicate names."""
-    _check_known_keys('plan_kwargs', plan_kwargs, (*settings, *PLAN_KWARGS_ALIASES))
+    keys = (*settings, *PLAN_KWARGS_ALIASES)
+    for key in plan_kwargs:
+        if key not in keys:
+            raise NotImplementedError(f"plan_kwargs {key!r} is not a key piano's model classes take: "
+                                      f"the keys it takes are {', '.join(keys)}")
     for key, value in plan_kwargs.items():
         # scvi-tools takes None for some keys (e.g. n_epochs_kl_warmup), which have no setting here
         if value is None:

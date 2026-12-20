@@ -19,8 +19,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import numpy as np
 import pandas as pd
 
-from piano._warnings import warn
-from piano.core.config import validate_bool
 from piano.core.defaults import (
     SCVI_DEFAULTS, SCVI_DISTRIBUTION, SCVI_PYTHON_DISPERSION, SCVI_PYTHON_MATMUL_PRECISION,
 )
@@ -28,10 +26,6 @@ from piano.core.scvi_mode import scvi_logged_kl_weights, scvi_max_epochs
 from piano.model._arguments import get_init_args, resolve_constructor_settings
 from piano.model._base import _BaseModel
 from piano.utils.data import count_batches
-
-# The constructor arguments of scvi-tools' that only select options piano does not have, checked and left out of the
-# settings
-SCVI_TOOLS_ONLY_ARGUMENTS = ('labels_key', 'size_factor_key', 'use_observed_lib_size', 'latent_distribution')
 
 
 class SCVI(_BaseModel):
@@ -69,8 +63,6 @@ class SCVI(_BaseModel):
         needs one).
     :param layer: The layer holding the raw counts; None: X.
     :param batch_key: The batch column of obs; None: all cells in one batch.
-    :param labels_key: Accepted for scvi-tools scripts; it has no effect here (warns).
-    :param size_factor_key: Only None (NotImplementedError otherwise).
     :param categorical_covariate_keys: Other categorical covariates, a list (or list-like) of obs columns, each listed
         once. 'Unknown' and missing values: no label, see above.
     :param continuous_covariate_keys: Continuous covariates (raw values), a list (or list-like) of obs columns, each
@@ -92,7 +84,6 @@ class SCVI(_BaseModel):
         'gene-label' and 'gene-cell' raise NotImplementedError.
     :param distribution: The count distribution, 'zinb' or 'nb' in any case (alias gene_likelihood); None: 'zinb'.
         'poisson' and 'normal' raise NotImplementedError.
-    :param use_observed_lib_size: Only True. latent_distribution: only 'normal'.
     :param exact: Train bit-identically to scvi-tools 1.4.2 (slower: uncompiled, FP32); see
         docs/scvi_tools_migration.md, "Exact mode".
     :param copy_adata: False (default): training shares the counts of adata in memory, so they must not change while
@@ -127,43 +118,23 @@ class SCVI(_BaseModel):
         'stratify_column', 'samples_per_class', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
     )
 
-    def __init__(self, adata, *, layer=None, batch_key=None, labels_key=None, size_factor_key=None,
+    def __init__(self, adata, *, layer=None, batch_key=None,
                  categorical_covariate_keys=None, continuous_covariate_keys=None,
                  n_hidden=SCVI_DEFAULTS['n_hidden'], latent_size=None, n_layers=SCVI_DEFAULTS['n_layers'],
                  dropout_rate=0.1, batchnorm_eps=None,
                  batchnorm_momentum=None, epsilon=None, dispersion=SCVI_PYTHON_DISPERSION, distribution=None,
-                 use_observed_lib_size=True, latent_distribution='normal',
                  exact=False, copy_adata=False, memory_mode=None, num_workers='auto', compile_model=None,
                  matmul_precision=SCVI_PYTHON_MATMUL_PRECISION, deterministic=False, random_seed=None,
                  n_latent=None, gene_likelihood=None):
         # First, so that locals() holds only the arguments
         init_args = get_init_args(locals())
-        settings = resolve_constructor_settings(init_args, self._setting_defaults, exclude=SCVI_TOOLS_ONLY_ARGUMENTS)
-        self._check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution)
-        if labels_key is not None:
-            warn(f"labels_key={labels_key!r} has no effect: piano's SCVI has no label-dependent dispersion")
+        settings = resolve_constructor_settings(init_args, self._setting_defaults)
         super().__init__(adata, init_args, settings)
         # The KL weights that scvi-tools logs into history's kl_weight entry, over all train() calls: (epoch, weight)
         # pairs, one for each epoch that holds a logged training step (scvi-tools logs the weight once every 10 steps,
         # scvi_logged_kl_weights). The history property builds the kl_weight DataFrame from these rows, and a save keeps
         # them under the saved-state key 'kl_weight_history_rows', so a loaded model's history still has the entry.
         self._kl_weight_history_rows = []
-
-    @staticmethod
-    def _check_unsupported_model_options(size_factor_key, use_observed_lib_size, latent_distribution):
-        """
-        Raise NotImplementedError for scvi-tools' model options that piano does not have, ValueError for unknown ones.
-        """
-        if size_factor_key is not None:
-            raise NotImplementedError("size_factor_key is not supported yet: the library size is each cell's total "
-                                      "count")
-        validate_bool('use_observed_lib_size', use_observed_lib_size)
-        if not use_observed_lib_size:
-            raise NotImplementedError("use_observed_lib_size=False is not supported yet: leave it True")
-        if latent_distribution == 'ln':
-            raise NotImplementedError("latent_distribution='ln' is not supported yet: use 'normal'")
-        if latent_distribution != 'normal':
-            raise ValueError(f"latent_distribution must be 'normal', not {latent_distribution!r}")
 
     @staticmethod
     def _default_max_epochs(n_cells):

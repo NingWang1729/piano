@@ -359,7 +359,7 @@ NOT_BOOLS = ['False', 0, 1]
 @pytest.mark.parametrize('value', NOT_BOOLS)
 @pytest.mark.parametrize('make_model, name', [
     (make_scvi_model, 'exact'), (make_scvi_model, 'compile_model'), (make_scvi_model, 'deterministic'),
-    (make_scvi_model, 'use_observed_lib_size'), (make_piano_model, 'adversarial'),
+    (make_piano_model, 'adversarial'),
     (make_piano_model, 'compile_model'), (make_piano_model, 'deterministic'),
 ])
 def test_model_class_argument_that_is_no_bool_raises(make_model, name, value):
@@ -394,10 +394,12 @@ def test_numpy_bools_are_taken_as_bools(make_model):
     assert model.settings['drop_last'] is False
 
 
-@pytest.mark.parametrize('value', NOT_BOOLS)
-def test_return_dist_requires_a_boolean(value):
-    with pytest.raises(ValueError, match='return_dist must be True or False'):
-        make_scvi_model().get_latent_representation(return_dist=value)
+@pytest.mark.parametrize('make_model', MAKE_MODELS)
+@pytest.mark.parametrize('name', ['return_dist', 'dataloader'])
+def test_latent_representation_rejects_removed_options(make_model, name):
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{name}'"):
+        make_model().get_latent_representation(**{name: None})
+
 
 @pytest.mark.parametrize('value', NOT_BOOLS)
 @pytest.mark.parametrize('name', ['overwrite', 'save_anndata'])

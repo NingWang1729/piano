@@ -146,7 +146,8 @@ def test_unknown_monitor_raises_before_training(monitor, tmp_path):
     assert not (tmp_path / 'files').exists()
 
 
-def test_monitor_is_a_per_call_training_setting_kept_by_save(tmp_path):
+@pytest.mark.parametrize('kwargs', [{}, {'early_stopping_monitor': 'auto'}])
+def test_monitor_is_a_per_call_training_setting_kept_by_save(tmp_path, kwargs):
     # Each call starts from the default, as the other training settings; the last call's monitor is saved
     model = make_model()
     model.train(max_epochs=1, early_stopping_monitor='kl_local_train', **TRAINING)
@@ -155,7 +156,7 @@ def test_monitor_is_a_per_call_training_setting_kept_by_save(tmp_path):
     loaded = piano.model.PIANO.load(tmp_path / 'model', adata=make_adata(), accelerator='cpu')
     assert loaded.settings['early_stopping_monitor'] == 'kl_local_train'
 
-    loaded.train(max_epochs=1, **TRAINING)
+    loaded.train(max_epochs=1, **TRAINING, **kwargs)
     assert loaded.settings['early_stopping_monitor'] == 'unweighted_loss_train'
 
 

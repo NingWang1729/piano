@@ -287,23 +287,15 @@ def test_default_matmul_precision_is_fp32(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# scvi-tools options PIANO does not have: labels_key has no effect (warning); the others raise, naming the option
+# Unsupported scvi-tools options
 # ---------------------------------------------------------------------------
-def test_labels_key_warns_and_has_no_effect(tmp_path, monkeypatch):
-    # The same seed with and without labels_key trains the same model (exact mode, so bit for bit)
-    monkeypatch.chdir(tmp_path)
-    with pytest.warns(UserWarning, match='labels_key'):
-        with_labels = make_model(labels_key='cell_type', exact=True)
-    without_labels = make_model(exact=True)
-    for model in (with_labels, without_labels):
-        model.train(**TRAIN)
-    assert np.array_equal(with_labels.get_latent_representation(), without_labels.get_latent_representation())
+@pytest.mark.parametrize('name', ['labels_key', 'size_factor_key', 'use_observed_lib_size', 'latent_distribution'])
+def test_scvi_rejects_removed_options(name):
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{name}'"):
+        make_model(**{name: None})
 
 
 @pytest.mark.parametrize('kwargs, name', [
-    ({'size_factor_key': 'size_factor'}, 'size_factor_key'),
-    ({'use_observed_lib_size': False}, 'use_observed_lib_size'),
-    ({'latent_distribution': 'ln'}, 'latent_distribution'),
     ({'dispersion': 'gene-label'}, 'dispersion'),
     ({'dispersion': 'gene-cell'}, 'dispersion'),
     ({'gene_likelihood': 'poisson'}, 'gene_likelihood'),
@@ -322,15 +314,9 @@ def test_unknown_dispersion_raises_naming_the_dispersions(dispersion):
 
 
 @pytest.mark.parametrize('kwargs, name', [
-    ({'validation_size': 0.1}, 'validation_size'),
-    ({'shuffle_set_split': False}, 'shuffle_set_split'),
-    ({'load_sparse_tensor': True}, 'load_sparse_tensor'),
-    ({'datasplitter_kwargs': {'drop_last': True}}, 'datasplitter_kwargs'),
-    ({'datamodule': object()}, 'datamodule'),
     ({'plan_kwargs': {'n_steps_kl_warmup': 10}}, 'n_steps_kl_warmup'),
     ({'plan_kwargs': {'optimizer': 'AdamW'}}, 'optimizer'),
     ({'plan_kwargs': {'n_epochs_kl_warmup': None}}, 'n_epochs_kl_warmup'),  # Valid in scvi-tools, no setting here
-    ({'gradient_clip_val': 1.0}, 'gradient_clip_val'),  # A trainer keyword PIANO does not have
     ({'early_stopping': True, 'early_stopping_monitor': 'elbo_train'}, 'early_stopping_monitor'),
 ])
 def test_unsupported_train_options_raise_before_training(kwargs, name):
@@ -751,11 +737,6 @@ def test_one_sample_draws_from_the_posterior_as_in_scvi_tools(tmp_path, monkeypa
     candidate = train_piano(adata, {'batch_key': 'batch', 'compile_model': False, **NETWORK},
                             one_epoch)
     assert_draws_from_the_posterior(candidate, mc_samples=1)
-
-
-def test_return_dist_raises():
-    with pytest.raises(NotImplementedError, match='return_dist'):
-        make_model().get_latent_representation(return_dist=True)
 
 
 # ---------------------------------------------------------------------------

@@ -237,12 +237,11 @@ class _BaseModel:
             'outdir': None, **_model_class_output(),
         }))
 
-    def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
-              shuffle_set_split=True, load_sparse_tensor=False, batch_size='auto',
-              early_stopping=SCVI_DEFAULTS['early_stopping'], datasplitter_kwargs=None, plan_config=None,
-              plan_kwargs=None, datamodule=None, trainer_config=None,
+    def train(self, max_epochs=None, *, accelerator='auto', devices='auto', train_size=None, batch_size='auto',
+              early_stopping=SCVI_DEFAULTS['early_stopping'], plan_kwargs=None,
               checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=SHUFFLE, drop_last=None,
-              patience=None, min_delta=None, **trainer_kwargs):
+              patience=None, min_delta=None, early_stopping_monitor='auto', early_stopping_patience=None,
+              early_stopping_min_delta=None, enable_progress_bar=True):
         """
         Train the model, as scvi-tools' train(). Every argument is checked before training starts.
 
@@ -298,15 +297,12 @@ class _BaseModel:
             early_stopping_patience, its alias); None (default) by either name: the class's default.
         :param min_delta: The smallest change that counts as an improvement for early stopping (also scvi-tools'
             trainer keyword early_stopping_min_delta, its alias); None (default) by either name: the class's default.
-        :param trainer_kwargs: enable_progress_bar (default True: training output, one line per epoch on stdout, e.g.
-            "Epoch 3/400: Loss: ..., Reconstruction: ..., KL: ..., KLD weight: ..., Time: 0.4 s"; False: no training
-            output at all; other values, None included, raise a ValueError), early_stopping_monitor, and the aliases
-            early_stopping_patience and early_stopping_min_delta (with patience or min_delta as well, a TypeError);
-            others raise NotImplementedError. scvi-tools' train_size, validation_size, shuffle_set_split,
-            load_sparse_tensor, plan_config, datamodule and trainer_config raise NotImplementedError unless left at
-            their defaults (train_size: see above); datasplitter_kwargs takes None (its default) or {}.
+        :param enable_progress_bar: True prints one line per epoch. False silences training output.
+        :param early_stopping_patience: Alias for patience. Supply only one name.
+        :param early_stopping_min_delta: Alias for min_delta. Supply only one name.
+        :param early_stopping_monitor: 'auto' uses the model's default on each call. None is invalid.
 
-        SCVI accepts only 'elbo_validation' for early_stopping_monitor. PIANO uses all cells for training.
+        SCVI monitors only 'elbo_validation'. PIANO uses all cells for training.
         Its monitor also selects the final weights from the epoch with the lowest loss, even without early
         stopping. Choose min_delta in the units of the selected loss. The available PIANO monitors are:
 
@@ -343,21 +339,43 @@ class _BaseModel:
         """
         accelerator = canonical_accelerator(accelerator)
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
-        # Only SCVI supports a validation split. Other unsupported scvi-tools options must keep their defaults.
-        unsupported = {} if self._has_validation_split else {'train_size': (train_size, None)}
-        _arguments.validate_unsupported_arguments_at_default({
-            **unsupported, 'validation_size': (validation_size, None), 'shuffle_set_split': (shuffle_set_split, True),
-            'load_sparse_tensor': (load_sparse_tensor, False), 'plan_config': (plan_config, None),
-            'datamodule': (datamodule, None), 'trainer_config': (trainer_config, None),
-        })
-        _arguments.validate_datasplitter_kwargs(datasplitter_kwargs)
+        if train_size is not None and not self._has_validation_split:
+            raise NotImplementedError("PIANO trains on all cells. Leave train_size at None.")
 
-        changes = self._settings_from_train_arguments(
-            max_epochs=max_epochs, batch_size=batch_size, train_size=train_size, shuffle=shuffle, drop_last=drop_last,
-            early_stopping=early_stopping, patience=patience, min_delta=min_delta, plan_kwargs=plan_kwargs,
-            trainer_kwargs=trainer_kwargs, checkpoint_dir=checkpoint_dir, checkpoint_epochs=checkpoint_epochs,
-            show_minibatch_progress=show_minibatch_progress,
+        _arguments.validate_plan_kwargs_is_dict(plan_kwargs)
+        validate_bool('enable_progress_bar', enable_progress_bar)
+        validate_bool('show_minibatch_progress', show_minibatch_progress)
+        _arguments.validate_loader_arguments(shuffle, drop_last)
+        self._check_shuffle_fits_sampling(shuffle)
+        _arguments.validate_progress_settings_agree(show_minibatch_progress, enable_progress_bar)
+
+        if plan_kwargs is None:
+            plan_kwargs = {}
+        _arguments.validate_plan_keys(plan_kwargs, self._plan_kwargs_settings)
+        if is_auto(early_stopping_monitor):
+            early_stopping_monitor = self._early_stopping_monitor
+        else:
+            self._check_early_stopping_monitor(early_stopping_monitor)
+
+        if is_auto(batch_size):
+            batch_size = self._training_defaults['batch_size']
+        settings = _arguments.resolve_training_settings(
+            batch_size=batch_size, early_stopping=early_stopping, checkpoint_dir=checkpoint_dir,
+            max_epochs=max_epochs, **plan_kwargs, patience=patience, min_delta=min_delta,
+            early_stopping_patience=early_stopping_patience, early_stopping_min_delta=early_stopping_min_delta,
         )
+        _arguments.validate_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
+
+        changes = {
+            **self._training_defaults, **settings, 'early_stopping_monitor': early_stopping_monitor,
+            'shuffle': shuffle, 'checkpoint_epochs': checkpoint_epochs,
+            'print_epoch_lines': enable_progress_bar, 'show_minibatch_progress': show_minibatch_progress,
+        }
+        if drop_last is not None:
+            changes['drop_last'] = drop_last
+        # None restores the default split even if a previous call specified a training fraction.
+        if self._has_validation_split:
+            changes['train_size'] = train_size
 
         # Remember explicit choices only after success. An automatic call reuses the last choice.
         choice = (accelerator, devices) if _chooses_device(accelerator, devices) else None
@@ -368,45 +386,6 @@ class _BaseModel:
 
         result = self._run_training(config, accelerator, device, plan_kwargs)
         self._record_training_result(config, result, choice)
-
-    def _settings_from_train_arguments(self, *, max_epochs, batch_size, train_size, shuffle, drop_last,
-                                       early_stopping, patience, min_delta, plan_kwargs, trainer_kwargs,
-                                       checkpoint_dir, checkpoint_epochs, show_minibatch_progress):
-        """Return this call's settings, resetting optional training arguments to their defaults on each call."""
-        _arguments.validate_plan_kwargs_is_dict(plan_kwargs)
-        show_training_output = trainer_kwargs.pop('enable_progress_bar', True)
-        validate_bool('enable_progress_bar', show_training_output)
-        validate_bool('show_minibatch_progress', show_minibatch_progress)
-        _arguments.validate_loader_arguments(shuffle, drop_last)
-        self._check_shuffle_fits_sampling(shuffle)
-        _arguments.validate_progress_settings_agree(show_minibatch_progress, show_training_output)
-
-        if plan_kwargs is None:
-            plan_kwargs = {}
-        _arguments.validate_plan_keys(plan_kwargs, self._plan_kwargs_settings)
-        _arguments.validate_known_trainer_keywords(trainer_kwargs)
-        if 'early_stopping_monitor' in trainer_kwargs:
-            self._check_early_stopping_monitor(trainer_kwargs['early_stopping_monitor'])
-
-        if is_auto(batch_size):
-            batch_size = self._training_defaults['batch_size']
-        settings = _arguments.resolve_training_settings(
-            batch_size=batch_size, early_stopping=early_stopping, checkpoint_dir=checkpoint_dir,
-            max_epochs=max_epochs, **plan_kwargs, patience=patience, min_delta=min_delta, **trainer_kwargs,
-        )
-        _arguments.validate_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
-
-        changes = {
-            **self._training_defaults, 'early_stopping_monitor': self._early_stopping_monitor, **settings,
-            'shuffle': shuffle, 'checkpoint_epochs': checkpoint_epochs,
-            'print_epoch_lines': show_training_output, 'show_minibatch_progress': show_minibatch_progress,
-        }
-        if drop_last is not None:
-            changes['drop_last'] = drop_last
-        # None restores the default split even if a previous call specified a training fraction.
-        if self._has_validation_split:
-            changes['train_size'] = train_size
-        return changes
 
     def _check_shuffle_fits_sampling(self, shuffle):
         """Raise a ValueError if shuffle=False comes with stratified sampling, which then repeats the same cells."""
@@ -540,7 +519,7 @@ class _BaseModel:
                                       f"stopping monitors {self._early_stopping_monitor!r}")
 
     def get_latent_representation(self, adata=None, indices=None, *, mc_samples=0, batch_size=None,
-                                  return_dist=False, dataloader=None, memory_mode=None):
+                                  memory_mode=None):
         """
         Return the latent representation of the training cells or of adata, a float32 array with one row per cell.
 
@@ -554,8 +533,6 @@ class _BaseModel:
             about mc_samples x batch_size x n_latent x 4 bytes, so lower batch_size for many draws.
         :param batch_size: Cells per minibatch, an integer of at least 1; None: the mode's default (SCVI: 128 with
             exact=True, as scvi-tools, else 4096).
-        :param return_dist: Only False (the posterior's parameters are not returned yet).
-        :param dataloader: Only None.
         :param memory_mode: Where this call reads its cells from (see piano.core.devices), case-insensitive; None
             (default): the model's memory mode. Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to 'CPU' and
             'SparseCPU' with a warning, as at construction. 'backed' needs a backed adata (or backed training AnnDatas
@@ -563,12 +540,7 @@ class _BaseModel:
             extension.
         """
         validate_integer('batch_size', batch_size, 1, allow_none=True)
-        validate_bool('return_dist', return_dist)
-        if return_dist:
-            raise NotImplementedError("return_dist=True is not supported yet: leave return_dist=False")
         check_mc_samples(mc_samples)
-        if dataloader is not None:
-            raise NotImplementedError("dataloader is not supported: pass adata (and indices) instead")
         if adata is None:
             self._check_has_adata('get the latent representation of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')

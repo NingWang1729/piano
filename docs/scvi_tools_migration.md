@@ -123,27 +123,33 @@ equivalent ones.
 
 ## What the classes take
 
-The table goes by scvi-tools argument or method. "Raises" means a `NotImplementedError` that names what to use, unless
-stated otherwise. The docstrings of `SCVI` and `SCVI.train` list the supported arguments.
+Pass all training options after `max_epochs` by name, for example `model.train(20, batch_size=128)`.
+Omit `early_stopping_monitor` or pass `'auto'` to use the model default on each call. Explicit `None` is invalid.
+
+When upgrading to 0.4.0, remove these keywords even if you passed their defaults.
+
+- `SCVI(...)` ignored `labels_key`. Remove it along with `size_factor_key`, `use_observed_lib_size`, and
+  `latent_distribution`. SCVI uses observed library sizes and a normal latent distribution.
+- From `train()`, remove `validation_size`, `shuffle_set_split`, `load_sparse_tensor`, `datasplitter_kwargs`
+  (including `{}`), `plan_config`, `datamodule`, and `trainer_config`.
+- From `get_latent_representation()`, remove `return_dist` and `dataloader`.
+
+In the table, “raises” means `NotImplementedError` unless specified otherwise.
 
 | scvi-tools | `piano.model.SCVI` | `piano.model.PIANO` |
 |---|---|---|
 | `setup_anndata(layer, batch_key, categorical_covariate_keys, continuous_covariate_keys)` | constructor keywords | constructor keywords; the batch is one of `categorical_covariate_keys` (`batch_key` becomes the first) |
-| `labels_key` | accepted, no effect (warns) | not accepted |
-| `size_factor_key` | only None (raises) | not accepted |
 | `n_hidden`, `n_latent`, `n_layers`, `dropout_rate` | yes | the same |
 | `dispersion` | 'gene' (default) or 'gene-batch'; 'gene-label' and 'gene-cell' raise | `ValueError` (use `piano.model.SCVI`) |
 | `gene_likelihood` | 'zinb' (default) or 'nb', in any case; 'poisson' and 'normal' raise | the same, with 'nb' the default |
-| `use_observed_lib_size`, `latent_distribution` | only True and 'normal' ('ln' raises) | not accepted |
 | PIANO's own keywords | `exact`, `copy_adata`, `batchnorm_eps`, `batchnorm_momentum`, `epsilon`, `memory_mode`, `num_workers`, `compile_model`, `matmul_precision`, `deterministic`, `random_seed` | the same but `exact`, plus `decoder_dropout_rate`, `adversarial`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, `samples_per_class` |
 | `train(max_epochs, batch_size, early_stopping)` | yes | yes (PIANO's defaults) |
 | `train(accelerator, devices)` | 'auto', 'gpu', 'cuda' or 'cpu', in any case ('tpu', 'mps' and 'hpu' raise); one device: 'auto', 1 or `[i]` (several raise) | the same |
 | `train(plan_kwargs=...)` | `lr`, `weight_decay` and the KL weights (note 1); other keys raise | the same, plus the adversary's `min_adv_weight`, `max_adv_weight`, `n_adv_annealing_epochs` |
-| `train(early_stopping_patience, early_stopping_min_delta, early_stopping_monitor, enable_progress_bar)` | yes; the monitor only 'elbo_validation' | yes; the monitor one of PIANO's training losses (note 2) |
+| `train(early_stopping_patience, early_stopping_min_delta, early_stopping_monitor, enable_progress_bar)` | yes; the monitor defaults to 'elbo_validation' | yes; the monitor one of PIANO's training losses (note 2) |
 | `train(train_size)` | None (scvi-tools' default split) or a number in (0, 1] (note 3) | only None (no validation cells) |
-| `train(validation_size, shuffle_set_split, load_sparse_tensor, datasplitter_kwargs, plan_config, datamodule, trainer_config)` | only their defaults (others raise), and `datasplitter_kwargs={}`; other trainer keywords raise | the same |
 | PIANO's own `train()` keywords | `checkpoint_dir`, `checkpoint_epochs` (files only when given), `show_minibatch_progress`, `shuffle` (True; `exact=True` needs it), `drop_last` (default False) | the same; `drop_last` default True |
-| `get_latent_representation(adata, indices, *, mc_samples, batch_size)` | yes (note 4); `return_dist` only False, `dataloader` only None | the same |
+| `get_latent_representation(adata, indices, *, mc_samples, batch_size)` | yes (note 4) | the same |
 | `history`, `is_trained`, `adata`, `device`, `train_indices`, `validation_indices` | yes | yes; `history`, `train_indices` and `validation_indices` are None |
 | `var_names` (the model's genes, in order) | yes | yes |
 | `module` (the torch network, live) | yes | yes |
@@ -173,8 +179,8 @@ Notes:
 6. A weights file from training's `checkpoint_dir`, or a file saved with `torch.save(model.module.state_dict(), path)`.
    As in `load()`, `accelerator` and `device` choose the model's device, which by default is a GPU if there is one.
 
-Errors: scvi-tools options that PIANO does not have yet raise a `NotImplementedError` that names what to use. So do
-unknown `train()` keywords. Unknown constructor or `get_latent_representation()` keywords raise a `TypeError`.
+Unknown keywords in the constructor, `train()`, or `get_latent_representation()` raise `TypeError`.
+Unsupported keys in `plan_kwargs` raise `NotImplementedError`.
 Arguments are checked when you give them. A value of the wrong type, or out of its range, raises a `ValueError` that
 names the argument.
 
