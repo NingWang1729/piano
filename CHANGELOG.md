@@ -3,7 +3,14 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-20
+
+### Summary
+
+PIANO 0.4.0 reorganizes the Python API. Keep using `piano.model.PIANO` and `piano.model.SCVI`.
+Update imports for networks, datasets, and analysis tools. Pass training options after `max_epochs`
+by name and use `mc_samples` to control latent sampling. To reproduce a 0.3.1 scVI run, check the
+batch size changes below before training.
 
 ### Added
 
