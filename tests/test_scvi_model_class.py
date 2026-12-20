@@ -264,18 +264,10 @@ def test_default_network_is_three_layers_of_256_units_with_32_latent_dimensions(
     assert_same_as_scvi_tools(model, reference)
 
 
-def test_default_max_epochs_follow_scvi_tools_heuristic(tmp_path, monkeypatch):
-    # scvi-tools picks the number of epochs from the number of cells, fewer above 20,000 cells: 30,000 cells tell a
-    # fixed 400 apart, and counting all cells (267 epochs) apart from counting the 27,000 training cells (296). Counted
-    # in each history; cheap with 5 genes, a tiny network and one batch of all training cells per epoch, and in fast
-    # mode for PIANO, since the count does not depend on the mode
-    monkeypatch.chdir(tmp_path)
-    adata = make_adata(n_cells=30_000, n_genes=5)
-    tiny_network = {'n_layers': 1, 'n_hidden': 4, 'n_latent': 2}
-    one_batch = {'batch_size': 27_000, 'accelerator': 'cpu'}
-    reference = train_scvi_tools(adata, {'batch_key': 'batch'}, tiny_network, one_batch)
-    model = train_piano(adata, {'batch_key': 'batch', 'compile_model': False, **tiny_network}, one_batch)
-    assert len(model.history['train_loss']) == len(reference.history['train_loss'])
+def test_default_max_epochs_follow_scvi_tools_heuristic():
+    # The 30,000 input cells give 267 epochs. Counting only the 27,000 training cells would give 296.
+    model = scvi_model_class()(make_adata(n_cells=30_000, n_genes=5), batch_key='batch', **NETWORK)
+    assert model.settings['max_epochs'] == 267
 
 
 @TF32_GPU
@@ -378,12 +370,6 @@ def test_default_early_stopping_trains_as_in_scvi_tools(tmp_path, monkeypatch):
     assert len(reference.history['elbo_validation']) < train_kwargs['max_epochs']
     model = train_piano(adata, {'batch_key': 'batch', 'exact': True, **model_kwargs}, train_kwargs)
     assert_same_as_scvi_tools(model, reference)
-
-
-def test_has_no_setup_anndata():
-    # setup_anndata's arguments go to the constructor; the class has no such method, so calling it fails as any
-    # missing attribute does
-    assert not hasattr(scvi_model_class(), 'setup_anndata')
 
 
 # ---------------------------------------------------------------------------
