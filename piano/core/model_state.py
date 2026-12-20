@@ -18,7 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 The saved model, and the writer and weights-only reader of its state file.
 
 ModelState holds a network with its settings, encodings and training results. A model class's saved state is a dict
-of ModelState's entries (as_saved_state), the settings and the class's own saved attributes. The model classes write
+of ModelState's entries (as_saved_state) and the class's own saved attributes. The model classes write
 it to their state file with torch.save (write_state_file) after checking its types (validate_saved_state), and read it
 back with a weights-only torch.load (read_weights_only), so a state file holds only plain Python values and tensors,
 and reading it runs no code of the file's. Which entries the saved state holds is not part of the API.
@@ -187,7 +187,7 @@ class ModelState:
 
     def as_saved_state(self):
         """
-        Return this ModelState's entries of the saved state, without the settings, which the caller adds.
+        Return the settings and training state for the model's state file.
 
         They are plain Python values and tensors, which read_weights_only reads back: the encodings, the network's
         weights, torch's CPU random state right after building the network, the training results, and scVI's split as
@@ -195,6 +195,7 @@ class ModelState:
         """
         has_split = self.validation_indices is not None
         return {
+            'config': self.config.as_dict(),
             'encodings': self.encodings.as_dict(),
             # On the network's device: read_weights_only loads them to the CPU, so the file loads without a GPU
             'weights': self.network.state_dict(),
@@ -205,10 +206,9 @@ class ModelState:
         }
 
     @classmethod
-    def from_saved_state(cls, config, values):
+    def from_saved_state(cls, values):
         """
-        Return the ModelState of a saved state that as_saved_state wrote, with the settings config and the network on
-        the CPU.
+        Restore the settings and training state from as_saved_state with the network on the CPU.
 
         The network is built again from config and the encodings, from a fork of torch's CPU generator seeded with the
         saved seed, so the caller's generators are left alone, and the saved weights replace its initial ones. The
@@ -218,6 +218,9 @@ class ModelState:
         :raises ValueError, TypeError, KeyError, AttributeError, IndexError or RuntimeError: for values that do not fit
             config or this version.
         """
+        if not isinstance(values, dict):
+            raise TypeError(f"the file holds a {type(values).__name__}, not a save's values")
+        config = Config.from_dict(values['config'])
         if config.training.random_seed is None:
             raise ValueError("The saved settings hold no random_seed, which the model is built with")
         encodings = Encodings.from_dict(values['encodings'])

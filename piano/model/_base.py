@@ -38,7 +38,7 @@ from piano.core.adata_checks import (
     check_training_adatas, check_training_labels, checked_adata_list,
 )
 from piano.core.config import (
-    GROUPS, Config, build_config, canonical_memory_mode, validate_bool, validate_integer, warn_creation_notes,
+    GROUPS, build_config, canonical_memory_mode, validate_bool, validate_integer, warn_creation_notes,
 )
 from piano.core.defaults import SCVI_DEFAULTS, SHUFFLE
 from piano.core.devices import (
@@ -104,20 +104,6 @@ def _devices_for_load_device(device):
     a tuple. 'auto' comes back as 'auto'.
     """
     return device if is_auto(device) else (int(device),)
-
-
-def _model_state_from_saved_state(values):
-    """
-    Return the ModelState of the saved state read from a state file, its network on the CPU.
-
-    The settings are read by their field names and checked again, as at creation.
-
-    :raises ValueError, TypeError, KeyError, AttributeError, IndexError or RuntimeError: for values that do not fit
-        this version.
-    """
-    if not isinstance(values, dict):
-        raise TypeError(f"the file holds a {type(values).__name__}, not a save's values")
-    return ModelState.from_saved_state(Config.from_dict(values['config']), values)
 
 
 def _check_weights_fit_network(weights, network, path):
@@ -750,14 +736,9 @@ class _BaseModel:
                                       "yourself (e.g. write_h5ad) and pass save_anndata=False")
 
     def _saved_state(self):
-        """
-        Return the model's saved state: the dict a save's state file holds, as plain Python values and tensors.
-
-        The settings are under their field names (Config.as_dict), then come the model's state and the class's own
-        saved attributes.
-        """
+        """Combine the model state with the attributes saved by this model class."""
         return {
-            'config': self._model_state.config.as_dict(), **self._model_state.as_saved_state(),
+            **self._model_state.as_saved_state(),
             **{key: getattr(self, name) for key, name in self._saved_attributes.items()},
         }
 
@@ -830,7 +811,7 @@ class _BaseModel:
         # Only rebuilding the model from its saved state may fail here: any failure means the file does not fit this
         # version
         try:
-            model_state = _model_state_from_saved_state(values)
+            model_state = ModelState.from_saved_state(values)
             attributes = {name: values[key] for key, name in self._saved_attributes.items()}
         except SAVED_STATE_ERRORS as err:
             raise ValueError(f"{path} was saved by piano {saved_version}, and this version ({__version__}) cannot load "
