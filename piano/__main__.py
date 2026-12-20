@@ -416,7 +416,7 @@ def main(args):
     np.random.seed(args.random_seed)
 
     # None reuses every training cell. The first file alone is a query when there are several files.
-    inference_data = None if use_first_train and len(adata_train_list) == 1 else adata_valid
+    inference_data = None if (use_first_train and len(adata_train_list) == 1) else adata_valid
     with time_code('Validating PIANO model'):
         with time_code('Sample latent representation'):
             adata_valid.obsm['X__Original__PIANO'] = model.get_latent_representation(inference_data)
