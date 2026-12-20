@@ -187,13 +187,13 @@ class _PianoMixin:
 
         return x_raw, covariates_matrix, categorical_covariates_matrix, library
 
-    def _prepare_encoder_input(self, x_raw):
-        # Log1p transformation for stability
-        return torch.log1p(x_raw)  # Shape (N, G)
+    def posterior(self, x):
+        """
+        Encode raw counts as a diagonal Gaussian in latent space.
 
-    def _encode_latent(self, x):
-        # Run inference
-        x_encoded = self.encoder_layers(x)  # Shape (N, H)
+        Overriding this method changes training, latent inference, and counterfactual prediction.
+        """
+        x_encoded = self.encoder_layers(torch.log1p(x))  # Shape (N, H)
 
         # Latent posterior distribution q(z | x)
         posterior_mu = self.encoder_mean(x_encoded)
@@ -202,10 +202,7 @@ class _PianoMixin:
             torch.exp(0.5 * posterior_log_var), min=self.epsilon
         )  # Shape (N, Z)
 
-        # Construct posterior distribution
-        posterior_dist = Normal(posterior_mu, posterior_sigma)
-
-        return posterior_dist
+        return Normal(posterior_mu, posterior_sigma)
 
     def _decode_latent_nb(self, posterior_latent, covariates_matrix):
         x_decoded = torch.cat([posterior_latent, covariates_matrix], dim=1)  # Shape (N, Z + B)
@@ -251,13 +248,13 @@ class _PianoMixin:
     def forward(self, x_aug):
         """Compute reconstruction, KL, and adversarial losses from one posterior draw per cell."""
         counts, covariates, categorical, library = self._parse_augmented_matrix(x_aug)
-        posterior = self._encode_latent(self._prepare_encoder_input(counts))
-        latent = posterior.rsample()
+        posterior_dist = self.posterior(counts)
+        latent = posterior_dist.rsample()
 
         x_bar, dropout_logits = self._decode_latent(latent, covariates)
         parameters = self._nb_parameters(x_bar, library, covariates)
 
-        kld_loss = self._kld_loss(latent, posterior)
+        kld_loss = self._kld_loss(latent, posterior_dist)
         nll_loss = self._nll_loss(*parameters, counts, dropout_logits)
         adv_loss = self._adversarial_loss(latent, categorical, nll_loss)
         return {'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss}
@@ -271,25 +268,19 @@ class _PianoMixin:
 
         return {'total': total_loss, 'elbo': elbo_loss, 'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss, 'ref': ref_loss}
 
-    def posterior(self, x):
-        """Encode raw counts as a diagonal Gaussian in latent space."""
-        return self._encode_latent(self._prepare_encoder_input(x))
-
     def get_batch_counterfactuals(self, x_aug, mask_matrix=None, counterfactuals_matrix=None, mc_samples=0):
         """Decode expected counts using the original covariates or their masked replacements."""
         assert not ((mask_matrix is None) ^ (counterfactuals_matrix is None)), f"mask_matrix and covariates_matrix must be both None, or both not None, not {mask_matrix} and {counterfactuals_matrix}, respectively"
 
         # Parse augmented matrix
         x_raw, original_covariates_matrix, original_categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
-        x_log_padded = self._prepare_encoder_input(x_raw)
 
         if mask_matrix is None:
             covariates_matrix = original_covariates_matrix
         else:
             covariates_matrix = original_covariates_matrix * mask_matrix + counterfactuals_matrix
 
-        # Encode data to isotropic Gaussian latent space
-        posterior_dist = self._encode_latent(x_log_padded)  # Normal(posterior_mu, posterior_sigma)
+        posterior_dist = self.posterior(x_raw)
         # Decode the posterior mean (mc_samples=0), or average the expected counts decoded from mc_samples draws
         expected_counts_list = []
         for posterior_latent in _inference.posterior_latents(posterior_dist, mc_samples):
