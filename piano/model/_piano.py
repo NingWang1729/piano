@@ -80,7 +80,6 @@ class PIANO(_BaseModel):
     same way, with a warning. At inference, labels not seen in training are encoded as zeros too, with a warning.
 
     :param adata: An AnnData with raw counts, or a list of AnnDatas with the same genes.
-        Wrap the input in piano.data.TrainingData to supply dataset and loader factories.
     :param layer: The layer holding the raw counts; None: X.
     :param batch_key: Accepted for scripts written for scVI: the batch column of obs, which becomes the first
         categorical covariate; None: none. Also listed in categorical_covariate_keys, it is used once, first, with a

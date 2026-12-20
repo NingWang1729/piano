@@ -82,9 +82,18 @@ def test_public_exports():
     import piano
 
     assert set(piano.__all__) == {'settings', 'model', 'nn', 'data', 'pp', 'tl', 'pl', 'utils'}
+    datasets = {'AnnDataset', 'SparseGPUAnnDataset', 'SparseCPUAnnDataset', 'BackedAnnDataset',
+                'ConcatAnnDataset', 'TensorBatchSampler'}
+    assert set(piano.data.__all__) == {'DataSource', *datasets}
+    assert isinstance(piano.data.DataSource, type)
+    for name in datasets:
+        assert hasattr(piano.data, name)
+        assert not hasattr(piano.utils, name)
+        assert not hasattr(piano, name)
+    for name in ('TrainingData', 'make_dataset', 'make_loader'):
+        assert not hasattr(piano.data, name)
     utilities = {
-        'encode_categorical_covariates', 'encode_continuous_covariates', 'AnnDataset', 'SparseGPUAnnDataset',
-        'SparseCPUAnnDataset', 'BackedAnnDataset', 'ConcatAnnDataset', 'TensorBatchSampler',
+        'encode_categorical_covariates', 'encode_continuous_covariates',
         'read_gene_set_genes', 'time_code', *LAZY_NAMES,
     }
     assert utilities <= set(piano.utils.__all__)

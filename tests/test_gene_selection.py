@@ -79,7 +79,7 @@ def test_mode_defaults_hold_no_removed_gene_argument():
 
 # ---------------------------------------------------------------------------
 # Training AnnDatas in memory share their counts (copy_adata=False, the model classes' setting), without a warning
-# (documented instead); the model trains on all their genes, so nothing is subset. TrainingData.prepare makes
+# (documented instead); the model trains on all their genes, so nothing is subset. TrainingData makes
 # the AnnDatas training reads, as a model's train() does
 # ---------------------------------------------------------------------------
 # Backed mode reads the counts from disk and never copies them: test_backed_adata_shares_nothing checks it does not warn
@@ -106,9 +106,8 @@ def shared_counts_warnings(record):
 
 
 def training_adata(adata, memory_mode, copy_adata=False):
-    """Return the AnnData training reads for adata in memory_mode, from TrainingData.prepare."""
-    data = TrainingData([adata])
-    data = data.prepare(None, copy_adata, memory_mode)
+    """Return the AnnData training reads for adata in memory_mode, from TrainingData."""
+    data = TrainingData([adata], None, copy_adata, memory_mode)
     return data.adatas[0]
 
 

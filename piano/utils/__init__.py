@@ -22,7 +22,6 @@ import importlib
 
 # Import all modules
 from .covariates import encode_categorical_covariates, encode_continuous_covariates
-from .data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, TensorBatchSampler
 from .preprocessing import read_gene_set_genes
 from .timer import time_code
 
@@ -54,13 +53,6 @@ __all__ = [
     ## .covariates
     'encode_categorical_covariates',
     'encode_continuous_covariates',
-    ## .data
-    'AnnDataset',
-    'SparseGPUAnnDataset',
-    'SparseCPUAnnDataset',
-    'BackedAnnDataset',
-    'ConcatAnnDataset',
-    'TensorBatchSampler',
     ## .preprocessing
     'read_gene_set_genes',
     ## .timer

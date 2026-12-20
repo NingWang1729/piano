@@ -15,10 +15,36 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Reusable training inputs and default dataset and loader factories.
+Data source metadata and PyTorch datasets.
 """
 
-from piano.core.loaders import make_loader
-from piano.core.training_data import TrainingData, make_dataset
+from typing import Protocol
 
-__all__ = ['TrainingData', 'make_dataset', 'make_loader']
+import pandas as pd
+
+from piano.utils.data import (
+    AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset, TensorBatchSampler,
+)
+
+__all__ = [
+    'DataSource', 'AnnDataset', 'BackedAnnDataset', 'ConcatAnnDataset', 'SparseCPUAnnDataset',
+    'SparseGPUAnnDataset', 'TensorBatchSampler',
+]
+
+class DataSource(Protocol):
+    """Metadata shared by data sources. Model inputs currently require AnnData for count access."""
+
+    @property
+    def obs(self) -> pd.DataFrame: ...
+
+    @property
+    def var(self) -> pd.DataFrame: ...
+
+    @property
+    def var_names(self) -> pd.Index: ...
+
+    @property
+    def n_obs(self) -> int: ...
+
+    @property
+    def n_vars(self) -> int: ...

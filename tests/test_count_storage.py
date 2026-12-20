@@ -68,8 +68,7 @@ def training_dataset(adatas, memory_mode, **changes):
     The settings are training_config's. Other test files import it to check the stored rows without a model.
     """
     config = training_config(adatas, memory_mode, **changes)
-    data = TrainingData(adatas)
-    data = data.prepare(config.data.layer, config.data.copy_adata, memory_mode)
+    data = TrainingData(adatas, config.data.layer, config.data.copy_adata, memory_mode)
     return data.dataset(config, encode_covariates(adatas, config, encode_categorical_covariates))
 
 
