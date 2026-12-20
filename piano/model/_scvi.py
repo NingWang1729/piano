@@ -43,9 +43,10 @@ class SCVI(_BaseModel):
         model.train(max_epochs=100, early_stopping=True)
         adata.obsm['X_scVI'] = model.get_latent_representation()
 
-    The defaults are scvi-tools' (ZINB likelihood, one inverse dispersion per gene, minibatches of 128 cells, FP32
-    matrix products, lr 1e-3, its number of epochs, KL warm-up over 400 epochs, no early stopping) except the network:
-    3 hidden layers of 256 units and 32 latent dimensions. For larger datasets such as whole-brain integrations,
+    Training uses 512 cells per minibatch by default, or 128 with exact=True. The defaults include ZINB
+    likelihood, one inverse dispersion per gene, FP32 matrix products, lr 1e-3, scvi-tools' epoch count,
+    KL warm-up over 400 epochs, and no early stopping. The network has 3 hidden layers of 256 units and 32
+    latent dimensions. For larger datasets such as whole-brain integrations,
     n_layers=4, n_hidden=512 is recommended. scvi-tools' own model is n_layers=1, n_hidden=128, n_latent=10; with
     exact=True as well, training is bit-identical to scvi-tools'.
 

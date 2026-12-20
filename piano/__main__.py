@@ -505,7 +505,7 @@ if __name__ == '__main__':
     parser.add_argument("--samples_per_class", type=int, default=None, help="Max samples per stratification class per epoch. Requires --stratify_column")
     # scVI mode's default is scvi_mode.scvi_max_epochs of the number of training cells, described here in words
     parser.add_argument("--max_epochs", type=int, default=None, help=f"Max number of training epochs. Default = {PIANO_DEFAULTS['max_epochs']} (scVI mode: 400 up to 20,000 cells, then fewer in proportion)")
-    parser.add_argument("--batch_size", type=int, default=None, help=f"Number of cells per mini-batch update. Default = {PIANO_DEFAULTS['batch_size']} (scVI mode: {SCVI_DEFAULTS['batch_size']})")
+    parser.add_argument("--batch_size", type=int, default=None, help=f"Cells per training minibatch. Default = {PIANO_DEFAULTS['batch_size']} (exact scVI: {EXACT_SCVI_DEFAULTS['batch_size']})")
     flag_or_alias = parser.add_mutually_exclusive_group()
     flag_or_alias.add_argument("--max_kld_weight", type=float, default=None, help=f"Max KLD beta-annealing weight. Default = {PIANO_DEFAULTS['max_kld_weight']} (scVI mode: {SCVI_DEFAULTS['max_kld_weight']})")
     flag_or_alias.add_argument("--max_kl_weight", type=float, default=None, help="scvi-tools' name of --max_kld_weight, an alias (not with --max_kld_weight)")

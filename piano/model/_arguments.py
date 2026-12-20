@@ -120,7 +120,7 @@ def optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
     """
     Return train()'s defaults for the settings it takes only optionally.
 
-    These are max_epochs, the settings of plan_kwargs and those of the trainer keywords, and drop_last.
+    These are max_epochs, batch_size, the settings of plan_kwargs and those of the trainer keywords, and drop_last.
     Each call starts from these defaults, so settings given to one call never carry into the next.
     max_epochs follows the number of cells for SCVI, including when attaching data after load().
     """
@@ -129,7 +129,7 @@ def optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
         'min_kld_weight': MIN_KLD_WEIGHT, 'min_adv_weight': MIN_ADV_WEIGHT, 'max_adv_weight': MAX_ADV_WEIGHT,
         **mode_defaults,
     }
-    names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'drop_last')
+    names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'drop_last', 'batch_size')
     return {'max_epochs': max_epochs, **{name: defaults[name] for name in names}}
 
 def _is_default(value, default):

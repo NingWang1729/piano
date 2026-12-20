@@ -40,7 +40,7 @@ from piano.core.adata_checks import (
 from piano.core.config import (
     GROUPS, Config, build_config, canonical_memory_mode, validate_bool, validate_integer, warn_creation_notes,
 )
-from piano.core.defaults import SCVI_DEFAULTS, SCVI_PYTHON_BATCH_SIZE, SHUFFLE
+from piano.core.defaults import SCVI_DEFAULTS, SHUFFLE
 from piano.core.devices import (
     MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, canonical_accelerator, check_cpp_compiler,
     check_cuda_device_exists, cpu_fallback, default_device, has_cpu_fallback, is_auto, load_device,
@@ -153,8 +153,6 @@ class _BaseModel:
     """
     # The mode of the subclass
     _mode = None
-    # train()'s default batch size, also the batch size an untrained model's settings hold
-    _DEFAULT_BATCH_SIZE = SCVI_PYTHON_BATCH_SIZE
     # The subclass's default early_stopping_monitor, which each train() call starts from (scvi-tools' name of its
     # metric where it has one)
     _early_stopping_monitor = None
@@ -249,12 +247,12 @@ class _BaseModel:
         n_cells = sum(one.n_obs for one in adatas)
         return build_config(n_cells, **_arguments.settings_for_build_config({
             **model_settings, 'mode': self._mode, 'memory_mode': memory_mode, 'random_seed': random_seed,
-            'batch_size': self._DEFAULT_BATCH_SIZE, 'early_stopping_monitor': self._early_stopping_monitor,
+            'early_stopping_monitor': self._early_stopping_monitor,
             'outdir': None, **_model_class_output(),
         }))
 
     def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
-              shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE,
+              shuffle_set_split=True, load_sparse_tensor=False, batch_size='auto',
               early_stopping=SCVI_DEFAULTS['early_stopping'], datasplitter_kwargs=None, plan_config=None,
               plan_kwargs=None, datamodule=None, trainer_config=None,
               checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=SHUFFLE, drop_last=None,
@@ -262,8 +260,8 @@ class _BaseModel:
         """
         Train the model, as scvi-tools' train(). Every argument is checked before training starts.
 
-        :param max_epochs: None: the class's default number of epochs for these cells (SCVI: scvi-tools' heuristic, 400
-            up to 20,000 cells, then fewer in proportion, counting all cells).
+        :param max_epochs: None uses 50 epochs for PIANO. SCVI follows scvi-tools with 400 epochs up to 20,000
+            cells, then fewer in proportion, counting all cells.
         :param accelerator: 'auto' (a CUDA GPU if there is one, else the CPU with a warning), 'gpu' or 'cuda' (a
             ValueError without a CUDA GPU) or 'cpu', in any case. On the CPU, no GPU memory mode is used:
             memory_mode=None picks 'CPU', and an explicit 'GPU' or 'SparseGPU' with accelerator='cpu' raises a
@@ -273,11 +271,13 @@ class _BaseModel:
             in the same way.
         :param devices: 'auto' or 1 (one device, as in scvi-tools: the current GPU), or [i] for GPU i. Several devices
             (an integer above 1, -1, a longer list) raise NotImplementedError; 0 and other values a ValueError.
-        :param batch_size: Cells per training minibatch; one that leaves an epoch without minibatches raises a
-            ValueError.
-        :param early_stopping: Stop early, after patience epochs without an improvement of at least min_delta (SCVI: of
-            the validation ELBO, patience 45 and min_delta 0.0 by default; early_stopping_monitor may only be
-            'elbo_validation').
+        :param batch_size: Cells per training minibatch. 'auto' uses 512 for PIANO and SCVI, or 128 for
+            SCVI with exact=True. Pass a positive integer to override this for one call. None is invalid.
+            If dropping the last incomplete minibatch would leave no training batches, lower batch_size or
+            pass drop_last=False.
+        :param early_stopping: Stop after patience epochs without an improvement of at least min_delta.
+            SCVI monitors validation ELBO with patience 45 and min_delta 0.0 by default. PIANO monitors a
+            training loss with patience 5 and min_delta 1.0 by default. See early_stopping_monitor below.
         :param train_size: SCVI: None (default: scvi-tools' default split, 90% of the cells for training, with a last
             training minibatch of 1 or 2 cells moved to the validation cells) or a number in (0, 1]: ceil(train_size *
             cells) training cells, the others validate, and no minibatch moves, as scvi-tools with an explicit
@@ -287,7 +287,9 @@ class _BaseModel:
         :param plan_kwargs: lr, weight_decay, max_kld_weight, min_kld_weight and n_annealing_epochs (the KL weight
             warmed up from min_kld_weight to max_kld_weight over n_annealing_epochs epochs), or scvi-tools' aliases
             max_kl_weight, min_kl_weight and n_epochs_kl_warmup; both names of one setting raise a TypeError, other
-            keys NotImplementedError. None (default) gives none; another value that is no dict raises a ValueError.
+            keys raise NotImplementedError. PIANO also accepts min_adv_weight, max_adv_weight, and
+            n_adv_annealing_epochs. The adversary weight defaults to 0.5 throughout. When min_adv_weight is
+            below max_adv_weight the default warm-up is 200 epochs. Pass a dict or None (default).
         :param checkpoint_dir: PIANO extension: a folder for the weights of the last epoch (model_last.pt), the final
             model (model_checkpoint.pt), the genes (var_names.csv) and those of checkpoint_epochs (model_epochs=N.pt and
             model_best.pt). None (default): no files at all. A leading '~' is the home folder, and '' raises a
@@ -303,7 +305,7 @@ class _BaseModel:
             sampling (samples_per_class) are mutually exclusive: together they raise a ValueError, since every epoch
             would draw the same first cells of each class.
         :param drop_last: PIANO extension: True drops an epoch's last incomplete training minibatch; None (default) is
-            the class's default (SCVI: False, as scvi-tools). With True, the default split moves no minibatch to the
+            the class default (PIANO True, SCVI False). With True, the default split moves no minibatch to the
             validation cells. exact=True matches scvi-tools' defaults only with drop_last at None (False). A last
             minibatch of 1 cell, which batch normalization cannot train on, raises a ValueError before training.
         :param patience: Epochs without improvement before early stopping stops (also scvi-tools' trainer keyword
@@ -317,6 +319,18 @@ class _BaseModel:
             others raise NotImplementedError. scvi-tools' train_size, validation_size, shuffle_set_split,
             load_sparse_tensor, plan_config, datamodule and trainer_config raise NotImplementedError unless left at
             their defaults (train_size: see above); datasplitter_kwargs takes None (its default) or {}.
+
+        SCVI accepts only 'elbo_validation' for early_stopping_monitor. PIANO uses all cells for training.
+        Its monitor also selects the final weights from the epoch with the lowest loss, even without early
+        stopping. Choose min_delta in the units of the selected loss. The available PIANO monitors are:
+
+        - 'unweighted_loss_train' (Ref, default) sums reconstruction, KL, and adversary losses without weights.
+        - 'train_loss' (Total) is the loss optimized during training.
+        - 'reconstruction_loss_train' (Nll) is the reconstruction loss.
+        - 'kl_local_train' (Kld) is the unweighted KL divergence.
+        - 'weighted_elbo_train' (Elbo) sums the reconstruction loss and weighted KL divergence.
+
+        The total and weighted ELBO losses can rise during KL warm-up and select early epochs.
 
         Each call trains the model for more epochs, starting from the current weights (also those load_weights() gave
         it), which carry over, but with a fresh optimizer (its Adam or AdamW state reset) and the KL warm-up restarted
@@ -392,6 +406,8 @@ class _BaseModel:
         trainer = {'patience': patience, 'min_delta': min_delta, **trainer_kwargs}
         trainer = {name: value for name, value in trainer.items()
                    if value is not None or name == 'early_stopping_monitor'}
+        if is_auto(batch_size):
+            batch_size = self._training_defaults['batch_size']
         settings = _arguments.resolve_training_settings(
             max_epochs, batch_size, early_stopping, checkpoint_dir, plan_kwargs, trainer)
         _arguments.validate_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)

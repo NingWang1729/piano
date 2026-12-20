@@ -377,21 +377,34 @@ def test_loaded_untrained_piano_model_trains_with_the_default_batch_size(tmp_pat
         loaded.train(**{key: value for key, value in TRAIN.items() if key != 'batch_size'})
 
 
-@pytest.mark.parametrize('kwargs', [{}, {'exact': True}], ids=['fast', 'exact'])
-def test_loaded_untrained_scvi_model_trains_with_the_default_batch_size(tmp_path, kwargs):
-    # train() without batch_size takes SCVI's default, 128, after a round trip too: it trains bit-identically to the
-    # same model trained with an explicit batch_size=128 (on 300 cells, 270 training cells give minibatches of 128, 128
-    # and 14, unlike TRAIN's 64)
-    adata = make_adata(n_cells=300)
-    make_model('SCVI', adata, **kwargs).save(str(tmp_path / 'model'))
-    loaded = load('SCVI', tmp_path / 'model', adata=adata)
+@pytest.mark.parametrize('class_name, kwargs, expected', [
+    ('PIANO', {}, 512), ('SCVI', {}, 512), ('SCVI', {'exact': True}, 128),
+])
+@pytest.mark.parametrize('trained', [False, True])
+def test_loaded_model_uses_implementation_batch_size(tmp_path, class_name, kwargs, expected, trained):
+    adata = make_adata()
+    model = make_model(class_name, adata, **kwargs)
+    assert model.settings['batch_size'] == expected
+    if trained:
+        model.train(**TRAIN)
+    model.save(str(tmp_path / 'model'))
+
+    loaded = load(class_name, tmp_path / 'model', adata=adata)
+    saved_size = TRAIN['batch_size'] if trained else expected
+    assert loaded.settings['batch_size'] == saved_size
+    with pytest.raises(ValueError, match='batch_size'):
+        loaded.train(batch_size=None)
+    assert loaded.settings['batch_size'] == saved_size
+
+    # A saved override must not become the default for the next call.
     one_epoch = {'max_epochs': 1, 'accelerator': 'cpu'}
-    loaded.train(**one_epoch)
-    explicit = make_model('SCVI', adata, **kwargs)
-    explicit.train(**one_epoch, batch_size=128)
-
-    assert np.array_equal(loaded.get_latent_representation(), explicit.get_latent_representation())
-
+    if trained:
+        loaded.train(**one_epoch, batch_size='auto')
+    else:
+        loaded.train(**one_epoch)
+    model.train(**one_epoch, batch_size=expected)
+    assert loaded.settings['batch_size'] == expected
+    np.testing.assert_array_equal(loaded.get_latent_representation(), model.get_latent_representation())
 
 def test_loaded_model_keeps_its_seed_and_matmul_precision(tmp_path, monkeypatch):
     # The settings fixed at creation that train() does not take (random_seed, matmul_precision) survive the round trip:

@@ -198,7 +198,8 @@ model with any number of workers.
 
 ### Minibatches and optimizer
 
-- Training uses minibatches of `batch_size` cells: 512 for PIANO and 128 for SCVI.
+- Training uses minibatches of `batch_size` cells. The default `'auto'` selects 512 for PIANO and SCVI,
+  or 128 for SCVI with `exact=True`.
 - PIANO drops the last incomplete minibatch of each epoch. So if your data have fewer cells than `batch_size`, you
   get a `ValueError`. Pass a smaller `batch_size`, or `train(drop_last=False)`.
 - `piano.model.PIANO` trains with AdamW, with learning rate 2e-4, torch's eps 1e-8, and no weight decay. You set the

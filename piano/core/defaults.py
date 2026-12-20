@@ -80,13 +80,11 @@ SCVI_DEFAULTS = {
     'epsilon': 1e-4,
 }
 
-# Python SCVI uses scvi-tools' batch size, precision, and gene dispersion in both modes.
-# The CLI uses the batch size and precision in SCVI_DEFAULTS, except for precision in exact mode.
-SCVI_PYTHON_BATCH_SIZE = 128
+# Python SCVI uses FP32 and gene dispersion in both modes. The CLI defaults to gene-batch dispersion.
 SCVI_PYTHON_MATMUL_PRECISION = 'highest'
 SCVI_PYTHON_DISPERSION = 'gene'
 SCVI_CLI_DISPERSION = 'gene-batch'
-EXACT_SCVI_DEFAULTS = {**SCVI_DEFAULTS, 'matmul_precision': SCVI_PYTHON_MATMUL_PRECISION}
+EXACT_SCVI_DEFAULTS = {**SCVI_DEFAULTS, 'batch_size': 128, 'matmul_precision': SCVI_PYTHON_MATMUL_PRECISION}
 
 # The settings left as None that each implementation fills in, by implementation name (implementation_name): the mode's
 # defaults, and whether to compile the training step (exact scVI mode's training is bit-identical to scvi-tools' only
