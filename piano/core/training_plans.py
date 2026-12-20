@@ -426,24 +426,17 @@ class ScviTrainingPlan(TrainingPlan):
         The epoch line shows the training loss first, then the other losses.
         """
         fields = format_scvi_losses(metrics, self._kld_weight)
-        if self._scores_validation():
-            # Without early stopping the validation set is scored only to find the best epoch, so it must not use up
-            # the random numbers training draws (the posterior samples), or turning checkpoint_epochs on would change
-            # training. With early stopping it draws them, as scVI's validation does
-            if self.run.config.training.early_stopping:
-                metrics = metrics | self._validation_metrics()
-            else:
-                metrics = metrics | self._validation_metrics_keeping_random_state()
+        early_stopping = self.run.config.training.early_stopping
+        checkpointing = self.run.config.output.checkpoint_epochs is not None
+        if early_stopping:
+            metrics = metrics | self._validation_metrics()
+        elif checkpointing:
+            # Scoring only to pick a checkpoint must leave training's random draws unchanged.
+            metrics = metrics | self._validation_metrics_keeping_random_state()
+        if early_stopping or checkpointing:
             fields += f", Validation ELBO: {metrics['elbo_validation']:.3f}"
         self._record_history(metrics)
         return EpochSummary(losses_text=f"Loss: {metrics['train_loss']:.3f}, {fields}", metrics=metrics)
-
-    def _scores_validation(self):
-        """
-        Whether each epoch scores the validation set: for early stopping, or to find the best epoch
-        (checkpoint_epochs).
-        """
-        return self.run.config.training.early_stopping or self.run.config.output.checkpoint_epochs is not None
 
     def _validation_metrics(self):
         """

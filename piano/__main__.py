@@ -17,7 +17,7 @@ from piano import pl, pp, tl
 from piano.utils import read_gene_set_genes, time_code
 from piano.utils.io import read_adata
 from piano.core.config import (
-    EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,
+    EARLY_STOPPING_MONITORS, MEMORY_MODE_BY_NAME, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,
     is_number, validate_setting,
 )
 from piano.core.defaults import (
@@ -168,24 +168,6 @@ def check_benchmarking_arguments(parser, args):
                      "or leave out --scib_benchmarking")
 
 
-def get_mode_defaults(args):
-    """
-    Return the CLI's defaults for the settings not given: PIANO_DEFAULTS, SCVI_DEFAULTS, or EXACT_SCVI_DEFAULTS with
-    --exact True.
-
-    The CLI passes these to the model class explicitly for every such setting without an alias flag; the others (see
-    given_keywords) take the class's defaults, which equal these.
-    """
-    if args.mode == 'piano':
-        return PIANO_DEFAULTS
-    return EXACT_SCVI_DEFAULTS if args.exact == 'True' else SCVI_DEFAULTS
-
-
-def given_or_default(value, key, defaults):
-    """value if given on the command line (not None), else defaults[key]."""
-    return defaults[key] if value is None else value
-
-
 def given_keywords(**keywords):
     """
     Return the keywords given on the command line (not None), unchanged.
@@ -210,28 +192,27 @@ def get_categorical_covariate_keys(args):
 
 def get_model_kwargs(args, memory_mode):
     """The constructor keywords of the mode's model class (piano.model.PIANO or SCVI) for the command line's settings."""
-    defaults = get_mode_defaults(args)
     shared = dict(
         batch_key=args.batch_key,
         categorical_covariate_keys=get_categorical_covariate_keys(args),
         continuous_covariate_keys=args.continuous_covariate_keys,
-        n_hidden=given_or_default(args.n_hidden, 'n_hidden', defaults),
-        n_layers=given_or_default(args.n_layers, 'n_layers', defaults),
-        **given_keywords(latent_size=args.latent_size, n_latent=args.n_latent, distribution=args.distribution,
-                         gene_likelihood=args.gene_likelihood),
+        **given_keywords(n_hidden=args.n_hidden, n_layers=args.n_layers, latent_size=args.latent_size,
+                         n_latent=args.n_latent, distribution=args.distribution, gene_likelihood=args.gene_likelihood),
         memory_mode=memory_mode,  # Can select from ['GPU', 'SparseGPU', 'CPU', 'SparseCPU'], trading off speed for memory utilization
         num_workers=args.num_workers,  # 'auto': chosen for the training device, memory mode and CPUs
         compile_model=optional_bool(args.compile_model),  # On a GPU or the CPU; the CPU needs a C++ compiler (e.g. g++)
-        matmul_precision=defaults['matmul_precision'],
         deterministic=(args.deterministic == 'True'),  # If using compiled mode, not fully deterministic even if this parameter is set
         random_seed=args.random_seed,  # If using compiled mode, not fully deterministic even if this parameter is set
     )
     if args.mode == 'scvi':
-        # The CLI's scVI mode keeps one inverse dispersion per gene and batch, as before (piano.model.SCVI: per gene)
-        return {**shared, 'exact': args.exact == 'True', 'dispersion': SCVI_CLI_DISPERSION}
+        # The CLI uses gene-batch dispersion and enables TF32 outside exact mode.
+        exact = args.exact == 'True'
+        defaults = EXACT_SCVI_DEFAULTS if exact else SCVI_DEFAULTS
+        return {**shared, 'exact': exact, 'dispersion': SCVI_CLI_DISPERSION,
+                'matmul_precision': defaults['matmul_precision']}
     return {
         **shared,
-        'adversarial': given_or_default(optional_bool(args.adversarial), 'adversarial', defaults),
+        **given_keywords(adversarial=optional_bool(args.adversarial)),
         'parameterization': args.parameterization,
         'decoder_dropout_rate': args.decoder_dropout_rate,
         'stratify_column': args.stratify_column,
@@ -241,23 +222,20 @@ def get_model_kwargs(args, memory_mode):
 
 def get_train_kwargs(args):
     """The model class's train() keywords for the command line's settings, apart from the device and the files."""
-    defaults = get_mode_defaults(args)
     train_kwargs = dict(
         max_epochs=args.max_epochs,  # None: the class's default, PIANO's 50 or scVI's for the number of cells
-        batch_size=given_or_default(args.batch_size, 'batch_size', defaults),
-        early_stopping=given_or_default(optional_bool(args.early_stopping), 'early_stopping', defaults),
-        **given_keywords(patience=args.patience, early_stopping_patience=args.early_stopping_patience,
-                         min_delta=args.min_delta, early_stopping_min_delta=args.early_stopping_min_delta),
-        **early_stopping_monitor_keyword(args),
+        **given_keywords(batch_size=args.batch_size, early_stopping=optional_bool(args.early_stopping),
+                         patience=args.patience, early_stopping_patience=args.early_stopping_patience,
+                         min_delta=args.min_delta, early_stopping_min_delta=args.early_stopping_min_delta,
+                         early_stopping_monitor=args.early_stopping_monitor),
         checkpoint_epochs=args.checkpoint_epochs,
         show_minibatch_progress=args.show_minibatch_progress == 'True',
-        plan_kwargs={
-            'lr': given_or_default(args.lr, 'lr', defaults),
-            'weight_decay': given_or_default(args.weight_decay, 'weight_decay', defaults),
-            **given_keywords(max_kld_weight=args.max_kld_weight, max_kl_weight=args.max_kl_weight,
-                             min_kld_weight=args.min_kld_weight, min_kl_weight=args.min_kl_weight,
-                             n_annealing_epochs=args.n_annealing_epochs, n_epochs_kl_warmup=args.n_epochs_kl_warmup),
-        },
+        plan_kwargs=given_keywords(
+            lr=args.lr, weight_decay=args.weight_decay,
+            max_kld_weight=args.max_kld_weight, max_kl_weight=args.max_kl_weight,
+            min_kld_weight=args.min_kld_weight, min_kl_weight=args.min_kl_weight,
+            n_annealing_epochs=args.n_annealing_epochs, n_epochs_kl_warmup=args.n_epochs_kl_warmup,
+        ),
     )
     if args.mode == 'piano':
         train_kwargs['plan_kwargs'].update(adversary_plan_kwargs(args))
@@ -271,14 +249,9 @@ def adversary_plan_kwargs(args):
     return {**plan_kwargs, **given_keywords(n_adv_annealing_epochs=args.n_adv_annealing_epochs)}
 
 
-def early_stopping_monitor_keyword(args):
-    """Return train()'s keywords for --early_stopping_monitor: none when not given, for the class's default."""
-    return {} if args.early_stopping_monitor is None else {'early_stopping_monitor': args.early_stopping_monitor}
-
-
 def canonical_memory_mode_flag(memory_mode):
     """Return the canonical spelling of a --memory_mode given in any case, or None for an unknown one."""
-    return {mode.lower(): mode for mode in MEMORY_MODES}.get(memory_mode.lower())
+    return MEMORY_MODE_BY_NAME.get(memory_mode.lower())
 
 
 def get_usable_memory_mode(memory_mode):
@@ -297,14 +270,6 @@ def get_usable_memory_mode(memory_mode):
          f"on the CPU instead. Pass --memory_mode {fallback} to use the CPU without this warning")
     return fallback
 
-
-def save_model(model, outdir):
-    """
-    Save the trained model to outdir/model.
-
-    Load it with piano.model.PIANO.load or SCVI.load.
-    """
-    model.save(f'{outdir}/model', overwrite=True)
 
 def store_embedding_umap(adata, rep_key, neighbors, umap, random_state):
     """Store the representation's UMAP in adata.obsm, removing temporary graph entries from adata."""
@@ -371,21 +336,17 @@ def main(args):
             del gene_set_genes
         with time_code("Loading validation data"):
             print("Warning: Validation data using metadata from training data for highly variable genes")
-            same_valid_data_as_first_train_data, same_valid_data_as_full_train_data = False, False
-            # Without --adata_valid, validate on the first training file, which then is not read a second time
-            valid_path = args.adata_train_list[0] if args.adata_valid is None else args.adata_valid
-            if valid_path == args.adata_train_list[0]:
-                same_valid_data_as_first_train_data = True
-                if len(args.adata_train_list) == 1:
+            use_first_train = args.adata_valid is None or args.adata_valid == args.adata_train_list[0]
+            if use_first_train:
+                adata_valid = adata_train_list[0]
+                if len(adata_train_list) == 1:
                     print("  - Using same validation data as training data")
-                    same_valid_data_as_full_train_data = True
                 else:
                     print("  - Using same validation data as first training data")
-            if same_valid_data_as_first_train_data:
-                adata_valid = adata_train_list[0]  # Reference to the first training adata
             else:
-                adata_valid = read_adata(valid_path)  # Different dataset
-                adata_valid.var['highly_variable'] = adata_train_list[0].var['highly_variable']  # Delay subsetting to HVGs until after initial PCA plots, which use the full transcriptome
+                adata_valid = read_adata(args.adata_valid)
+                # Keep all genes for the optional PCA before subsetting.
+                adata_valid.var['highly_variable'] = adata_train_list[0].var['highly_variable']
 
     if args.plot_unintegrated:
         with time_code('Original data: PCA & UMAP'):
@@ -401,7 +362,7 @@ def main(args):
     with time_code('Subset data to training genes'):
         # The model trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
         adata_train_list = [_[:, var_names].copy() for _ in adata_train_list]
-        if same_valid_data_as_first_train_data:
+        if use_first_train:
             adata_valid = adata_train_list[0]  # Reference to the first training adata
         else:
             adata_valid = adata_valid[:, adata_valid.var['highly_variable']].copy()
@@ -414,14 +375,16 @@ def main(args):
         accelerator = 'auto' if torch.cuda.is_available() else 'cpu'
         # The checkpoint files go to outdir/checkpoints, as before
         model.train(**get_train_kwargs(args), accelerator=accelerator, checkpoint_dir=f'{outdir}/checkpoints')
-    save_model(model, outdir)
+    model.save(f'{outdir}/model', overwrite=True)
     # The model classes leave numpy's global generator as it was, unseeded; seeded here, the plots below (which shuffle
     # the points with it) are reproducible for a --random_seed
     np.random.seed(args.random_seed)
 
+    # None reuses every training cell. The first file alone is a query when there are several files.
+    inference_data = None if (use_first_train and len(adata_train_list) == 1) else adata_valid
     with time_code('Validating PIANO model'):
         with time_code('Sample latent representation'):
-            adata_valid.obsm['X__Original__PIANO'] = model.get_latent_representation(None if same_valid_data_as_full_train_data else adata_valid)
+            adata_valid.obsm['X__Original__PIANO'] = model.get_latent_representation(inference_data)
         visualize_embedding(adata_valid, 'X__Original__PIANO', compute_neighbors, compute_umap,
                             random_state, umap_labels, outdir, time_umap=True)
 
@@ -431,7 +394,7 @@ def main(args):
                 # The batch is a categorical covariate of the model too, so its latents read it
                 batch_keys = [] if batch_key is None else [batch_key]
                 adata_cf = ad.AnnData(
-                    X=model.get_counterfactuals(None if same_valid_data_as_full_train_data else adata_valid),
+                    X=model.get_counterfactuals(inference_data),
                     obs=adata_valid.obs[np.unique(batch_keys + args.categorical_covariate_keys + args.continuous_covariate_keys + umap_labels)].copy(),  # Copy only unique, relevant columns for dataloader and umap plotting; the .copy() is probably not necessary
                     var=pd.DataFrame(index=adata_valid.var_names.copy()),  # Do not modify reference to .var; the .copy() is probably not necessary
                 )
@@ -505,7 +468,7 @@ if __name__ == '__main__':
     parser.add_argument("--samples_per_class", type=int, default=None, help="Max samples per stratification class per epoch. Requires --stratify_column")
     # scVI mode's default is scvi_mode.scvi_max_epochs of the number of training cells, described here in words
     parser.add_argument("--max_epochs", type=int, default=None, help=f"Max number of training epochs. Default = {PIANO_DEFAULTS['max_epochs']} (scVI mode: 400 up to 20,000 cells, then fewer in proportion)")
-    parser.add_argument("--batch_size", type=int, default=None, help=f"Number of cells per mini-batch update. Default = {PIANO_DEFAULTS['batch_size']} (scVI mode: {SCVI_DEFAULTS['batch_size']})")
+    parser.add_argument("--batch_size", type=int, default=None, help=f"Cells per training minibatch. Default = {PIANO_DEFAULTS['batch_size']} (exact scVI: {EXACT_SCVI_DEFAULTS['batch_size']})")
     flag_or_alias = parser.add_mutually_exclusive_group()
     flag_or_alias.add_argument("--max_kld_weight", type=float, default=None, help=f"Max KLD beta-annealing weight. Default = {PIANO_DEFAULTS['max_kld_weight']} (scVI mode: {SCVI_DEFAULTS['max_kld_weight']})")
     flag_or_alias.add_argument("--max_kl_weight", type=float, default=None, help="scvi-tools' name of --max_kld_weight, an alias (not with --max_kld_weight)")

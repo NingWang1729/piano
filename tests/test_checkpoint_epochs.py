@@ -180,6 +180,18 @@ def test_checkpoint_epochs_do_not_change_training(tmp_path, mode):
     with_checkpoints = model_weights(train(tmp_path / 'with_checkpoints', mode, checkpoint_epochs=[1, 2]))
     assert same_weights(plain, with_checkpoints)
 
+def test_scvi_checkpoints_preserve_early_stopping_validation(tmp_path, capfd):
+    plain = train(tmp_path / 'plain', 'scvi', early_stopping=True)
+    capfd.readouterr()
+    saved = train(tmp_path / 'saved', 'scvi', early_stopping=True, checkpoint_epochs=[1])
+
+    lines = [line for line in capfd.readouterr().out.splitlines() if 'Validation ELBO' in line]
+    assert len(lines) == len(plain.history['elbo_validation'])
+    assert all(line.count('Validation ELBO') == 1 for line in lines)
+    assert plain.history.keys() == saved.history.keys()
+    for name, values in plain.history.items():
+        pd.testing.assert_frame_equal(values, saved.history[name], check_exact=True)
+    np.testing.assert_array_equal(plain.get_latent_representation(), saved.get_latent_representation())
 
 @GPU
 def test_scvi_checkpoint_epochs_do_not_change_gpu_training(tmp_path, restore_determinism):

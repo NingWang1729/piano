@@ -4,11 +4,11 @@ Choose a column by how you start training. The PIANO column covers both `PIANO` 
 `python -m piano --mode piano`. The CLI scVI columns cover
 `python -m piano --mode scvi`.
 For Python `SCVI(exact=True)`, use the Python SCVI column with compilation off
-(the default in exact mode). The scvi-tools column provides a migration reference.
+and a training batch size of 128. The scvi-tools column provides a migration reference.
 A dash means the option does not apply. A blank comparison cell means no comparison is given.
 
-**To reproduce a CLI scVI run in Python**, check three settings first. The CLI uses
-`dispersion='gene-batch'`, `batch_size=512`, and `matmul_precision='high'`
+**To reproduce a CLI scVI run in Python**, check two settings first. The CLI uses
+`dispersion='gene-batch'` and `matmul_precision='high'`
 (`'highest'` with `--exact True`). Use the same input genes, covariates, seed, and device too.
 
 ## Where to pass an option
@@ -56,7 +56,7 @@ including settings that have no flag, such as `train_size`.
 |---|---|---|---|---|---|
 | `max_epochs` | 50 | By cell count | By cell count | By cell count | By cell count |
 | `train_size` | — | None | None | None | None |
-| `batch_size` | 512 | 128 | 512 | 512 | 128 |
+| `batch_size` | 512 | 512 | 512 | 128 | 128 |
 | `drop_last` | True | False | False | False | False |
 | `shuffle` | True | True | True | True |  |
 | `early_stopping` | False | False | False | False | False |
@@ -64,7 +64,9 @@ including settings that have no flag, such as `train_size`.
 | `patience` | 5 | 45 | 45 | 45 | 45 |
 | `min_delta` | 1 | 0 | 0 | 0 | 0.0 |
 
-Omit `batch_size` to use the default. Passing `batch_size=None` raises a `ValueError`.
+In Python, omit `batch_size` or pass `batch_size='auto'` for the default. Exact SCVI uses 128 cells
+per training batch in both Python and the CLI. All other modes use 512. A positive integer overrides
+the default for one call. Passing `batch_size=None` raises a `ValueError`.
 SCVI trains for 400 epochs up to 20,000 cells. For larger inputs it rounds
 `400 * 20_000 / n_cells` to the nearest integer, with a minimum of one epoch.
 Its default split uses 90% of cells for training, rounded up. PIANO trains on all cells.

@@ -154,6 +154,7 @@ def test_scvi_mode_takes_scvi_defaults(tmp_path, entry_point):
     # The network in numbers: 3 hidden layers of 256 units and 32 latent dimensions (previously 4 x 512 and 10)
     assert (settings['n_hidden'], settings['n_layers'], settings['latent_size']) == (256, 3, 32)
     assert settings['max_epochs'] == scvi_max_epochs(N_CELLS)
+    assert settings['batch_size'] == 512
     assert settings['compile_model'] is True
 
 
@@ -162,6 +163,7 @@ def test_exact_scvi_mode_takes_exact_defaults(tmp_path):
                     '--n_top_genes', '-1')
     settings = training_settings('piano', args)
     assert (settings['mode'], settings['exact']) == ('scvi', True)
+    assert settings['batch_size'] == 128
     assert (settings['compile_model'], settings['matmul_precision']) == (False, 'highest')
     # scVI mode's network (previously 4 x 512 and 10 latent dimensions)
     assert (settings['n_hidden'], settings['n_layers'], settings['latent_size']) == (256, 3, 32)
@@ -218,10 +220,11 @@ def test_incompatible_mode_arguments_fail_before_loading(tmp_path, entry_point, 
 
 
 @pytest.mark.parametrize('extra, expected_error', [
+    (['--batch_size', 'auto'], r"argument --batch_size: invalid int value: 'auto'"),
     (['--mode', 'foo'], r"argument --mode: invalid choice: 'foo'"),
     (['--exact', 'yes'], r"argument --exact: invalid choice: 'yes'"),
-], ids=['unknown_mode', 'exact_not_true_or_false'])
-def test_invalid_mode_and_exact_values_fail_when_parsed(tmp_path, extra, expected_error):
+], ids=['batch_size_auto', 'unknown_mode', 'exact_not_true_or_false'])
+def test_invalid_flags_fail_when_parsed(tmp_path, extra, expected_error):
     result = run_cli('piano', cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *extra))
     assert result.returncode == 2, result.stderr[-2000:]
     assert re.search(expected_error, result.stderr), result.stderr[-2000:]

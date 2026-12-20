@@ -119,7 +119,8 @@ def set_determinism_flags(training, output):
     """
     # set_deterministic sets CUBLAS_WORKSPACE_CONFIG only if the user had not; torch reads it at the first GPU matrix
     # product in the process, so warn if CUDA already started (it may be too late)
-    if set_deterministic(training.deterministic).set_cublas_workspace_config:
+    workspace_config_set = set_deterministic(training.deterministic)
+    if workspace_config_set:
         note(output, "Note: deterministic=True sets the environment variable CUBLAS_WORKSPACE_CONFIG=':4096:8', which "
                      "deterministic GPU training needs (set it yourself to choose another value)")
         if torch.cuda.is_initialized():

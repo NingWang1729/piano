@@ -120,7 +120,7 @@ def optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
     """
     Return train()'s defaults for the settings it takes only optionally.
 
-    These are max_epochs, the settings of plan_kwargs and those of the trainer keywords, and drop_last.
+    These are max_epochs, batch_size, the settings of plan_kwargs and those of the trainer keywords, and drop_last.
     Each call starts from these defaults, so settings given to one call never carry into the next.
     max_epochs follows the number of cells for SCVI, including when attaching data after load().
     """
@@ -129,7 +129,7 @@ def optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
         'min_kld_weight': MIN_KLD_WEIGHT, 'min_adv_weight': MIN_ADV_WEIGHT, 'max_adv_weight': MAX_ADV_WEIGHT,
         **mode_defaults,
     }
-    names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'drop_last')
+    names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'drop_last', 'batch_size')
     return {'max_epochs': max_epochs, **{name: defaults[name] for name in names}}
 
 def _is_default(value, default):
@@ -237,23 +237,17 @@ def validate_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs):
         raise ValueError("checkpoint_epochs saves weights to files, which need a folder: give checkpoint_dir, or "
                          "leave checkpoint_epochs=None")
 
-def resolve_training_settings(max_epochs, batch_size, early_stopping, checkpoint_dir, plan_kwargs, trainer_kwargs):
-    """
-    Return training settings by field name. Report errors using the names the caller supplied.
+def resolve_training_settings(**given):
+    """Map training arguments to fields, preserving the supplied names in validation errors."""
+    # Only max_epochs and the two stopping options treat None as omitted.
+    for name in ('max_epochs', *TRAINER_KWARGS_ALIASES, *TRAINER_KWARGS_ALIASES.values()):
+        if given.get(name) is None:
+            given.pop(name, None)
 
-    Check duplicate names before values. The model has already checked the plan keys and its monitor.
-    """
-    _check_one_name_per_setting(trainer_kwargs, TRAINER_KWARGS_ALIASES)
-    given = {'batch_size': batch_size, 'early_stopping': early_stopping}
-    for name, value in given.items():
-        if value is None:
+    _check_one_name_per_setting(given, TRAINER_KWARGS_ALIASES)
+    for name in ('batch_size', 'early_stopping'):
+        if given[name] is None:
             raise ValueError(f"{name}=None is not a value: give a value, or leave {name} out for its default")
-
-    given['checkpoint_dir'] = checkpoint_dir
-    if max_epochs is not None:
-        given['max_epochs'] = max_epochs
-    given.update(plan_kwargs)
-    given.update(trainer_kwargs)
 
     settings = {}
     for name, value in given.items():

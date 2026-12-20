@@ -377,21 +377,34 @@ def test_loaded_untrained_piano_model_trains_with_the_default_batch_size(tmp_pat
         loaded.train(**{key: value for key, value in TRAIN.items() if key != 'batch_size'})
 
 
-@pytest.mark.parametrize('kwargs', [{}, {'exact': True}], ids=['fast', 'exact'])
-def test_loaded_untrained_scvi_model_trains_with_the_default_batch_size(tmp_path, kwargs):
-    # train() without batch_size takes SCVI's default, 128, after a round trip too: it trains bit-identically to the
-    # same model trained with an explicit batch_size=128 (on 300 cells, 270 training cells give minibatches of 128, 128
-    # and 14, unlike TRAIN's 64)
-    adata = make_adata(n_cells=300)
-    make_model('SCVI', adata, **kwargs).save(str(tmp_path / 'model'))
-    loaded = load('SCVI', tmp_path / 'model', adata=adata)
+@pytest.mark.parametrize('class_name, kwargs, expected', [
+    ('PIANO', {}, 512), ('SCVI', {}, 512), ('SCVI', {'exact': True}, 128),
+])
+@pytest.mark.parametrize('trained', [False, True])
+def test_loaded_model_uses_implementation_batch_size(tmp_path, class_name, kwargs, expected, trained):
+    adata = make_adata()
+    model = make_model(class_name, adata, **kwargs)
+    assert model.settings['batch_size'] == expected
+    if trained:
+        model.train(**TRAIN)
+    model.save(str(tmp_path / 'model'))
+
+    loaded = load(class_name, tmp_path / 'model', adata=adata)
+    saved_size = TRAIN['batch_size'] if trained else expected
+    assert loaded.settings['batch_size'] == saved_size
+    with pytest.raises(ValueError, match='batch_size'):
+        loaded.train(batch_size=None)
+    assert loaded.settings['batch_size'] == saved_size
+
+    # A saved override must not become the default for the next call.
     one_epoch = {'max_epochs': 1, 'accelerator': 'cpu'}
-    loaded.train(**one_epoch)
-    explicit = make_model('SCVI', adata, **kwargs)
-    explicit.train(**one_epoch, batch_size=128)
-
-    assert np.array_equal(loaded.get_latent_representation(), explicit.get_latent_representation())
-
+    if trained:
+        loaded.train(**one_epoch, batch_size='auto')
+    else:
+        loaded.train(**one_epoch)
+    model.train(**one_epoch, batch_size=expected)
+    assert loaded.settings['batch_size'] == expected
+    np.testing.assert_array_equal(loaded.get_latent_representation(), model.get_latent_representation())
 
 def test_loaded_model_keeps_its_seed_and_matmul_precision(tmp_path, monkeypatch):
     # The settings fixed at creation that train() does not take (random_seed, matmul_precision) survive the round trip:
@@ -847,6 +860,26 @@ def test_loaded_model_splits_by_its_own_train_size(tmp_path):
 # ---------------------------------------------------------------------------
 # Saving where a save exists: without overwrite, a new save beside it; with overwrite=True, in place
 # ---------------------------------------------------------------------------
+def test_overwrite_hint_accounts_for_user_files_even_if_they_disappear(tmp_path, monkeypatch):
+    model = make_model('SCVI', make_adata())
+    folder = tmp_path / 'model'
+    model.save(str(folder))
+    user_file = folder / 'adata.h5ad'
+    user_file.write_text('user data')
+    find_files = piano.model._files.get_blocking_file_names
+
+    def remove_user_file_after_detection(*args):
+        names = find_files(*args)
+        if user_file.name in names:
+            user_file.unlink()
+        return names
+
+    monkeypatch.setattr(piano.model._files, 'get_blocking_file_names', remove_user_file_after_detection)
+    with pytest.warns(UserWarning, match='adata.h5ad') as record:
+        model.save(str(folder), save_anndata=True)
+
+    assert not any('Pass overwrite=True' in str(warning.message) for warning in record)
+
 @pytest.mark.parametrize('class_name', CLASSES)
 def test_save_where_a_save_exists_writes_a_new_save_beside_it(tmp_path, monkeypatch, class_name):
     # Unlike scvi-tools, which raises: the first save stays as it was, and the new save goes to a new folder next to
@@ -868,6 +901,7 @@ def test_save_where_a_save_exists_writes_a_new_save_beside_it(tmp_path, monkeypa
     new_save = tmp_path / 'runs' / new_entries.pop()
     assert set(os.listdir(tmp_path)) == {'cwd', 'runs'} and os.listdir(tmp_path / 'cwd') == []
     assert any(new_save.name in str(warning.message) for warning in record)
+    assert any('Pass overwrite=True' in str(warning.message) for warning in record)
     # save() returns the folder it saved to
     assert os.path.samefile(returned, new_save)
 

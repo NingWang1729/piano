@@ -75,13 +75,15 @@ A setting you don't give takes `python -m piano`'s default for the mode. `--help
 
 ## Mode defaults
 
-In scVI mode, three of `python -m piano`'s defaults differ from those of `piano.model.SCVI`:
+In scVI mode, two of `python -m piano`'s defaults differ from those of `piano.model.SCVI`:
 
 | Setting | `piano.model.SCVI` | `python -m piano --mode scvi` |
 |---|---|---|
 | dispersion | one inverse dispersion per gene (`'gene'`) | one per gene and batch (`'gene-batch'`) |
-| batch size | 128 | 512 |
 | matrix precision | FP32 | TF32 (FP32 with `--exact True`) |
+
+Omit `--batch_size` for 512 cells per training batch, or 128 with `--mode scvi --exact True`.
+The flag takes an integer. Only the Python API accepts the string `'auto'`.
 
 `--distribution` takes the class's default, which is 'nb' in PIANO mode and 'zinb' in scVI mode.
 

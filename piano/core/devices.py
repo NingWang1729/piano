@@ -99,7 +99,7 @@ def available_memory_mode(memory_mode, warning_text):
 # ---------------------------------------------------------------------------
 def is_auto(value):
     """
-    Return True if value is 'auto', the default of the accelerator and device arguments.
+    Return True if value is the string 'auto'.
 
     Only a str is compared, so a list or an array is never compared with 'auto'.
     """

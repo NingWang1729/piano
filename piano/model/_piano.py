@@ -18,7 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from piano._warnings import warn
 from piano.core.config import EARLY_STOPPING_MONITORS, check_covariate_kinds, validate_integer
-from piano.core.defaults import PIANO_DEFAULTS, PIANO_DISTRIBUTION, SHUFFLE
+from piano.core.defaults import PIANO_DEFAULTS, PIANO_DISTRIBUTION
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples,
     counterfactual_mask_and_values, inference_memory_mode, inference_settings, validate_counterfactual_query,
@@ -131,7 +131,6 @@ class PIANO(_BaseModel):
     """
     _mode = 'piano'
     _plan_kwargs_settings = (*PLAN_KWARGS_SETTINGS, *ADVERSARY_PLAN_KWARGS_SETTINGS)
-    _DEFAULT_BATCH_SIZE = PIANO_DEFAULTS['batch_size']
     # By default PIANO's early stopping monitors the unweighted sum of its reconstruction, KL and adversary losses on
     # the training cells; there are no validation cells
     _early_stopping_monitor = 'unweighted_loss_train'
@@ -190,51 +189,6 @@ class PIANO(_BaseModel):
     def _default_max_epochs(n_cells):
         """Return train()'s default max_epochs, which for PIANO is the same for any number of cells."""
         return PIANO_DEFAULTS['max_epochs']
-
-    def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
-              shuffle_set_split=True, load_sparse_tensor=False, batch_size=_DEFAULT_BATCH_SIZE,
-              early_stopping=PIANO_DEFAULTS['early_stopping'], datasplitter_kwargs=None, plan_config=None,
-              plan_kwargs=None, datamodule=None, trainer_config=None,
-              checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=SHUFFLE, drop_last=None,
-              patience=None, min_delta=None, **trainer_kwargs):
-        """
-        Train the model, as piano.model.SCVI.train, which documents the arguments: accelerator and devices (and the
-        rule that accelerator='cpu' never uses a GPU memory mode), checkpoint_dir and checkpoint_epochs, the training
-        output (a line per epoch with PIANO's losses and weights; enable_progress_bar and show_minibatch_progress), the
-        arguments that raise NotImplementedError, and second calls, which train on.
-        Every argument is checked before training starts. The differences are PIANO's:
-
-        :param max_epochs: None: PIANO's 50 epochs.
-        :param batch_size: Cells per training minibatch (PIANO's 512); PIANO drops the last incomplete minibatch of an
-            epoch, so an epoch with fewer cells than batch_size raises a ValueError: lower batch_size, or pass
-            drop_last=False.
-        :param drop_last: None (default) and True drop an epoch's last incomplete minibatch; False keeps it.
-        :param early_stopping: Stop early when the training loss that early_stopping_monitor names has not improved by
-            min_delta for patience epochs (PIANO's 1.0 and 5 by default).
-            min_delta is in the monitored loss's units, so set it for the loss chosen.
-        :param trainer_kwargs: As in piano.model.SCVI.train, with early_stopping_monitor naming one of PIANO's epoch
-            losses on the training cells (no cells are held out, so scvi-tools' validation metrics are not available).
-            The names follow scvi-tools' history keys where the quantity is the same; each epoch line shows the loss
-            under its label in brackets: 'train_loss' (Total: reconstruction + KL weight x KL + adversary weight x
-            adversary loss, the loss trained on), 'reconstruction_loss_train' (Nll), 'kl_local_train' (Kld, the
-            unweighted KL divergence), 'weighted_elbo_train' (Elbo: reconstruction + KL weight x KL, not scvi-tools'
-            unweighted ELBO) and 'unweighted_loss_train' (Ref: reconstruction + KL + adversary loss, the default).
-            Exact names only; others raise a ValueError. The monitored loss also picks the final
-            weights, with or without early stopping: the epoch with its lowest value. Losses that rise with the KL
-            warm-up ('train_loss', 'weighted_elbo_train') tend to pick early epochs.
-        :param plan_kwargs: lr, weight_decay, the KL weight (min_kld_weight, max_kld_weight, warmed up over
-            n_annealing_epochs epochs; or scvi-tools' aliases min_kl_weight, max_kl_weight and n_epochs_kl_warmup) and
-            the adversary's weight (min_adv_weight, max_adv_weight, warmed up over n_adv_annealing_epochs epochs),
-            PIANO's by default. The adversary's weight is 0.5 throughout by default, and warms up
-            over 200 epochs when min_adv_weight is below max_adv_weight. Other keys raise NotImplementedError.
-        :param train_size: Only None: all cells train, none are held out for validation, so train_indices and
-            validation_indices stay None.
-        """
-        # Restated for its docstring and PIANO's default batch size only: every argument goes on to the base class's
-        # train(). First, so that locals() holds only the arguments (__class__ is there, as train calls super())
-        arguments = {name: value for name, value in locals().items()
-                     if name not in ('self', 'trainer_kwargs', '__class__')}
-        super().train(**arguments, **trainer_kwargs)
 
     def _check_early_stopping_monitor(self, early_stopping_monitor):
         """Raise a ValueError unless early_stopping_monitor names a training loss PIANO's early stopping can monitor."""

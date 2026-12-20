@@ -54,6 +54,7 @@ from piano.core.scvi_mode import SCVI_TRAIN_FRACTION, scvi_max_epochs
 MODES = ('piano', 'scvi')
 # Memory modes, in their canonical spelling (memory_mode=..., any case)
 MEMORY_MODES = ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed')
+MEMORY_MODE_BY_NAME = {mode.lower(): mode for mode in MEMORY_MODES}
 # Float32 matmul precisions piano accepts (torch.set_float32_matmul_precision): 'highest' is full FP32, 'high' allows
 # TF32 on Ampere and newer GPUs. 'medium' (bf16, which changes results also on the CPU) is not offered
 MATMUL_PRECISIONS = ('highest', 'high')
@@ -105,10 +106,9 @@ def canonical_memory_mode(memory_mode):
     Return the canonical spelling of a memory mode given in any case ('cpu' gives 'CPU'), which the rest of the code
     compares against. An unknown memory mode raises here, as it would otherwise only fail when the data is prepared.
     """
-    canonical_names = {mode.lower(): mode for mode in MEMORY_MODES}
-    if not isinstance(memory_mode, str) or memory_mode.lower() not in canonical_names:
+    if not isinstance(memory_mode, str) or memory_mode.lower() not in MEMORY_MODE_BY_NAME:
         raise ValueError(f"memory_mode must be one of {MEMORY_MODES} (in any case), not {memory_mode!r}")
-    return canonical_names[memory_mode.lower()]
+    return MEMORY_MODE_BY_NAME[memory_mode.lower()]
 
 
 def canonical_dispersion(dispersion):
@@ -979,16 +979,11 @@ class Config:
         return Config(**{group: cls(**values[group]) for group, cls in GROUPS.items()})
 
 
-def is_setting(name):
-    """Return True if a settings group holds the setting name."""
-    return name in _GROUP_BY_SETTING
-
-
 def _group_settings(arguments, caller):
     """Group flat settings by their owner, reporting the first unknown name at the calling interface."""
     grouped = {group: {} for group in GROUPS}
     for name, value in arguments.items():
-        if not is_setting(name):
+        if name not in _GROUP_BY_SETTING:
             raise TypeError(f"{caller}() got an unexpected setting {name!r}")
         grouped[_GROUP_BY_SETTING[name]][name] = value
     return grouped

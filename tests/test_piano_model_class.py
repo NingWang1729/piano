@@ -212,19 +212,11 @@ def test_default_model_has_32_latent_dimensions():
     assert np.asarray(model.get_latent_representation()).shape == (N_CELLS, DEFAULT_NETWORK['n_latent'])
 
 
-def test_train_does_not_stop_early_by_default():
-    # As SCVI
-    parameters = inspect.signature(piano.model.PIANO.train).parameters
-
-    assert parameters['early_stopping'].default is PIANO_DEFAULTS['early_stopping']
-
-
-def test_train_batch_size_defaults_to_piano_mode():
-    # PIANO's 512, not scvi-tools' 128
-    parameters = inspect.signature(piano.model.PIANO.train).parameters
-
-    assert parameters['batch_size'].default == PIANO_DEFAULTS['batch_size']
-
+@pytest.mark.parametrize('model_class', [piano.model.PIANO, piano.model.SCVI])
+def test_train_signature_defaults_to_auto_batch_size(model_class):
+    parameters = inspect.signature(model_class.train).parameters
+    assert parameters['early_stopping'].default is False
+    assert parameters['batch_size'].default == 'auto'
 
 def test_train_max_epochs_defaults_to_piano_mode():
     # max_epochs=None trains PIANO's number of epochs (not scVI's heuristic): the same model as that number given, and

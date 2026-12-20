@@ -11,6 +11,11 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ### Changed
 
+- Both model classes now share `train(batch_size='auto')`. Python SCVI training defaults to 512 cells
+  per batch in non-exact mode (previously 128). Exact scVI on the CLI defaults to 128 (previously 512).
+  These changes can affect the training split and learned weights. To reproduce an earlier run,
+  pass the previous batch size explicitly.
+
 - Import dataset classes and `TensorBatchSampler` from `piano.data`. Pass AnnData directly to models.
   The public `TrainingData` wrapper and its dataset and loader customization options have been removed.
 - Replace `piano.highly_variable_genes` with `piano.pp.highly_variable_genes` and `piano.plot_umaps`
