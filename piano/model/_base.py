@@ -245,6 +245,7 @@ class _BaseModel:
     def train(self, max_epochs=None, *, accelerator='auto', devices='auto', train_size=None, batch_size='auto',
               early_stopping=SCVI_DEFAULTS['early_stopping'], plan_kwargs=None,
               checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=SHUFFLE, drop_last=None,
+              cell_order=None,
               patience=None, min_delta=None, early_stopping_monitor='auto', early_stopping_patience=None,
               early_stopping_min_delta=None, enable_progress_bar=True):
         """
@@ -294,6 +295,9 @@ class _BaseModel:
             keeps their order. exact=True needs True, as scvi-tools shuffles. shuffle=False and PIANO's stratified
             sampling (samples_per_class) are mutually exclusive: together they raise a ValueError, since every epoch
             would draw the same first cells of each class.
+        :param cell_order: For PIANO without stratified sampling, a fixed permutation of all training cells.
+            Positions start at zero across the inputs in sequence. This overrides shuffle for this call only.
+            Each epoch repeats the order before applying drop_last. AnnTile uses indexed reads.
         :param drop_last: PIANO extension: True drops an epoch's last incomplete training minibatch; None (default) is
             the class default (PIANO True, SCVI False). With True, the default split moves no minibatch to the
             validation cells. exact=True matches scvi-tools' defaults only with drop_last at None (False). A last
@@ -351,6 +355,9 @@ class _BaseModel:
         validate_bool('enable_progress_bar', enable_progress_bar)
         validate_bool('show_minibatch_progress', show_minibatch_progress)
         _arguments.validate_loader_arguments(shuffle, drop_last)
+        if cell_order is not None:
+            cell_order = self._training_permutation(cell_order)
+            shuffle = False
         self._check_shuffle_fits_sampling(shuffle)
         _arguments.validate_progress_settings_agree(show_minibatch_progress, enable_progress_bar)
 
@@ -389,8 +396,27 @@ class _BaseModel:
         device = train_device(accelerator, devices)
         config = self._prepare_training(changes, accelerator, device)
 
-        result = self._run_training(config, accelerator, device, plan_kwargs)
+        result = self._run_training(config, accelerator, device, plan_kwargs, cell_order)
         self._record_training_result(config, result, choice)
+
+    def _training_permutation(self, cell_order):
+        """Return global training indices suitable for the indexed loader."""
+        if self._has_validation_split or self._model_state.config.data.samples_per_class is not None:
+            raise ValueError("cell_order requires PIANO without stratified sampling")
+        size = self._training_data.n_cells
+        try:
+            rows = np.asarray(cell_order)
+        except (ValueError, TypeError) as error:
+            raise ValueError("cell_order must be a one-dimensional integer permutation") from error
+        if rows.shape != (size,) or rows.dtype.kind not in 'iu' or np.any(rows < 0) or np.any(rows >= size):
+            raise ValueError(f"cell_order must contain all {size} integer positions from 0 to {size - 1}")
+        # There are exactly size entries, all in range. A duplicate must leave
+        # some position unseen, so a boolean mask suffices without sorting.
+        seen = np.zeros(size, dtype=bool)
+        seen[rows] = True
+        if not seen.all():
+            raise ValueError("cell_order must contain every training position exactly once")
+        return rows.astype(np.int64)
 
     def _check_shuffle_fits_sampling(self, shuffle):
         """Raise a ValueError if shuffle=False comes with stratified sampling, which then repeats the same cells."""
@@ -416,7 +442,7 @@ class _BaseModel:
         self._check_training_device(device, config)
         return config
 
-    def _run_training(self, config, accelerator, device, plan_kwargs):
+    def _run_training(self, config, accelerator, device, plan_kwargs, cell_order):
         """Train on the selected device and restore the caller's random state even if training fails."""
         warn_cpu_without_gpu(accelerator)
         _arguments.warn_minimum_weights_above_maximum(config.training, plan_kwargs)
@@ -425,7 +451,7 @@ class _BaseModel:
         self._model_state.network.to(device)
         self._training_data.set_training_memory_mode(config.data.memory_mode)
         with keep_global_random_state(cuda_devices_to_restore(uses_cuda=torch.device(device).type == 'cuda')):
-            return self._train_network(config)
+            return self._train_network(config, cell_order)
 
     def _record_training_result(self, config, result, choice):
         """Keep the completed run's settings, history, and any explicit device choice."""
@@ -460,13 +486,13 @@ class _BaseModel:
         if config.training.compile_model and torch.device(device).type == 'cpu':
             check_cpp_compiler()
 
-    def _train_network(self, config):
+    def _train_network(self, config, cell_order):
         """Train the network with config on the training data, and return the TrainingResult."""
         state, row = self._model_state, model_implementation(config.model)
         run = TrainingRun(
             network=state.network, dataset=self._training_data.dataset(config, state.encodings),
             var_names=pd.Index(state.encodings.var_names), config=config, stream=sys.stdout,
-            build_rng_state=state.build_rng_state,
+            build_rng_state=state.build_rng_state, cell_order=cell_order,
         )
         metric = self._early_stopping_metric(config.training.early_stopping_monitor)
         return Trainer(run, row.plan, metric).fit()

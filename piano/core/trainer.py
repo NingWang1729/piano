@@ -64,6 +64,7 @@ class TrainingRun:
     # torch's CPU generator state right after building the network (a numpy uint8 array), or None before a network
     # exists; exact scVI training starts from it
     build_rng_state: np.ndarray | None
+    cell_order: np.ndarray | None = None  # Fixed for this training call only.
 
     @property
     def device(self):

@@ -230,6 +230,14 @@ class PianoTrainingPlan(TrainingPlan):
         """Return the epoch loader and the number of cells contributing to its losses."""
         data, training = self.run.config.data, self.run.config.training
         worker_init_fn, generator = self.run.reseed()
+        # A user permutation can split any block. Read those rows by index so
+        # the order repeats exactly each epoch without another shuffle.
+        if self.run.cell_order is not None:
+            if indexed_datasets(self.run.dataset):
+                warn('Using indexed reads to follow cell_order')
+            return self._loader(indices=self.run.cell_order, drop_last=data.drop_last,
+                                worker_init_fn=worker_init_fn, generator=generator)
+
         loader = tile_loader(self.run, self._resources)
         if loader is None:
             return self._loader(

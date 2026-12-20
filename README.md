@@ -128,6 +128,16 @@ when training takes this path. Inference always uses indexed reads for AnnTile.
 PIANO applies `drop_last=True` once across all sources. Pass `drop_last=False` to include
 a partial batch. Compiled block training can cache separate graphs for the two sizes.
 
+### Fixed training order
+
+Pass `model.train(cell_order=order, drop_last=False)` to repeat an exact sequence each epoch.
+Use each zero-based row position once, numbering all inputs consecutively in their current
+order. For example, with two cells in each of two inputs, `[0, 2, 1, 3]` alternates sources.
+This overrides shuffling for one training call. The usual `drop_last=True` omits the same
+remainder every epoch. Supply the order again when resuming. AnnTile uses indexed reads.
+This option requires PIANO without stratified sampling. For the CLI, save the integer
+array with `np.save("order.npy", order)` and pass `--cell_order order.npy`.
+
 ## Command line
 ```bash
 python -m piano --adata_train_list adata.h5ad --outdir results \

@@ -48,7 +48,7 @@ sc.settings.n_jobs = -1
 
 # Flags that only piano.model.PIANO takes (PIANO mode); piano.model.SCVI has no such keywords, so scVI mode refuses them
 PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
-                    'stratify_column', 'samples_per_class', 'decoder_dropout_rate', 'early_stopping_monitor']
+                    'stratify_column', 'samples_per_class', 'decoder_dropout_rate', 'early_stopping_monitor', 'cell_order']
 
 # The flags named after scvi-tools' arguments, by the setting each sets, as the model classes take them
 FLAG_ALIASES = {**CONSTRUCTOR_ALIASES, **PLAN_KWARGS_ALIASES, **TRAINER_KWARGS_ALIASES}
@@ -240,6 +240,8 @@ def get_train_kwargs(args):
     )
     if args.mode == 'piano':
         train_kwargs['plan_kwargs'].update(adversary_plan_kwargs(args))
+        if args.cell_order is not None:
+            train_kwargs['cell_order'] = np.load(args.cell_order, allow_pickle=False)
     return train_kwargs
 
 
@@ -494,6 +496,7 @@ if __name__ == '__main__':
     flag_or_alias.add_argument("--patience", type=int, default=None, help=f"Max number of epochs before improvement over min_delta. Default = {PIANO_DEFAULTS['patience']} (scVI mode: {SCVI_DEFAULTS['patience']})")
     flag_or_alias.add_argument("--early_stopping_patience", type=int, default=None, help="scvi-tools' name of --patience, an alias (not with --patience)")
     parser.add_argument("--early_stopping_monitor", type=str, choices=list(EARLY_STOPPING_MONITORS), default=None, help="The training loss early stopping monitors, which also picks the final weights (PIANO mode only); --min_delta is in its units. Default = unweighted_loss_train")
+    parser.add_argument("--cell_order", help="PIANO only. Path to a .npy permutation of all training rows in input file order")
     parser.add_argument("--checkpoint_epochs", type=int, nargs='+', default=None, help="Save the weights after exactly these numbers of trained epochs (e.g. 50 100) to checkpoints/model_epochs=<N>.pt, and the best epoch's to checkpoints/model_best.pt. The last epoch's weights are always saved to checkpoints/model_last.pt. Default = None")
     parser.add_argument("--show_minibatch_progress", type=str, choices=['True', 'False'], default='False', help="Show a progress bar over each epoch's minibatches, on stderr (True/False); each epoch's losses are printed on one line either way. Default = False")
 
