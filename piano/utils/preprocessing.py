@@ -562,19 +562,12 @@ def _select_hvgs_within_gene_set(
 ) -> pd.Index:
     """Return the n_top_genes Seurat v3 highly variable genes ranked within a gene set, in var_names order.
 
-    Used by the command line (_get_cli_genes) when a gene set is given and
-    _is_whole_gene_set(n_top_genes, len(gene_set_genes)) is False. gene_set_genes are the genes of the gene set
-    found in the data (read_gene_set_genes). The genes are ranked among gene_set_genes only (highly_variable_genes
-    with genes=), so the mean-variance trend is fitted on those genes; this can select different genes than ranking
-    all genes and then keeping those in the set.
+    The command line ranks genes only when it needs a subset of the gene set. Seurat v3 fits the mean-variance
+    trend using only the genes in gene_set_genes that were found in the data. Ranking all genes first can give
+    a different result.
     """
     hvg = highly_variable_genes(adata_list, n_top_genes=n_top_genes, batch_key=batch_key, inplace=False, genes=gene_set_genes)
     return hvg.index[hvg['highly_variable'].to_numpy()]
-
-
-def _is_whole_gene_set(n_top_genes: int | None, n_gene_set_genes: int) -> bool:
-    """Whether n_top_genes selects the whole gene set of n_gene_set_genes genes (None, <= 0 or at least the set size)."""
-    return n_top_genes is None or n_top_genes <= 0 or n_top_genes >= n_gene_set_genes
 
 
 def _uses_hvg_selection(n_top_genes: int | None, n_gene_set_genes: int | None = None) -> bool:
@@ -585,7 +578,7 @@ def _uses_hvg_selection(n_top_genes: int | None, n_gene_set_genes: int | None = 
     None to DEFAULT_N_TOP_GENES.
     """
     if n_gene_set_genes is not None:
-        return not _is_whole_gene_set(n_top_genes, n_gene_set_genes)
+        return n_top_genes is not None and 0 < n_top_genes < n_gene_set_genes
     return n_top_genes > 0
 
 
@@ -616,9 +609,9 @@ def _get_cli_genes(
     # The same rule as _print_cli_gene_selection, which reports it: change both together
     if gene_set_genes is not None:
         _warn_n_top_genes_above_gene_set(n_top_genes, len(gene_set_genes))
-        if not _uses_hvg_selection(n_top_genes, len(gene_set_genes)):
-            return gene_set_genes
-        return _select_hvgs_within_gene_set(adata_list, gene_set_genes, n_top_genes, batch_key=batch_key)
+        if _uses_hvg_selection(n_top_genes, len(gene_set_genes)):
+            return _select_hvgs_within_gene_set(adata_list, gene_set_genes, n_top_genes, batch_key=batch_key)
+        return gene_set_genes
     n_top_genes = DEFAULT_N_TOP_GENES if n_top_genes is None else n_top_genes
     if not _uses_hvg_selection(n_top_genes):
         return adata_list[0].var_names
