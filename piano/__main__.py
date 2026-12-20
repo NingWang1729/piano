@@ -226,8 +226,8 @@ def get_train_kwargs(args):
         max_epochs=args.max_epochs,  # None: the class's default, PIANO's 50 or scVI's for the number of cells
         **given_keywords(batch_size=args.batch_size, early_stopping=optional_bool(args.early_stopping),
                          patience=args.patience, early_stopping_patience=args.early_stopping_patience,
-                         min_delta=args.min_delta, early_stopping_min_delta=args.early_stopping_min_delta),
-        **early_stopping_monitor_keyword(args),
+                         min_delta=args.min_delta, early_stopping_min_delta=args.early_stopping_min_delta,
+                         early_stopping_monitor=args.early_stopping_monitor),
         checkpoint_epochs=args.checkpoint_epochs,
         show_minibatch_progress=args.show_minibatch_progress == 'True',
         plan_kwargs=given_keywords(
@@ -247,11 +247,6 @@ def adversary_plan_kwargs(args):
     plan_kwargs = {'min_adv_weight': args.min_adv_weight, 'max_adv_weight': args.max_adv_weight}
     # No warm-up flag leaves PIANO's default warm-up
     return {**plan_kwargs, **given_keywords(n_adv_annealing_epochs=args.n_adv_annealing_epochs)}
-
-
-def early_stopping_monitor_keyword(args):
-    """Return train()'s keywords for --early_stopping_monitor: none when not given, for the class's default."""
-    return {} if args.early_stopping_monitor is None else {'early_stopping_monitor': args.early_stopping_monitor}
 
 
 def canonical_memory_mode_flag(memory_mode):
