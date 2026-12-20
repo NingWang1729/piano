@@ -91,8 +91,8 @@ class TrainingPlan(ABC):
         training_context: entered for the whole call
         setup: loaders and optimizer (and the plan's note of the training settings)
         for each epoch:
-            start_epoch: return fresh loss sums for the epoch
-            for each minibatch: step_weights, then the training step, then the sums' add(losses, n_cells)
+            start_epoch: reset the epoch totals
+            for each minibatch: step_weights, then the training step, then accumulate(losses, n_cells)
             epoch_metrics: the epoch's means
             [the epoch's checkpoint, here if checkpoint_before_epoch_end]
             summarize_epoch: validation, history; returns the EpochSummary, whose texts the epoch line shows
@@ -150,14 +150,18 @@ class TrainingPlan(ABC):
 
     @abstractmethod
     def start_epoch(self, epoch_idx):
-        """Initialize the epoch and return fresh loss sums with add(losses, n_cells) for each minibatch."""
+        """Initialize the epoch with fresh training totals."""
 
     @abstractmethod
     def step_weights(self, epoch_idx, batch_idx):
         """The KL and adversary weights of a minibatch's training step, as the network's training_step takes them."""
 
     @abstractmethod
-    def epoch_metrics(self, epoch_idx, sums):
+    def accumulate(self, losses, n_cells):
+        """Add one minibatch to the epoch totals."""
+
+    @abstractmethod
+    def epoch_metrics(self, epoch_idx):
         """The epoch's means from its sums."""
 
     @abstractmethod
@@ -187,23 +191,6 @@ class TrainingPlan(ABC):
     def best_weights(self):
         """The best epoch's weights for model_best.pt, or None when there is no best epoch: none by default."""
         return None
-
-
-class PianoEpochSums:
-    """
-    PIANO mode's epoch sums: each loss summed over the minibatches as tensors on the training device, so that no
-    minibatch waits for the GPU.
-    """
-
-    def __init__(self, device):
-        self.losses = {k: torch.zeros((), dtype=torch.float32, device=device) for k in LOSS_KEYS}
-
-    def add(self, losses, n_cells):
-        """Add a minibatch's losses (its sums over its cells, so n_cells is not needed)."""
-        nvtx.range_push("Save mini-batch losses")
-        for k in losses:
-            self.losses[k] += losses[k]
-        nvtx.range_pop()  # "Save mini-batch losses"
 
 
 class PianoTrainingPlan(TrainingPlan):
@@ -261,7 +248,8 @@ class PianoTrainingPlan(TrainingPlan):
         return torch.optim.AdamW(self.run.network.parameters(), lr=training.lr, weight_decay=training.weight_decay)
 
     def start_epoch(self, epoch_idx):
-        return PianoEpochSums(self.run.device)
+        # Keep totals on the training device so each minibatch can finish without synchronizing the GPU.
+        self._losses = {k: torch.zeros((), dtype=torch.float32, device=self.run.device) for k in LOSS_KEYS}
 
     def step_weights(self, epoch_idx, batch_idx):
         """The minibatch's warmed-up KL and adversary weights, filled into the two weight tensors."""
@@ -272,12 +260,19 @@ class PianoTrainingPlan(TrainingPlan):
                                              training.max_adv_weight, training.n_adv_annealing_epochs))
         return self._kld_weight, self._adv_weight
 
-    def epoch_metrics(self, epoch_idx, sums):
+    def accumulate(self, losses, n_cells):
+        """PIANO losses are already sums over cells."""
+        nvtx.range_push("Save mini-batch losses")
+        for k in losses:
+            self._losses[k] += losses[k]
+        nvtx.range_pop()  # "Save mini-batch losses"
+
+    def epoch_metrics(self, epoch_idx):
         """The epoch's losses per cell: each sum divided by the cells of the epoch, on the training device."""
         # Every key the sums were built from, not only the keys the last minibatch returned
         for k in LOSS_KEYS:
-            sums.losses[k] /= self.n_cells
-        return sums.losses
+            self._losses[k] /= self.n_cells
+        return self._losses
 
     def summarize_epoch(self, epoch_idx, metrics):
         """Return the epoch's losses and the last minibatch's weights, as the epoch line shows them."""
@@ -404,22 +399,25 @@ class ScviTrainingPlan(TrainingPlan):
                                 weight_decay=training.weight_decay)
 
     def start_epoch(self, epoch_idx):
-        """Set the KL weight for every minibatch in this epoch and return fresh metrics."""
+        """Start a fresh training epoch with a fixed KL weight."""
         training = self.run.config.training
         self._kld_weight.fill_(scvi_kl_weight(epoch_idx, training.n_annealing_epochs, training.min_kld_weight,
                                               training.max_kld_weight))
-        return ScviEpochMetrics(self.run.device)
+        self._train_metrics = ScviEpochMetrics(self.run.device)
 
     def step_weights(self, epoch_idx, batch_idx):
         """The epoch's KL weight; scVI mode has no adversary."""
         return self._kld_weight, None
 
-    def epoch_metrics(self, epoch_idx, sums):
+    def accumulate(self, losses, n_cells):
+        self._train_metrics.add(losses, n_cells)
+
+    def epoch_metrics(self, epoch_idx):
         """
         The epoch's training metrics, as scvi-tools names them (scvi_mode.ScviEpochMetrics). Raises RuntimeError if they
         are not finite, since training would then go on with broken weights.
         """
-        means = sums.compute('train', n_cells=len(self.train_indices))
+        means = self._train_metrics.compute('train', n_cells=len(self.train_indices))
         if not all(math.isfinite(v) for v in means.values()):
             # Numbered as the output's epoch lines
             raise RuntimeError(

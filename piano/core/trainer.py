@@ -229,7 +229,7 @@ class Trainer:
         """Train on each minibatch and return the epoch's mean losses."""
         run, plan = self.run, self.plan
         output = run.config.output
-        sums = plan.start_epoch(epoch_idx)
+        plan.start_epoch(epoch_idx)
         label = epoch_label(epoch_idx, run.config.training.max_epochs)
         # Each minibatch's range holds the loading of its batch (a range of its own) and its step, so a profile
         # tells loading from compute; the loop opens the ranges of the minibatch after the last, closed after it
@@ -240,14 +240,14 @@ class Trainer:
             nvtx.range_pop()  # "Load mini-batch"
             kld_weight, adv_weight = plan.step_weights(epoch_idx, batch_idx)
             losses = train_step(run.network, setup.optimizer, batch, kld_weight=kld_weight, adv_weight=adv_weight)
-            sums.add(losses, batch.shape[0])
+            plan.accumulate(losses, batch.shape[0])
             nvtx.range_pop()  # "Train mini-batch {batch_idx}"
             nvtx.range_push(f"Train mini-batch {batch_idx + 1}")
             nvtx.range_push("Load mini-batch")
         nvtx.range_pop()  # "Load mini-batch"
         nvtx.range_pop()  # "Train mini-batch {batch_idx + 1}"
         # The epoch's means first: scVI mode raises on a loss that is not finite before saving the epoch's weights
-        return plan.epoch_metrics(epoch_idx, sums)
+        return plan.epoch_metrics(epoch_idx)
 
     def _finish(self, n_epochs_trained):
         """
