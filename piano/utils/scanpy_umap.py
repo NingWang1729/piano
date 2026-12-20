@@ -44,8 +44,6 @@ import scipy.sparse.csgraph
 import scipy.sparse.linalg
 from sklearn.metrics import pairwise_distances
 from sklearn.utils import check_random_state
-from umap.spectral import component_layout
-from umap.umap_ import find_ab_params, noisy_scale_coords, simplicial_set_embedding
 
 # ARPACK indexes its work arrays with 32-bit integers
 ARPACK_MAX_ENTRIES = 2**31 - 1
@@ -97,6 +95,8 @@ def multi_component_layout(
     umap.spectral.multi_component_layout: place the connected components by a spectral embedding of their centroids,
     then embed each component spectrally at its place.
     """
+    from umap.spectral import component_layout
+
     result = np.empty((graph.shape[0], dim), dtype=np.float32)
 
     if n_components > 2 * dim:
@@ -253,6 +253,8 @@ def scanpy_umap(adata, min_dist=0.5, spread=1.0, n_components=2, maxiter=None, r
     on the graph it prunes, with the same random numbers in the same order, then scaled with the same noise, so the
     layout continues exactly as umap-learn's own spectral start would.
     """
+    from umap.umap_ import find_ab_params, noisy_scale_coords, simplicial_set_embedding
+
     neighbors = adata.uns['neighbors']
     params = neighbors['params']
     if params.get('method', 'umap') != 'umap':

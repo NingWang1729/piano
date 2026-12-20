@@ -26,7 +26,7 @@ import anndata as ad
 import numpy as np
 import pytest
 
-from piano.utils import highly_variable_genes
+from piano.pp import highly_variable_genes
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES
 from test_cli_scvi_mode import CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, write_adata
 

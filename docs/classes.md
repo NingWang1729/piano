@@ -1,20 +1,21 @@
 # Classes and functions
 
 This page lists the public names of the `piano` package and shows how the classes fit together. Most users need only
-the model classes and `piano.utils.highly_variable_genes`. The rest are building blocks.
+the model classes and `piano.pp.highly_variable_genes`. The rest are building blocks.
 
 ## Import paths
 
-After `import piano`, choose the namespace by task. Utility names now live under
-`piano.utils`. For example, use `from piano.utils import highly_variable_genes`
-or call `piano.utils.highly_variable_genes(adata, n_top_genes=4096)`.
+After `import piano`, choose the namespace by task.
 
 | Task | Where to look |
 |---|---|
 | Fit a model or run inference on AnnData | `piano.model` |
 | Work with PyTorch networks | `piano.nn` |
 | Customize training inputs or loaders | `piano.data` |
-| Select genes, encode covariates, or use dataset classes | `piano.utils` |
+| Select highly variable genes or build a neighbor graph | `piano.pp` |
+| Compute a UMAP embedding | `piano.tl` |
+| Plot a UMAP or export one PNG per label | `piano.pl` |
+| Read a gene list, encode covariates, or use dataset classes | `piano.utils` |
 | Set the package seed | `piano.settings` |
 
 ## Model classes
@@ -109,21 +110,35 @@ The PyTorch datasets in `piano.utils` hold counts and encoded covariates. The me
 
 ## Functions and settings
 
-Import the functions below from `piano.utils`.
-
 - `piano.settings`: the package settings. `piano.settings.seed` is the seed of the models you create afterwards.
-- `highly_variable_genes`: selects Seurat v3 highly variable genes from raw counts, with scanpy's API. It works across
+- `piano.pp.highly_variable_genes`: selects Seurat v3 highly variable genes from raw counts, with scanpy's API. It works across
   one or several AnnDatas, in memory or backed.
-- `read_gene_set_genes`: returns the genes of `var_names` (e.g. `adata.var_names`) that a gene set file lists.
-- `encode_categorical_covariates`: gives the integer codes of categorical covariates, as the datasets use them.
-- `encode_continuous_covariates`: gives z-scored continuous covariates. The model classes themselves use continuous
+- `piano.utils.read_gene_set_genes`: returns the genes of `var_names` (e.g. `adata.var_names`) that a gene set file lists.
+- `piano.utils.encode_categorical_covariates`: gives the integer codes of categorical covariates, as the datasets use them.
+- `piano.utils.encode_continuous_covariates`: gives z-scored continuous covariates. The model classes themselves use continuous
   covariates as given.
-- `time_code`: a context manager that prints how long its block took.
+- `piano.utils.time_code`: a context manager that prints how long its block took.
 
 ## UMAP and KNN helpers
 
-These helpers in `piano.utils` support plots from `python -m piano`. They load on first use and may change.
-They are `plot_umaps`, `faiss_knn`, `faiss_knn_to_umap_graph`, `FAISS_KNN`, `pca_init`,
+With latent coordinates in `adata.obsm["X_PIANO"]`, build the graph with Scanpy's neighbor function.
+PIANO's CPU UMAP reads the graph and writes coordinates to `adata.obsm["X_umap"]`.
+
+```python
+piano.pp.neighbors(adata, use_rep="X_PIANO")
+piano.tl.umap(adata)
+```
+
+Use `piano.pl.umap` for Scanpy's plotting options. The CLI and tutorial use `piano.pl.plot_umaps`
+to write a separate PNG for each observation column, such as `figures/X_umap__batch.png`.
+
+```python
+piano.pl.umap(adata, color="batch")
+piano.pl.plot_umaps(adata, ["batch", "cell_type"], outdir="figures")
+```
+
+The following helpers in `piano.utils` load on first use and may change.
+They are `faiss_knn`, `faiss_knn_to_umap_graph`, `FAISS_KNN`, `pca_init`,
 `optimize_embedding`, and `faiss_umap`.
 
 ## How the classes fit together

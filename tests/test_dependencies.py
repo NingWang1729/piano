@@ -45,7 +45,7 @@ def distribution_name(requirement):
 
 # Modules whose imports belong to an optional extra: they load only when their helpers are first used (see
 # test_lazy_imports.py), so a plain install does not need faiss. piano/utils/umap.py imports faiss only inside its
-# FAISS helpers, as plot_umaps and the command line use that module too
+# FAISS helpers.
 OPTIONAL_MODULES = {
     os.path.join('piano', 'utils', 'knn.py'): 'misc extra (faiss-cpu)',
     # Loaded only by the SparseGPU memory mode; triton comes with torch's CUDA builds on Linux and exists nowhere else
@@ -157,7 +157,7 @@ def run_without(module, code):
 def test_command_line_and_plot_umaps_work_without_faiss():
     result = run_without('faiss', '''
         import runpy
-        from piano.utils import plot_umaps
+        from piano.pl import plot_umaps
         sys.argv = ['piano', '--help']
         try:
             runpy.run_module('piano', run_name='__main__')

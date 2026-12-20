@@ -111,7 +111,7 @@ file.
 ## Gene selection
 
 The model classes train on all genes they are given, so `python -m piano` selects genes before training. It uses
-`piano.utils.highly_variable_genes`, which runs Seurat v3 on the raw counts of all training files.
+`piano.pp.highly_variable_genes`, which runs Seurat v3 on the raw counts of all training files.
 The `--batch_key` column identifies the batches.
 
 - By default, it selects 4096 highly variable genes. With `--geneset_path`, it takes the whole gene set instead.

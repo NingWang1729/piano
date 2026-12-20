@@ -38,7 +38,6 @@ LAZY_NAMES = {
     'pca_init': 'piano.utils.umap',
     'optimize_embedding': 'piano.utils.umap',
     'faiss_umap': 'piano.utils.umap',
-    'plot_umaps': 'piano.utils.umap',
     'FAISS_KNN': 'piano.utils.knn',
     'SparseTritonMatrix': 'piano.utils.triton_sparse',
 }
@@ -82,13 +81,20 @@ def test_import_piano_skips_heavy_modules(import_statement):
 def test_public_exports():
     import piano
 
-    assert set(piano.__all__) == {'settings', 'model', 'nn', 'data', 'utils'}
+    assert set(piano.__all__) == {'settings', 'model', 'nn', 'data', 'pp', 'tl', 'pl', 'utils'}
     utilities = {
         'encode_categorical_covariates', 'encode_continuous_covariates', 'AnnDataset', 'SparseGPUAnnDataset',
-        'SparseCPUAnnDataset', 'BackedAnnDataset', 'ConcatAnnDataset', 'TensorBatchSampler', 'highly_variable_genes',
+        'SparseCPUAnnDataset', 'BackedAnnDataset', 'ConcatAnnDataset', 'TensorBatchSampler',
         'read_gene_set_genes', 'time_code', *LAZY_NAMES,
     }
     assert utilities <= set(piano.utils.__all__)
+    assert 'highly_variable_genes' not in piano.utils.__all__
+    assert callable(piano.pp.highly_variable_genes)
+    assert callable(piano.pp.neighbors)
+    assert callable(piano.tl.umap)
+    assert callable(piano.pl.umap)
+    assert callable(piano.pl.plot_umaps)
+    assert not hasattr(piano.utils, 'plot_umaps')
     for name in utilities:
         assert not hasattr(piano, name), name
 

@@ -12,9 +12,10 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ### Changed
 
-- Import utilities from `piano.utils`. For example, replace `piano.highly_variable_genes` with
-  `piano.utils.highly_variable_genes`. This also applies to dataset classes, covariate encoders,
-  timing, plotting, and neighbor search. See the [import paths](docs/classes.md#import-paths).
+- Replace `piano.highly_variable_genes` with `piano.pp.highly_variable_genes` and `piano.plot_umaps`
+  with `piano.pl.plot_umaps`. Use `piano.pp.neighbors` to build the graph, `piano.tl.umap` to compute
+  coordinates, and `piano.pl.umap` for Scanpy plotting. Import dataset classes, covariate encoders,
+  and timing helpers from `piano.utils`. See the [import paths](docs/classes.md#import-paths).
 - Removed the unsupported `PIANO.get_normalized_expression` method. For marginal expected counts,
   use `model.get_counterfactuals(covariates="marginal")`.
 

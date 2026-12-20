@@ -23,7 +23,7 @@ import importlib
 # Import all modules
 from .covariates import encode_categorical_covariates, encode_continuous_covariates
 from .data import AnnDataset, SparseGPUAnnDataset, SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset, TensorBatchSampler
-from .preprocessing import highly_variable_genes, read_gene_set_genes
+from .preprocessing import read_gene_set_genes
 from .timer import time_code
 
 # The UMAP and KNN helpers import umap, pynndescent and faiss, which take several seconds to load
@@ -36,7 +36,6 @@ _LAZY_IMPORTS = {
     'pca_init': '.umap',
     'optimize_embedding': '.umap',
     'faiss_umap': '.umap',
-    'plot_umaps': '.umap',
     'FAISS_KNN': '.knn',
     'SparseTritonMatrix': '.triton_sparse',
 }
@@ -63,7 +62,6 @@ __all__ = [
     'ConcatAnnDataset',
     'TensorBatchSampler',
     ## .preprocessing
-    'highly_variable_genes',
     'read_gene_set_genes',
     ## .timer
     'time_code',
@@ -75,7 +73,6 @@ __all__ = [
     'pca_init',
     'optimize_embedding',
     'faiss_umap',
-    'plot_umaps',
     ## .knn
     'FAISS_KNN',
 ]

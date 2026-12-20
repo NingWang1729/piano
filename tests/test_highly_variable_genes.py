@@ -31,7 +31,7 @@ import scanpy as sc
 from scipy.sparse import csr_matrix
 
 import piano
-from piano.utils import highly_variable_genes
+from piano.pp import highly_variable_genes
 
 N_CELLS = 900
 N_GENES = 300
@@ -136,7 +136,7 @@ def run_hvgs_in_subprocess(adata, batch_key, backed, tmp_path):
     adata.write_h5ad(path)
     script = (
         f"import anndata, piano; "
-        f"piano.utils.highly_variable_genes(anndata.read_h5ad({str(path)!r}, backed={'r' if backed else None!r}), "
+        f"piano.pp.highly_variable_genes(anndata.read_h5ad({str(path)!r}, backed={'r' if backed else None!r}), "
         f"n_top_genes={N_TOP_GENES}, batch_key={batch_key!r}, inplace=False)"
     )
     env = {**os.environ, 'PYTHONPATH': str(Path(piano.__file__).parents[1])}
@@ -539,7 +539,7 @@ def test_backed_view_file_is_closed_after_success_and_error(tmp_path, monkeypatc
 
 
 def test_streaming_hvg_indices_is_removed():
-    # piano.utils.highly_variable_genes reads backed AnnDatas in chunks with Seurat v3, so the log-normalized
+    # piano.pp.highly_variable_genes reads backed AnnDatas in chunks with Seurat v3, so the log-normalized
     # streaming_hvg_indices (which selected different genes) was removed
     assert not hasattr(piano, 'streaming_hvg_indices')
     assert not hasattr(piano.utils, 'streaming_hvg_indices')
