@@ -317,7 +317,6 @@ def test_unknown_dispersion_raises_naming_the_dispersions(dispersion):
     ({'plan_kwargs': {'n_steps_kl_warmup': 10}}, 'n_steps_kl_warmup'),
     ({'plan_kwargs': {'optimizer': 'AdamW'}}, 'optimizer'),
     ({'plan_kwargs': {'n_epochs_kl_warmup': None}}, 'n_epochs_kl_warmup'),  # Valid in scvi-tools, no setting here
-    ({'gradient_clip_val': 1.0}, 'gradient_clip_val'),  # A trainer keyword PIANO does not have
     ({'early_stopping': True, 'early_stopping_monitor': 'elbo_train'}, 'early_stopping_monitor'),
 ])
 def test_unsupported_train_options_raise_before_training(kwargs, name):

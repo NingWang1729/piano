@@ -39,9 +39,6 @@ PLAN_KWARGS_ALIASES = {
 }
 TRAINER_KWARGS_ALIASES = {'early_stopping_patience': 'patience', 'early_stopping_min_delta': 'min_delta'}
 TRAIN_ALIASES = {'checkpoint_dir': 'outdir', **PLAN_KWARGS_ALIASES, **TRAINER_KWARGS_ALIASES}
-# The keywords train() takes outside its signature, which it gathers in **trainer_kwargs as scvi-tools does for its
-# trainer: the output switch, the early stopping monitor and the aliases of patience and min_delta
-TRAINER_KEYWORDS = ('enable_progress_bar', 'early_stopping_monitor', *TRAINER_KWARGS_ALIASES)
 # The settings train()'s plan_kwargs take, by field name (PIANO adds its adversary's)
 PLAN_KWARGS_SETTINGS = ('lr', 'weight_decay', 'max_kld_weight', 'min_kld_weight', 'n_annealing_epochs')
 # The settings with a value (not None) that a model class's constructor does not take, at their defaults:
@@ -130,22 +127,6 @@ def optional_training_defaults(model_config, max_epochs, plan_kwargs_settings):
     }
     names = (*plan_kwargs_settings, *TRAINER_KWARGS_ALIASES.values(), 'drop_last', 'batch_size')
     return {'max_epochs': max_epochs, **{name: defaults[name] for name in names}}
-
-def validate_known_trainer_keywords(trainer_kwargs):
-    """
-    Raise NotImplementedError for the first keyword of trainer_kwargs that is not in TRAINER_KEYWORDS.
-
-    trainer_kwargs holds train()'s keywords outside its signature. The message lists TRAINER_KEYWORDS and also names
-    patience and min_delta: these are arguments in the signature, so they are never in trainer_kwargs, but a reader who
-    misspells one should find it in the message.
-    """
-    for key in trainer_kwargs:
-        if key not in TRAINER_KEYWORDS:
-            raise NotImplementedError(
-                f"train() keyword {key!r} is not one piano's model classes take: besides the arguments in its "
-                f"signature, such as {' and '.join(TRAINER_KWARGS_ALIASES.values())}, train() takes "
-                f"{', '.join(TRAINER_KEYWORDS)}"
-            )
 
 def validate_plan_kwargs_is_dict(plan_kwargs):
     """Raise a ValueError unless plan_kwargs is None or a dict."""

@@ -19,8 +19,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # Tests of the model classes' setting names: the constructors, plan_kwargs and train() take each setting by its field
 # name (latent_size, distribution, max_kld_weight, min_kld_weight, n_annealing_epochs, PIANO's n_adv_annealing_epochs,
 # patience, min_delta), and scvi-tools' names stay accepted as aliases. Both names for one setting raise a TypeError
-# naming the fix. The adversary's warm-up has no alias (scvi-tools has no adversary). Keys a dict of train() does not
-# take, and train() keywords it does not take, raise NotImplementedError naming the key and the keys it takes.
+# naming the fix. The adversary's warm-up has no alias (scvi-tools has no adversary). Unknown plan_kwargs keys
+# raise NotImplementedError naming the accepted keys. Python rejects unknown train() keywords.
 
 import inspect
 
@@ -255,25 +255,13 @@ def test_piano_takes_the_adversary_warmups_earlier_key_as_any_unknown_key():
     assert not model.is_trained
 
 
-# Unknown options and the start of the message listing accepted keys
-UNKNOWN_KEYS = {
-    'plan_kwargs': ({'plan_kwargs': {'no_such_key': 1}},
-                    r"plan_kwargs 'no_such_key' is not a key piano's model classes take: the keys it takes are lr, "
-                    r"weight_decay, "),
-    'trainer_kwargs': ({'no_such_key': 1},
-                       r"train\(\) keyword 'no_such_key' is not one piano's model classes take: besides the arguments "
-                       r"in its signature, such as patience and min_delta, train\(\) takes enable_progress_bar, "
-                       r"early_stopping_monitor, early_stopping_patience, early_stopping_min_delta$"),
-}
-
-
-@pytest.mark.parametrize('dict_name', list(UNKNOWN_KEYS))
 @pytest.mark.parametrize('name', list(CLASSES))
-def test_unknown_keys_raise_naming_the_key_and_the_keys_taken(name, dict_name):
-    train_kwargs, message = UNKNOWN_KEYS[dict_name]
+def test_unknown_plan_key_raises_naming_the_keys_taken(name):
     model = make_model(name, latent_size=4)
+    message = (r"plan_kwargs 'no_such_key' is not a key piano's model classes take: "
+               r"the keys it takes are lr, weight_decay, ")
     with pytest.raises(NotImplementedError, match=message) as error:
-        model.train(**TRAINING, **train_kwargs)
+        model.train(**TRAINING, plan_kwargs={'no_such_key': 1})
     assert 'scvi-tools' not in str(error.value) and 'not supported yet' not in str(error.value)
     assert not model.is_trained
 
@@ -288,11 +276,14 @@ def test_train_only_accepts_max_epochs_positionally(name):
 
 
 @pytest.mark.parametrize('name', list(CLASSES))
-def test_train_omits_unsupported_options(name):
-    parameters = inspect.signature(CLASSES[name].train).parameters
-    removed = {'validation_size', 'shuffle_set_split', 'load_sparse_tensor', 'plan_config', 'trainer_config',
-               'datamodule', 'datasplitter_kwargs'}
-    assert removed.isdisjoint(parameters)
+@pytest.mark.parametrize('option', [
+    'validation_size', 'shuffle_set_split', 'load_sparse_tensor', 'plan_config', 'trainer_config', 'datamodule',
+    'datasplitter_kwargs', 'no_such_key',
+])
+def test_train_rejects_unknown_keywords(name, option):
+    model = make_model(name, latent_size=4)
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{option}'"):
+        model.train(**TRAINING, **{option: None})
 
 
 def test_none_by_either_name_is_not_a_second_name():
@@ -318,4 +309,7 @@ def test_signatures_take_the_field_names_and_the_aliases(name):
     train = inspect.signature(CLASSES[name].train).parameters
 
     assert {'latent_size', 'distribution', 'n_latent', 'gene_likelihood'} <= set(init)
-    assert {'patience', 'min_delta'} <= set(train)
+    assert {'patience', 'min_delta', 'early_stopping_patience', 'early_stopping_min_delta',
+            'early_stopping_monitor', 'enable_progress_bar', 'train_size'} <= set(train)
+    assert train['early_stopping_monitor'].default == 'auto'
+    assert all(parameter.kind != inspect.Parameter.VAR_KEYWORD for parameter in train.values())
