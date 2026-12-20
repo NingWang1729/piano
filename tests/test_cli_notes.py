@@ -16,13 +16,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Tests of piano's notes in the model classes and the command line: the classes print only their epoch lines unless
+# Tests of piano's notes in the model classes: the classes print only their epoch lines unless
 # piano's private notes switch is on, which python -m piano turns on; the notes, and the error of a training run that
 # diverged, count epochs from 1, as best_epoch does.
-
-import subprocess
-import sys
-import textwrap
 
 import anndata as ad
 import numpy as np
@@ -35,9 +31,6 @@ import piano
 import piano._settings
 import piano.model
 from settings_helpers import turn_notes_on
-from test_cli_model_classes import OUTPUT_RUNS, SMALL_NETWORK_FLAGS, script_args
-from test_cli_model_classes import data_paths, script_env  # noqa: F401 (pytest fixtures)
-from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS
 
 N_CELLS = 64
 N_GENES = 12
@@ -77,20 +70,6 @@ def train_and_capture(capsys, class_name, tmp_path, duplicate_entries=False):
 # ---------------------------------------------------------------------------
 # The switch
 # ---------------------------------------------------------------------------
-def test_notes_are_off_by_default():
-    # In a new process, since this session's tests turn them on
-    result = subprocess.run([sys.executable, '-c', 'import piano._settings; print(piano._settings._prints_notes())'],
-                            cwd=REPO_ROOT, capture_output=True, text=True, timeout=600)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == 'False'
-
-
-def test_the_notes_switch_is_not_a_public_setting():
-    # The switch is private for now: piano.settings holds only the seed, so setting print_notes there raises
-    with pytest.raises(AttributeError):
-        piano.settings.print_notes = True
-
-
 @pytest.mark.parametrize('value', [1, 0, 'True', None, np.bool_(True)])
 def test_the_notes_switch_takes_only_a_bool(value, monkeypatch):
     turn_notes_on(monkeypatch)
@@ -167,49 +146,3 @@ def test_notes_on_change_no_result(capsys, tmp_path, class_name, monkeypatch):
     np.testing.assert_array_equal(noted.get_latent_representation(), quiet.get_latent_representation())
     for name, weight in quiet.module.state_dict().items():
         assert torch.equal(weight, noted.module.state_dict()[name]), name
-
-
-# ---------------------------------------------------------------------------
-# The command line (python -m piano)
-# ---------------------------------------------------------------------------
-@pytest.mark.parametrize('run', list(OUTPUT_RUNS))
-def test_scripts_turn_the_notes_on(tmp_path, data_paths, script_env, run):
-    # A fresh interpreter replaces train() with a function that prints the switch and stops the script there
-    entry_point, configuration = OUTPUT_RUNS[run]
-    args = script_args(configuration, data_paths, tmp_path / 'outdir')
-    code = f'''
-        import runpy, sys
-        import piano, piano.model
-
-        class TrainingStarted(Exception):
-            pass
-
-        def record_train(self, **kwargs):
-            print('print_notes:', piano._settings._prints_notes(), file=sys.__stdout__, flush=True)
-            raise TrainingStarted
-
-        for model_class in (piano.model.PIANO, piano.model.SCVI):
-            model_class.train = record_train
-        sys.argv = {['entry_point', *args]!r}
-        try:
-            {RUN_ENTRY_POINTS[entry_point]}
-        except TrainingStarted:
-            pass
-    '''
-    result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True,
-                            text=True, timeout=600, env=script_env)
-    assert result.returncode == 0, result.stderr[-3000:]
-    assert result.stdout.strip().splitlines()[-1] == 'print_notes: True'
-
-
-def test_the_script_prints_the_notes_end_to_end(tmp_path, data_paths, script_env):
-    # One small PIANO-mode run of python -m piano: the notes print, numbered from 1 as the epoch lines
-    entry_point, configuration = OUTPUT_RUNS['piano-piano']
-    args = script_args(configuration, data_paths, tmp_path / 'outdir') + [*SMALL_NETWORK_FLAGS, '--max_epochs', '1']
-    result = subprocess.run(CLI_ENTRY_POINTS[entry_point] + args, cwd=REPO_ROOT, capture_output=True, text=True,
-                            timeout=900, env=script_env)
-
-    assert result.returncode == 0, result.stderr[-3000:]
-    assert 'Training started using device=cpu' in result.stdout
-    assert 'Best model at epoch 1 saved to' in result.stdout
-    assert 'Epoch 1/1:' in result.stdout

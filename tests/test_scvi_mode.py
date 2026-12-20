@@ -153,7 +153,7 @@ def test_explicit_values_override_scvi_defaults():
 # ---------------------------------------------------------------------------
 # Training schedule and split as scvi-tools 1.4.2 (scvi-tools is only the reference; skipped without it)
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize('n_cells', [1, 100, 20_000, 20_001, 535_123, 10_000_000])
+@pytest.mark.parametrize('n_cells', [1, 100, 20_000, 20_001, 30_000, 535_123, 10_000_000])
 def test_max_epochs_heuristic_matches_scvi(n_cells):
     # Both warn when the heuristic gives a single epoch
     model_utils = pytest.importorskip('scvi.model._utils')

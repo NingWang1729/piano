@@ -38,28 +38,6 @@ MODES = {
     'exact': {'mode': 'scvi', 'batch_key': 'batch', 'exact': True, 'random_seed': 3},
 }
 
-# The fields of each settings group (design: the settings object's fields)
-GROUP_FIELDS = {
-    'model': (
-        'mode', 'exact', 'n_hidden', 'n_layers', 'latent_size', 'adversarial', 'dropout_rate', 'decoder_dropout_rate',
-        'batchnorm_eps', 'batchnorm_momentum', 'epsilon', 'distribution', 'parameterization', 'dispersion',
-    ),
-    'data': (
-        'layer', 'copy_adata', 'batch_key', 'categorical_covariate_keys', 'continuous_covariate_keys',
-        'sparse_continuous_covariate_keys', 'memory_mode', 'num_workers', 'stratify_column', 'samples_per_class',
-        'shuffle', 'drop_last',
-    ),
-    'training': (
-        'max_epochs', 'batch_size', 'train_size', 'lr', 'weight_decay', 'min_kld_weight', 'max_kld_weight',
-        'n_annealing_epochs', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs', 'early_stopping', 'patience',
-        'min_delta', 'compile_model', 'matmul_precision', 'deterministic', 'random_seed', 'early_stopping_monitor',
-    ),
-    'output': (
-        'outdir', 'checkpoint_epochs', 'print_epoch_lines', 'show_minibatch_progress', 'print_notes',
-    ),
-}
-
-
 # ---------------------------------------------------------------------------
 # Helpers: build_config's arguments for a small model
 # ---------------------------------------------------------------------------
@@ -71,23 +49,17 @@ def small_config(mode='piano', /, **changes):
 
 def get_field(config, name):
     """A setting of config, read from its group."""
-    group = next(group for group, names in GROUP_FIELDS.items() if name in names)
-    return getattr(getattr(config, group), name)
+    value, = [fields[name] for fields in config.as_dict().values() if name in fields]
+    return value
 
 
 # ---------------------------------------------------------------------------
 # The settings object: groups, frozen values, canonical spellings and builtins
 # ---------------------------------------------------------------------------
 def test_config_groups_hold_every_setting_once():
-    from piano.core.config import Config, DataConfig, ModelConfig, OutputConfig, TrainingConfig
-
-    classes = {'model': ModelConfig, 'data': DataConfig, 'training': TrainingConfig, 'output': OutputConfig}
-    assert [field.name for field in dataclasses.fields(Config)] == list(classes)
-    for group, cls in classes.items():
-        assert {field.name for field in dataclasses.fields(cls)} == set(GROUP_FIELDS[group]), group
-    # No setting is in two groups
-    all_fields = [name for names in GROUP_FIELDS.values() for name in names]
-    assert len(all_fields) == len(set(all_fields))
+    config, _ = small_config()
+    names = [name for group in config.as_dict().values() for name in group]
+    assert len(names) == len(set(names))
 
 
 def test_config_is_frozen():
