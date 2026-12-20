@@ -193,7 +193,7 @@ def get_help_default(help_text, option):
     """Return the 'Default = <value>' of option in an argparse --help text, or None if its help names no default."""
     # Argparse wraps the help over several lines; join them, then take the text from the option to the next option
     text = options_text(help_text)
-    match = re.search(rf'--{option} {option.upper()} (.*?)(?= --|$)', text)
+    match = re.search(rf'--{option} \S+ (.*?)(?= --|$)', text)
     assert match, f'--{option} is not in the help'
     default = re.search(r'Default = ([^\s.]+(?:\.\d+)?)', match.group(1))
     return None if default is None else default.group(1)

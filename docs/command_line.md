@@ -68,7 +68,7 @@ These mistakes are usage errors, and they stop the run before any data are read:
 - a covariate key listed twice in one flag;
 - a column given both as a categorical covariate (or `--batch_key`) and as a continuous one.
 
-On/off settings take the strings `True` or `False`, for example `--early_stopping True`. The pipeline switches
+On/off settings take the case-sensitive strings `True` or `False`, for example `--early_stopping True`. The pipeline switches
 `--plot_unintegrated`, `--plot_counterfactual`, `--scib_benchmarking`, and `--save_adata` take no value.
 
 A setting you don't give takes `python -m piano`'s default for the mode. `--help` lists the defaults of both modes.
