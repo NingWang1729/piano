@@ -39,7 +39,6 @@ from torch.cuda import nvtx
 from piano._warnings import warn
 from piano.core.config import Config
 from piano.core.devices import TORCH_COMPILE_MODES
-from piano.core.loaders import make_loader
 from piano.core.random_state import loader_generator, seed_everything, seed_worker
 from piano.core.torch_settings import matmul_precision, set_deterministic
 from piano.core.training_output import CheckpointFiles, epoch_label, minibatches, note, write_epoch_line
@@ -69,7 +68,6 @@ class TrainingRun:
     # (worker_init_fn, generator). The model classes set torch's determinism flags in train(). The fast plans call it
     # right before building their loaders, and exact scVI training never does
     reseed: Callable[[], object]
-    loader_factory: Callable = make_loader
 
     @property
     def device(self):

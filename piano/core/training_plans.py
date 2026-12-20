@@ -41,6 +41,7 @@ from torch.cuda import nvtx
 
 from piano.core.config import LOSS_KEYS, check_early_stopping_metric
 from piano.core.devices import loader_num_workers
+from piano.core.loaders import make_loader
 from piano.core.random_state import exact_random_state
 from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_split
 from piano.core.torch_settings import scvi_tools_backend_settings
@@ -132,7 +133,7 @@ class TrainingPlan(ABC):
                 worker_init_fn=None, generator=None, exact=False):
         """Build one loader for this run using the plan's sampling rules."""
         mode = self.run.config.data.memory_mode
-        return self.run.loader_factory(
+        return make_loader(
             self.run.dataset, batch_size=self.run.config.training.batch_size, memory_mode=mode, device=self.run.device,
             num_workers=self.num_workers, indices=indices, shuffle=shuffle, drop_last=drop_last,
             samples_per_class=samples_per_class, worker_init_fn=worker_init_fn, generator=generator, exact=exact,

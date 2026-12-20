@@ -11,11 +11,11 @@ After `import piano`, choose the namespace by task.
 |---|---|
 | Fit a model or run inference on AnnData | `piano.model` |
 | Work with PyTorch networks | `piano.nn` |
-| Customize training inputs or loaders | `piano.data` |
+| Inspect data source metadata, datasets, and samplers | `piano.data` |
 | Select highly variable genes or build a neighbor graph | `piano.pp` |
 | Compute a UMAP embedding | `piano.tl` |
 | Plot a UMAP or export one PNG per label | `piano.pl` |
-| Read a gene list, encode covariates, or use dataset classes | `piano.utils` |
+| Read a gene list or encode covariates | `piano.utils` |
 | Set the package seed | `piano.settings` |
 
 ## Model classes
@@ -58,45 +58,23 @@ named covariates and AnnData. Both scVI variants raise `NotImplementedError` on 
 
 ## Training data
 
-Pass an AnnData directly for the defaults. To reuse the same inputs or change how batches are built, pass
-`piano.data.TrainingData` to either model.
+Pass an AnnData or a nonempty list or tuple of AnnData objects directly to a model.
+Each model fits its own covariate encodings and caches its own training dataset.
+Inference can reuse a matching cache without replacing it.
 
 ```python
-data = piano.data.TrainingData(adata)
-model = piano.model.PIANO(data, batch_key="batch")
-reference = piano.model.SCVI(data, batch_key="batch")
+piano_model = piano.model.PIANO(adata)
+scvi_model = piano.model.SCVI(adata)
 ```
 
-Each model applies its own layer, copy policy and memory mode. It fits one covariate mapping across its
-training inputs and reuses it for queries. The models keep separate training caches. Inference can use a
-matching cache, but it never populates or replaces it.
-
-To customize loading, supply one or both factories when creating the inputs.
-
-```python
-def load_batches(dataset, **options):
-    loader, cells = piano.data.make_loader(dataset, **options)
-    print(f"Reading {cells} cells in {len(loader)} batches")
-    return loader, cells
-
-data = piano.data.TrainingData(adata, loader_factory=load_batches)
-```
-
-- `dataset_factory(adata, memory_mode, config, encodings, stratify_column)` prepares one dataset per input.
-  Use the supplied gene order and fitted encodings. Queries pass `None` for the stratification column.
-  The default is `piano.data.make_dataset`.
-- `loader_factory(dataset, **options)` returns a repeatable iterable with a batch count (`len(loader)`)
-  and the number of cells actually yielded per epoch. Keep the final partial batch unless `drop_last=True`.
-  Honor the supplied indices, generator, worker initialization function, and sampling options.
-  Keep inference rows in order. Yield float32 batches of counts followed by covariates, or use
-  `piano.data.make_loader` for the built-in transfer optimizations.
-
-Saved models keep the encodings and omit the factories. Pass `adata=data` to `load()` to use the same
-factories again. The current input format is AnnData.
+For type annotations, `piano.data.DataSource` describes the metadata available to functions
+that read `obs`, `var`, `var_names`, `n_obs`, and `n_vars`. AnnData satisfies this protocol
+without a wrapper. The protocol does not describe how to read counts. Model constructors
+currently require AnnData.
 
 ## Datasets
 
-The PyTorch datasets in `piano.utils` hold counts and encoded covariates. The memory mode selects the dataset.
+The PyTorch datasets in `piano.data` hold counts and encoded covariates. The memory mode selects the dataset.
 
 - `AnnDataset`: dense counts, in CPU or GPU memory. It serves the memory modes 'CPU' and 'GPU'.
 - `SparseGPUAnnDataset`: sparse counts in GPU memory, for 'SparseGPU'. The counts are stored as a
@@ -148,7 +126,7 @@ The diagram shows the classes you meet in the code. Those marked internal live i
 ```mermaid
 flowchart TD
   M["piano.model.PIANO / piano.model.SCVI"] -->|"settings"| C["Config (internal):<br/>model, data, training and output settings"]
-  M -->|"training data"| TD["piano.data.TrainingData"]
+  M -->|"training data"| TD["TrainingData (internal)"]
   TD -->|"encode_covariates"| E["Encodings (internal):<br/>covariate encodings"]
   TD --> D["datasets: AnnDataset, SparseGPUAnnDataset,<br/>SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset"]
   C --> F["build_network (internal)"]
@@ -161,7 +139,7 @@ flowchart TD
   T --> P["training plans (internal): PianoTrainingPlan,<br/>ScviTrainingPlan, ExactScviTrainingPlan"]
   P --> N
   R --> D
-  P --> L["loader factory"]
+  P --> L["make_loader (internal)"]
   I --> L
   M -->|"get_latent_representation(), get_counterfactuals()"| N
   M -->|"prepare loader"| I["inference (internal)"]

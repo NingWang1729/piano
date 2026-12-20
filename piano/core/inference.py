@@ -72,7 +72,7 @@ def inference_memory_mode(memory_mode, config):
     return available_memory_mode(canonical_memory_mode(memory_mode), MEMORY_MODE_FALLBACK_WARNING)
 
 
-def query_dataset(adata, memory_mode, config, encodings, dataset_factory=make_dataset):
+def query_dataset(adata, memory_mode, config, encodings):
     """
     The dataset over query adata (already checked with check_query_adata) in memory_mode, with the training genes in
     their order. Warns about categorical covariate columns with missing values, and if adata has other genes than the
@@ -89,7 +89,7 @@ def query_dataset(adata, memory_mode, config, encodings, dataset_factory=make_da
             # The datasets copy X, so a view with the training genes is enough
             warn(GENE_SUBSET_WARNING)
             adata = adata[:, var_names]
-    return dataset_factory(adata, memory_mode, config, encodings, None)
+    return make_dataset(adata, memory_mode, config, encodings, None)
 
 
 def inference_batch_size(batch_size, config):
@@ -121,11 +121,11 @@ def _inference_num_workers(num_workers, memory_mode, device):
     return loader_num_workers(num_workers, memory_mode, device)
 
 
-def inference_loader(dataset, batch_size, memory_mode, num_workers, device, loader_factory=make_loader):
+def inference_loader(dataset, batch_size, memory_mode, num_workers, device):
     """Read all cells in order, retaining the final partial batch."""
     workers = _inference_num_workers(num_workers, memory_mode, device)
-    loader, _ = loader_factory(dataset, batch_size=batch_size, memory_mode=memory_mode, device=device,
-                               num_workers=workers)
+    loader, _ = make_loader(dataset, batch_size=batch_size, memory_mode=memory_mode, device=device,
+                            num_workers=workers)
     return loader
 
 # ---------------------------------------------------------------------------

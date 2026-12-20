@@ -153,7 +153,7 @@ def encode(adatas, **changes):
 def prepared_training_data(adatas, **changes):
     """A TrainingData over adatas, prepared for training in a Config with changes, and that Config."""
     config = make_config(n_cells=sum(adata.n_obs for adata in adatas), **changes)
-    data = TrainingData(adatas).prepare(config.data.layer, config.data.copy_adata, config.data.memory_mode)
+    data = TrainingData(adatas, config.data.layer, config.data.copy_adata, config.data.memory_mode)
     return data, config
 
 
@@ -260,8 +260,9 @@ def test_encodings_find_unseen_query_values():
 # ---------------------------------------------------------------------------
 def test_training_data_counts_cells_and_classes():
     first, second = make_adata(), make_adata()
-    data = TrainingData([first, second])
-    assert data.adatas[0] is first and data.adatas[1] is second
+    data = TrainingData([first, second], None, copy_adata=False, memory_mode='CPU')
+    # Caller edits must not affect class sampling in an existing model.
+    first.obs['batch'] = 'changed'
     assert data.n_cells == 16 and type(data.n_cells) is int
     assert data.class_sizes('batch') == {'a': 6, 'b': 6, 'c': 4}
 
@@ -389,7 +390,8 @@ def test_inference_dataset_in_a_memory_mode_the_adatas_cannot_use_raises():
 
 
 def test_check_memory_mode_names_the_first_adata_it_cannot_read(tmp_path):
-    data = TrainingData([make_adata(), write_backed(make_adata(), tmp_path)])  # The .h5ad file goes to tmp_path
+    backed = write_backed(make_adata(), tmp_path)
+    data = TrainingData([make_adata(), backed], None, copy_adata=False, memory_mode='backed')
     with pytest.raises(ValueError, match="adata 0 is in memory, but backed mode keeps counts on disk"):
         data.check_memory_mode('backed')
     with pytest.raises(ValueError, match="adata 1 keeps its counts on disk, which memory_mode='CPU' cannot use"):
@@ -397,7 +399,8 @@ def test_check_memory_mode_names_the_first_adata_it_cannot_read(tmp_path):
 
 
 def test_check_memory_mode_passes_a_memory_mode_that_reads_every_adata():
-    TrainingData([make_adata(), make_adata()]).check_memory_mode('SparseCPU')
+    data, _ = prepared_training_data([make_adata(), make_adata()], **PIANO)
+    data.check_memory_mode('SparseCPU')
 
 
 @pytest.mark.parametrize('stratify_column', ['cls', None])
@@ -474,17 +477,18 @@ def test_latents_in_another_memory_mode_before_training_leave_the_training_memor
     assert model.is_trained and model.settings['memory_mode'] == 'CPU'
 
 @pytest.mark.parametrize('kind', ['piano', 'scvi', 'exact'])
-def test_injected_loaders_need_no_sampler(kind, tmp_path):
+def test_training_split_sizes(kind, tmp_path, monkeypatch):
+    from piano.core.loaders import make_loader
+
     calls = []
 
     def batches(dataset, **options):
-        loader, cells = piano.data.make_loader(dataset, **options)
-        calls.append((options.get('exact', False), cells))
-        # A repeatable sequence has no sampler attribute.
-        return list(loader), cells
+        loader, cells = make_loader(dataset, **options)
+        calls.append((options['exact'], cells))
+        return loader, cells
 
-    adata = make_adata()
-    data = piano.data.TrainingData(adata, loader_factory=batches)
+    monkeypatch.setattr('piano.core.training_plans.make_loader', batches)
+    data = make_adata()
     if kind == 'piano':
         model = make_model(data)
     else:
@@ -497,37 +501,23 @@ def test_injected_loaders_need_no_sampler(kind, tmp_path):
         assert calls == [(False, 8)]
     else:
         assert calls == [(kind == 'exact', 4), (kind == 'exact', 4)]
-    calls.clear()
-    np.testing.assert_array_equal(model.get_latent_representation(), model.get_latent_representation(adata))
-    assert calls == [(False, 8), (False, 8)]
 
-def test_reusing_inputs_keeps_model_caches_and_query_encodings_separate(tmp_path):
-    mappings = []
-
-    def reader(adata, memory_mode, config, encodings, stratify_column):
-        mappings.append(encodings)
-        return piano.data.make_dataset(adata, memory_mode, config, encodings, stratify_column)
-
+def test_models_sharing_inputs_keep_independent_caches(tmp_path):
     adata = make_adata()
-    data = piano.data.TrainingData(adata, dataset_factory=reader)
-    first = make_model(data)
-    second = make_model(data)
+    first = make_model(adata)
     assert first.adata is adata
     first.train(**MODEL_TRAINING)
     expected = first.get_latent_representation()
-    assert len(mappings) == 1
     subset = adata[[3, 1, 3]].copy()
     np.testing.assert_allclose(first.get_latent_representation(subset), expected[[3, 1, 3]], atol=1e-6)
-    assert mappings[1] is mappings[0]
-    second.train(**MODEL_TRAINING)
-    assert len(mappings) == 3 and mappings[2] is not mappings[0]
 
     first.save(tmp_path / 'model', save_anndata=True)
-    loaded = piano.model.PIANO.load(tmp_path / 'model', adata=data, accelerator='cpu')
+    loaded = piano.model.PIANO.load(tmp_path / 'model', adata=adata, accelerator='cpu')
     np.testing.assert_array_equal(loaded.get_latent_representation(), expected)
-    assert len(mappings) == 4 and mappings[-1] == mappings[0]
 
-@pytest.mark.parametrize('name', ['dataset_factory', 'loader_factory'])
-def test_training_data_requires_callable_factories(name):
-    with pytest.raises(TypeError, match=name):
-        piano.data.TrainingData(make_adata(), **{name: None})
+    adata.obs['tissue'] = adata.obs['tissue'].replace({'x': 'z'})
+    second = make_model(adata)
+    second.train(**MODEL_TRAINING)
+    assert second._training_data.cached_dataset is not first._training_data.cached_dataset
+    np.testing.assert_array_equal(second.get_latent_representation(), second.get_latent_representation(adata))
+    np.testing.assert_array_equal(first.get_latent_representation(), expected)

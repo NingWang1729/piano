@@ -19,14 +19,15 @@ Training inputs, fitted covariate encodings and dataset construction for trainin
 Each model prepares its own cells and owns the dataset it caches.
 """
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
 import anndata as ad
 import numpy as np
 import pandas as pd
 
-from piano.core.adata_checks import check_adata_memory_mode, checked_adata_list, class_sizes
-from piano.core.loaders import make_loader
+from piano.core.adata_checks import check_adata_memory_mode, class_sizes
+from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset
 from piano.utils.preprocessing import _get_counts_matrix
@@ -117,7 +118,7 @@ def _builtin(value):
     return value.item() if isinstance(value, np.generic) else value
 
 
-def encode_covariates(adatas, config, encode_categorical):
+def encode_covariates(adatas: Sequence[DataSource], config, encode_categorical):
     """
     The Encodings of the training AnnDatas' covariates for config. encode_categorical numbers the categories (a function
     of piano.utils.covariates, the implementation's: encode_categorical_covariates, or exact scVI mode's
@@ -201,30 +202,15 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
 
 
 class TrainingData:
-    """Share AnnData inputs and the functions that build datasets and loaders across models.
+    """Prepare validated AnnDatas for one model and cache its training dataset on first use."""
 
-    Pass one AnnData or a list or tuple of AnnDatas in cell order. Models fit their own covariate mappings and keep separate
-    training caches. Supplying factories changes how batches are read without changing the training loop.
-    """
-
-    def __init__(self, adata, *, dataset_factory=make_dataset, loader_factory=make_loader):
-        if not callable(dataset_factory) or not callable(loader_factory):
-            raise TypeError("dataset_factory and loader_factory must be callable")
-        self.adata = adata
-        self.adatas = checked_adata_list(adata)
-        self.dataset_factory = dataset_factory
-        self.loader_factory = loader_factory
-        self.training_memory_mode = None
+    def __init__(self, adatas, layer, copy_adata, memory_mode):
+        if memory_mode == 'backed':
+            self.adatas = list(adatas)
+        else:
+            self.adatas = [_training_adata(a, layer, _must_copy_counts(a, copy_adata)) for a in adatas]
+        self.training_memory_mode = memory_mode
         self.cached_dataset = None
-
-    def prepare(self, layer, copy_adata, memory_mode):
-        """Prepare independent model inputs, preserving backed reads and materializing views once."""
-        adatas = self.adatas
-        if memory_mode != 'backed':
-            adatas = [_training_adata(a, layer, _must_copy_counts(a, copy_adata)) for a in adatas]
-        prepared = TrainingData(adatas, dataset_factory=self.dataset_factory, loader_factory=self.loader_factory)
-        prepared.training_memory_mode = memory_mode
-        return prepared
 
     @property
     def n_cells(self):
@@ -275,7 +261,7 @@ class TrainingData:
         stratify_column; the caller decides whether to keep it (dataset) or not (inference_dataset).
         """
         stratify_column = config.data.stratify_column
-        datasets = [self.dataset_factory(adata, memory_mode, config, encodings, stratify_column)
+        datasets = [make_dataset(adata, memory_mode, config, encodings, stratify_column)
                     for adata in self.adatas]
         if len(datasets) > 1:
             return ConcatAnnDataset(datasets)

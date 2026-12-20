@@ -413,17 +413,20 @@ def test_deterministic_training_is_the_same_with_any_number_of_workers(plan):
     # Exact scVI mode starts its workers each epoch, as scvi-tools does
     ('exact_scvi', False, False),
 ])
-def test_workers_are_kept_across_epochs_only_without_deterministic(plan, deterministic, persistent):
+def test_workers_are_kept_across_epochs_only_without_deterministic(plan, deterministic, persistent, monkeypatch):
+    from piano.core.loaders import make_loader
+
     # Kept workers save starting them each epoch, which is the default for speed; deterministic=True starts them anew,
     # so that the batch order does not depend on the number of workers
     observed = []
 
     def recording_loader(dataset, **options):
-        loader, n_cells = piano.data.make_loader(dataset, **options)
+        loader, n_cells = make_loader(dataset, **options)
         observed.append(loader.persistent_workers)
         return loader, n_cells
 
-    data = piano.data.TrainingData(make_adata(), loader_factory=recording_loader)
+    monkeypatch.setattr('piano.core.training_plans.make_loader', recording_loader)
+    data = make_adata()
     model = PLAN_MODELS[plan](data, num_workers=2, deterministic=deterministic, **SMALL_PLAN_SETTINGS)
     model.train(max_epochs=2, batch_size=64, accelerator='cpu')
     assert observed == [persistent] * (1 if plan == 'piano' else 2)
