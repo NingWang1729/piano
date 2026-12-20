@@ -168,24 +168,6 @@ def check_benchmarking_arguments(parser, args):
                      "or leave out --scib_benchmarking")
 
 
-def get_mode_defaults(args):
-    """
-    Return the CLI's defaults for the settings not given: PIANO_DEFAULTS, SCVI_DEFAULTS, or EXACT_SCVI_DEFAULTS with
-    --exact True.
-
-    The CLI passes these to the model class explicitly for every such setting without an alias flag; the others (see
-    given_keywords) take the class's defaults, which equal these.
-    """
-    if args.mode == 'piano':
-        return PIANO_DEFAULTS
-    return EXACT_SCVI_DEFAULTS if args.exact == 'True' else SCVI_DEFAULTS
-
-
-def given_or_default(value, key, defaults):
-    """value if given on the command line (not None), else defaults[key]."""
-    return defaults[key] if value is None else value
-
-
 def given_keywords(**keywords):
     """
     Return the keywords given on the command line (not None), unchanged.
@@ -210,28 +192,27 @@ def get_categorical_covariate_keys(args):
 
 def get_model_kwargs(args, memory_mode):
     """The constructor keywords of the mode's model class (piano.model.PIANO or SCVI) for the command line's settings."""
-    defaults = get_mode_defaults(args)
     shared = dict(
         batch_key=args.batch_key,
         categorical_covariate_keys=get_categorical_covariate_keys(args),
         continuous_covariate_keys=args.continuous_covariate_keys,
-        n_hidden=given_or_default(args.n_hidden, 'n_hidden', defaults),
-        n_layers=given_or_default(args.n_layers, 'n_layers', defaults),
-        **given_keywords(latent_size=args.latent_size, n_latent=args.n_latent, distribution=args.distribution,
-                         gene_likelihood=args.gene_likelihood),
+        **given_keywords(n_hidden=args.n_hidden, n_layers=args.n_layers, latent_size=args.latent_size,
+                         n_latent=args.n_latent, distribution=args.distribution, gene_likelihood=args.gene_likelihood),
         memory_mode=memory_mode,  # Can select from ['GPU', 'SparseGPU', 'CPU', 'SparseCPU'], trading off speed for memory utilization
         num_workers=args.num_workers,  # 'auto': chosen for the training device, memory mode and CPUs
         compile_model=optional_bool(args.compile_model),  # On a GPU or the CPU; the CPU needs a C++ compiler (e.g. g++)
-        matmul_precision=defaults['matmul_precision'],
         deterministic=(args.deterministic == 'True'),  # If using compiled mode, not fully deterministic even if this parameter is set
         random_seed=args.random_seed,  # If using compiled mode, not fully deterministic even if this parameter is set
     )
     if args.mode == 'scvi':
-        # The CLI's scVI mode keeps one inverse dispersion per gene and batch, as before (piano.model.SCVI: per gene)
-        return {**shared, 'exact': args.exact == 'True', 'dispersion': SCVI_CLI_DISPERSION}
+        # The CLI uses gene-batch dispersion and enables TF32 outside exact mode.
+        exact = args.exact == 'True'
+        defaults = EXACT_SCVI_DEFAULTS if exact else SCVI_DEFAULTS
+        return {**shared, 'exact': exact, 'dispersion': SCVI_CLI_DISPERSION,
+                'matmul_precision': defaults['matmul_precision']}
     return {
         **shared,
-        'adversarial': given_or_default(optional_bool(args.adversarial), 'adversarial', defaults),
+        **given_keywords(adversarial=optional_bool(args.adversarial)),
         'parameterization': args.parameterization,
         'decoder_dropout_rate': args.decoder_dropout_rate,
         'stratify_column': args.stratify_column,
@@ -241,23 +222,20 @@ def get_model_kwargs(args, memory_mode):
 
 def get_train_kwargs(args):
     """The model class's train() keywords for the command line's settings, apart from the device and the files."""
-    defaults = get_mode_defaults(args)
     train_kwargs = dict(
         max_epochs=args.max_epochs,  # None: the class's default, PIANO's 50 or scVI's for the number of cells
-        batch_size=given_or_default(args.batch_size, 'batch_size', defaults),
-        early_stopping=given_or_default(optional_bool(args.early_stopping), 'early_stopping', defaults),
-        **given_keywords(patience=args.patience, early_stopping_patience=args.early_stopping_patience,
+        **given_keywords(batch_size=args.batch_size, early_stopping=optional_bool(args.early_stopping),
+                         patience=args.patience, early_stopping_patience=args.early_stopping_patience,
                          min_delta=args.min_delta, early_stopping_min_delta=args.early_stopping_min_delta),
         **early_stopping_monitor_keyword(args),
         checkpoint_epochs=args.checkpoint_epochs,
         show_minibatch_progress=args.show_minibatch_progress == 'True',
-        plan_kwargs={
-            'lr': given_or_default(args.lr, 'lr', defaults),
-            'weight_decay': given_or_default(args.weight_decay, 'weight_decay', defaults),
-            **given_keywords(max_kld_weight=args.max_kld_weight, max_kl_weight=args.max_kl_weight,
-                             min_kld_weight=args.min_kld_weight, min_kl_weight=args.min_kl_weight,
-                             n_annealing_epochs=args.n_annealing_epochs, n_epochs_kl_warmup=args.n_epochs_kl_warmup),
-        },
+        plan_kwargs=given_keywords(
+            lr=args.lr, weight_decay=args.weight_decay,
+            max_kld_weight=args.max_kld_weight, max_kl_weight=args.max_kl_weight,
+            min_kld_weight=args.min_kld_weight, min_kl_weight=args.min_kl_weight,
+            n_annealing_epochs=args.n_annealing_epochs, n_epochs_kl_warmup=args.n_epochs_kl_warmup,
+        ),
     )
     if args.mode == 'piano':
         train_kwargs['plan_kwargs'].update(adversary_plan_kwargs(args))
