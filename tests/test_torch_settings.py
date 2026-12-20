@@ -225,6 +225,10 @@ def test_train_warns_when_cuda_is_already_in_use(restore_determinism_flags):
     """Setting the variable after CUDA started may be too late, so train() warns (notes on or off)."""
     monkeypatch = restore_determinism_flags
     monkeypatch.delenv('CUBLAS_WORKSPACE_CONFIG')
-    monkeypatch.setattr(torch.cuda, 'is_initialized', lambda: True)
+    # A real GPU needs its generators initialized before training saves their random state.
+    if torch.cuda.is_available():
+        torch.cuda.init()
+    else:
+        monkeypatch.setattr(torch.cuda, 'is_initialized', lambda: True)
     with pytest.warns(UserWarning, match='CUDA is already in use'):
         train_deterministic_model()
