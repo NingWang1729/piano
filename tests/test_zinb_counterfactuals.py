@@ -157,7 +157,7 @@ def batch_and_reference_means(module, x_aug, mc_samples):
 
         torch.manual_seed(0)  # Same draws as above
         x_raw, covariates_matrix, _, library = module._parse_augmented_matrix(x_aug)
-        posterior_dist = module._encode_latent(module._prepare_encoder_input(x_raw))
+        posterior_dist = module.posterior(x_raw)
         draws = posterior_dist.sample([mc_samples]) if mc_samples else [posterior_dist.loc]
         expected = torch.mean(torch.stack([
             zinb_mean(module, posterior_latent, covariates_matrix, library)

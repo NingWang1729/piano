@@ -65,3 +65,18 @@ def test_counterfactuals_from_posterior_draws_on_request(model_by_parameterizati
     assert np.array_equal(one_draw, model_by_parameterization.get_counterfactuals(mc_samples=1))
     assert not np.allclose(one_draw, mean)
     assert np.isfinite(model_by_parameterization.get_counterfactuals(mc_samples=20)).all()
+
+@pytest.mark.parametrize('operation', ['training_step', 'get_batch_counterfactuals'])
+def test_piano_uses_overridden_posterior(operation):
+    class CustomEtude(piano.nn.EtudeKsiPsi):
+        def posterior(self, x):
+            raise ValueError("custom posterior rejected the counts")
+
+    module = CustomEtude(input_size=3, n_hidden=4, n_layers=1, latent_size=2, adversarial=False)
+    counts = torch.ones(4, 3)
+    with pytest.raises(ValueError, match="custom posterior rejected the counts"):
+        if operation == 'training_step':
+            module.training_step(counts, kld_weight=1.0, adv_weight=0.0)
+        else:
+            with torch.no_grad():
+                module.get_batch_counterfactuals(counts)
