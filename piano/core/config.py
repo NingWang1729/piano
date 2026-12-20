@@ -525,14 +525,14 @@ def canonical_output_folder(name, folder):
 # ---------------------------------------------------------------------------
 MODEL_VALUE_RULES = {
     'exact': validate_bool,
-    # The network's size: None until build_config fills in the mode's default
+    # The network's size: None selects the mode's default at creation
     'n_hidden': functools.partial(validate_integer, minimum=1, allow_none=True),
     'n_layers': functools.partial(validate_integer, minimum=1, allow_none=True),
     'latent_size': functools.partial(validate_integer, minimum=1, allow_none=True),
     # Dropout probabilities: 1 would drop every unit
     'dropout_rate': functools.partial(validate_number, at_least=0, below=1),
     'decoder_dropout_rate': functools.partial(validate_number, at_least=0, below=1),
-    # The network's numerical constants, None until build_config fills in the mode's default. Batch normalization's
+    # None selects the mode's numerical constants at creation. Batch normalization's
     # term added to the variance, and epsilon (the floor of PIANO's posterior standard deviation, added to scVI's
     # posterior variance): 0 could divide by zero
     'batchnorm_eps': functools.partial(validate_number, above=0, allow_none=True),
@@ -540,7 +540,7 @@ MODEL_VALUE_RULES = {
     # The share of each minibatch in batch normalization's running statistics: torch takes any float (None, a
     # cumulative average, is not offered), but only [0, 1] mixes the old and new statistics
     'batchnorm_momentum': functools.partial(validate_number, at_least=0, at_most=1, allow_none=True),
-    # None until build_config fills in the mode's default
+    # None selects the mode's default at creation
     'adversarial': functools.partial(validate_bool, allow_none=True),
 }
 DATA_VALUE_RULES = {
@@ -1008,6 +1008,11 @@ def _scvi_default_max_epochs(n_cells):
     return max_epochs, tuple(str(warning.message) for warning in record)
 
 
+def _with_defaults(settings, defaults):
+    """Fill explicit None values, leaving missing arguments for the group's constructor to report."""
+    return {name: defaults.get(name) if value is None else value for name, value in settings.items()}
+
+
 def build_config(n_cells, **arguments):
     """
     Return the Config of a new model and its creation notes, as (Config, tuple of warning texts).
@@ -1022,16 +1027,15 @@ def build_config(n_cells, **arguments):
     holds raises a TypeError, as in Config.replace.
     """
     groups = _group_settings(arguments, 'build_config')
-    # Validate the requested network before using its implementation to choose defaults.
-    model = ModelConfig(**groups['model'])
+    # Network defaults depend only on the mode. ModelConfig validates the mode and implementation.
+    mode = groups['model'].get('mode')
+    network_defaults = SCVI_DEFAULTS if isinstance(mode, str) and mode.lower() == 'scvi' else PIANO_DEFAULTS
+    model = ModelConfig(**_with_defaults(groups['model'], network_defaults))
     defaults = DEFAULTS_BY_IMPLEMENTATION[implementation_name(model)]
-    for settings in groups.values():
-        for name, value in settings.items():
-            if value is None and name in defaults:
-                settings[name] = defaults[name]
+    data = _with_defaults(groups['data'], defaults)
+    training = _with_defaults(groups['training'], defaults)
+    output = groups['output']
 
-    data = groups['data']
-    training = groups['training']
     notes = []
     if model.mode == 'piano' and data['batch_key'] is not None:
         notes.append("batch_key has no effect in mode='piano', which treats every categorical covariate alike: list the "
@@ -1042,12 +1046,13 @@ def build_config(n_cells, **arguments):
     # The keys as their tuple, as DataConfig holds them: a pandas Index or numpy array has no truth value
     categorical_keys = canonical_covariate_keys('categorical_covariate_keys', data['categorical_covariate_keys'])
     has_categorical_covariates = len(categorical_keys) > 0 or (model.mode == 'scvi' and data['batch_key'] is not None)
-    if groups['model']['adversarial'] and not has_categorical_covariates:
+    if model.adversarial and not has_categorical_covariates:
         notes.append("adversarial=True has no effect without categorical_covariate_keys, so adversarial training is "
                      "turned off")
-        groups['model']['adversarial'] = False
+        model = dataclasses.replace(model, adversarial=False)
 
-    config = Config.from_dict(groups)
+    config = Config(model=model, data=DataConfig(**data), training=TrainingConfig(**training),
+                    output=OutputConfig(**output))
     if config.data.stratify_column is not None and config.data.samples_per_class is None:
         notes.append(f"stratify_column '{config.data.stratify_column}' is set but samples_per_class is None, so training "
                      "uses all cells without stratification")
