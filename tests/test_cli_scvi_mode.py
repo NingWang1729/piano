@@ -16,12 +16,10 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import json
 import os
 import re
 import subprocess
 import sys
-import textwrap
 
 import anndata as ad
 import numpy as np
@@ -93,83 +91,36 @@ def without_rapids_env(tmp_path):
     return {**CPU_ENV, 'PYTHONPATH': os.pathsep.join(filter(None, [str(stub_dir), CPU_ENV.get('PYTHONPATH')]))}
 
 
-def training_settings(entry_point, args):
-    """
-    Return every setting the script trains with, and its number of genes.
-
-    The settings come as {name: value} under the settings' names, after the script filled in its mode's defaults. A
-    fresh interpreter records the genes of the AnnDatas the script builds its model class on. It also wraps the training
-    loop, which reads the call's settings, prints them as JSON to the real stdout and stops the script, so nothing is
-    trained.
-    """
-    code = f'''
-        import json, runpy, sys
-        import piano.model
-        from piano.core.trainer import Trainer
-
-        class TrainingStarted(Exception):
-            pass
-
-        n_genes = []
-
-        def record_genes(init):
-            def init_recording_genes(self, adata, *args, **kwargs):
-                n_genes.append((adata[0] if isinstance(adata, (list, tuple)) else adata).n_vars)
-                init(self, adata, *args, **kwargs)
-            return init_recording_genes
-
-        def record_settings(self, *args, **kwargs):
-            groups = self.run.config.as_dict().values()
-            settings = {{name: value for group in groups for name, value in group.items()}}
-            settings['n_genes'] = n_genes[-1]
-            print(json.dumps(settings), file=sys.__stdout__, flush=True)
-            raise TrainingStarted
-
-        for model_class in (piano.model.SCVI, piano.model.PIANO):
-            model_class.__init__ = record_genes(model_class.__init__)
-        Trainer.fit = record_settings
-        sys.argv = {['entry_point', *args]!r}
-        try:
-            {RUN_ENTRY_POINTS[entry_point]}
-        except TrainingStarted:
-            pass
-    '''
-    result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,
-                            timeout=600, env=CPU_ENV)
-    assert result.returncode == 0, result.stderr[-3000:]
-    return json.loads(result.stdout.strip().splitlines()[-1])
-
-
 # ---------------------------------------------------------------------------
 # Defaults: settings not given on the command line take the mode's defaults. Where compiling is left at its default
 # (on), the model checks for a C++ compiler before training, as on any CPU run that compiles
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
-def test_scvi_mode_takes_scvi_defaults(tmp_path, entry_point):
+def test_scvi_mode_takes_scvi_defaults(training_settings, tmp_path, entry_point):
     # No training flags: the CLI's PIANO-mode values must not replace scVI mode's defaults
     args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scvi', '--memory_mode', 'CPU', '--n_top_genes', '-1')
     settings = training_settings(entry_point, args)
+    assert settings['batch_size'] == 512
     assert (settings['mode'], settings['exact'], settings['batch_key']) == ('scvi', False, 'batch')
     assert {key: settings[key] for key in MODE_DEFAULT_SETTINGS} == {key: SCVI_DEFAULTS[key] for key in MODE_DEFAULT_SETTINGS}
     # The network in numbers: 3 hidden layers of 256 units and 32 latent dimensions (previously 4 x 512 and 10)
     assert (settings['n_hidden'], settings['n_layers'], settings['latent_size']) == (256, 3, 32)
     assert settings['max_epochs'] == scvi_max_epochs(N_CELLS)
-    assert settings['batch_size'] == 512
     assert settings['compile_model'] is True
 
 
-def test_exact_scvi_mode_takes_exact_defaults(tmp_path):
+def test_exact_scvi_mode_takes_exact_defaults(training_settings, tmp_path):
     args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scvi', '--exact', 'True', '--memory_mode', 'CPU',
                     '--n_top_genes', '-1')
     settings = training_settings('piano', args)
-    assert (settings['mode'], settings['exact']) == ('scvi', True)
     assert settings['batch_size'] == 128
+    assert (settings['mode'], settings['exact']) == ('scvi', True)
     assert (settings['compile_model'], settings['matmul_precision']) == (False, 'highest')
     # scVI mode's network (previously 4 x 512 and 10 latent dimensions)
     assert (settings['n_hidden'], settings['n_layers'], settings['latent_size']) == (256, 3, 32)
 
 
-def test_given_settings_override_scvi_defaults(tmp_path):
+def test_given_settings_override_scvi_defaults(training_settings, tmp_path):
     # --mode in another case, which the CLI accepts
     args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scVI', '--memory_mode', 'CPU', '--n_top_genes', '-1',
                     '--lr', '0.01', '--max_epochs', '7', '--latent_size', '6', '--early_stopping', 'True')
@@ -181,7 +132,7 @@ def test_given_settings_override_scvi_defaults(tmp_path):
 # Coverage only (passes before scVI mode existed in the CLI): PIANO mode keeps PIANO's defaults now that the CLI leaves
 # them to the model class
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
-def test_piano_mode_keeps_piano_defaults(tmp_path, entry_point):
+def test_piano_mode_keeps_piano_defaults(training_settings, tmp_path, entry_point):
     # batch_size is set, since PIANO's default (512, with drop_last) is larger than these 200 cells
     args = cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU', '--n_top_genes', '-1',
                     '--categorical_covariate_keys', 'batch', '--batch_size', '64')
@@ -192,7 +143,7 @@ def test_piano_mode_keeps_piano_defaults(tmp_path, entry_point):
     assert (settings['mode'], settings['compile_model'], settings['batch_key']) == ('piano', True, None)
 
 
-def test_scvi_mode_selects_the_clis_default_number_of_hvgs(tmp_path):
+def test_scvi_mode_selects_the_clis_default_number_of_hvgs(training_settings, tmp_path):
     # Without --n_top_genes the CLI selects its default number of HVGs in scVI mode too, as in PIANO mode (unlike
     # piano.model.SCVI, which keeps all genes): more genes than that number, so all genes would be more
     adata_path = write_adata(tmp_path, n_genes=DEFAULT_N_TOP_GENES + 100)
@@ -212,9 +163,9 @@ def test_scvi_mode_selects_the_clis_default_number_of_hvgs(tmp_path):
     (['--mode', 'scvi', '--scib_benchmarking'], None, r'--scib_benchmarking needs --batch_key'),
 ], ids=['exact_without_scvi_mode', 'scvi_mode_with_plot_counterfactual', 'benchmarking_without_batch_key',
         'scvi_mode_benchmarking_without_batch_key'])
-def test_incompatible_mode_arguments_fail_before_loading(tmp_path, entry_point, extra, batch_key, expected_error):
+def test_incompatible_mode_arguments_fail_before_loading(reject_cli, tmp_path, entry_point, extra, batch_key, expected_error):
     missing = str(tmp_path / 'missing.h5ad')
-    result = run_cli(entry_point, cli_args(tmp_path, missing, *extra, batch_key=batch_key))
+    result = reject_cli(entry_point, cli_args(tmp_path, missing, *extra, batch_key=batch_key))
     assert result.returncode == 2, result.stderr[-2000:]
     assert re.search(expected_error, result.stderr), result.stderr[-2000:]
 
@@ -224,8 +175,8 @@ def test_incompatible_mode_arguments_fail_before_loading(tmp_path, entry_point, 
     (['--mode', 'foo'], r"argument --mode: invalid choice: 'foo'"),
     (['--exact', 'yes'], r"argument --exact: invalid choice: 'yes'"),
 ], ids=['batch_size_auto', 'unknown_mode', 'exact_not_true_or_false'])
-def test_invalid_flags_fail_when_parsed(tmp_path, extra, expected_error):
-    result = run_cli('piano', cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *extra))
+def test_invalid_flags_fail_when_parsed(reject_cli, tmp_path, extra, expected_error):
+    result = reject_cli('piano', cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *extra))
     assert result.returncode == 2, result.stderr[-2000:]
     assert re.search(expected_error, result.stderr), result.stderr[-2000:]
 

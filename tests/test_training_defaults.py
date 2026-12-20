@@ -41,7 +41,8 @@ CLI_ENTRY_POINTS = {'piano': [sys.executable, '-m', 'piano', '--help']}
 # The PIANO-mode defaults that python -m piano's --help must show (the network and max_kld_weight since 0.3.0, the
 # rest since 0.2.0)
 DEFAULTS = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32, 'max_kld_weight': 1.0, 'batch_size': 512,
-            'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'lr': 2e-4, 'max_epochs': 50}
+            'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'lr': 2e-4, 'max_epochs': 50,
+            'n_annealing_epochs': 400, 'n_adv_annealing_epochs': 200}
 # The default network of every mode since 0.3.0: 3 hidden layers of 256 units and 32 latent dimensions
 NETWORK = {'n_hidden': 256, 'n_layers': 3, 'latent_size': 32}
 N_ANNEALING_EPOCHS = 400  # Default since 0.3.0 (scVI's); 200 before, as the CLIs' --n_annealing_epochs

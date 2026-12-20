@@ -59,7 +59,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano.core.config import EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS
-from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, training_settings
+from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli
 from test_cli_scvi_mode import write_adata as write_small_adata
 from test_cli_scvi_mode import without_rapids_env
 
@@ -522,16 +522,14 @@ def same_latent(first, second):
     ('min_adv_weight', '0.0'), ('max_adv_weight', '1.0'), ('stratify_column', 'cell_type'), ('samples_per_class', '10'),
     ('decoder_dropout_rate', '0.1'), ('early_stopping_monitor', 'train_loss'),
 ])
-def test_piano_only_flag_in_scvi_mode_is_an_error(tmp_path, data_paths, script_env, flag, value):
+def test_piano_only_flag_in_scvi_mode_is_an_error(tmp_path, data_paths, reject_cli, flag, value):
     # piano.model.SCVI takes none of the PIANO-only flags: the run stops before training with an error naming the flag
     # (not argparse's "unrecognized arguments"), rather than leaving it out. A tiny model, should it train anyway
     configuration = SCVI_DEFAULTS_RUN
     args = script_args(configuration, data_paths, tmp_path / 'outdir') + [*SMALL_NETWORK_FLAGS, '--max_epochs', '1',
                                                                            f'--{flag}', value]
-    result = subprocess.run(CLI_ENTRY_POINTS['piano'] + args, cwd=REPO_ROOT, capture_output=True, text=True,
-                            timeout=600, env=script_env)
+    result = reject_cli('piano', args)
 
-    # A usage error (exit code 2, with the usage line), which argparse gives before any data is read
     assert result.returncode == 2, result.stderr[-2000:]
     assert 'usage:' in result.stderr
     assert 'unrecognized arguments' not in result.stderr
@@ -631,15 +629,15 @@ def test_saved_model_reports_the_scripts_settings(name, script_run):
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 @pytest.mark.parametrize('flag_args, expected', [([], 'auto'), (['--num_workers', 'AUTO'], 'auto'),
                                                  (['--num_workers', '3'], 3), (['--num_workers', '0'], 0)])
-def test_num_workers_flag_reaches_the_class(tmp_path, entry_point, flag_args, expected):
+def test_num_workers_flag_reaches_the_class(training_settings, tmp_path, entry_point, flag_args, expected):
     settings = training_settings(entry_point, small_piano_args(tmp_path, *flag_args))
     assert settings['num_workers'] == expected
 
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 @pytest.mark.parametrize('value', ['-1', '1.5', 'all', 'automatic', '\u00b2'])
-def test_bad_num_workers_is_a_usage_error_before_any_file_is_read(tmp_path, entry_point, value):
-    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), '--num_workers', value))
+def test_bad_num_workers_is_a_usage_error_before_any_file_is_read(reject_cli, tmp_path, entry_point, value):
+    result = reject_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), '--num_workers', value))
 
     assert result.returncode == 2, result.stderr[-2000:]
     assert 'usage:' in result.stderr
@@ -650,11 +648,11 @@ def test_bad_num_workers_is_a_usage_error_before_any_file_is_read(tmp_path, entr
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 @pytest.mark.parametrize('memory_mode', ['GPU', 'sparsegpu'])
-def test_workers_in_gpu_memory_are_a_usage_error_before_any_file_is_read(tmp_path, entry_point, memory_mode):
+def test_workers_in_gpu_memory_are_a_usage_error_before_any_file_is_read(reject_gpu_cli, tmp_path, entry_point, memory_mode):
     # Worker processes cannot use data held on the GPU: refused while the arguments are read, not after the data are
     # loaded (the training file does not exist, which a later error would report instead)
     args = cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), '--memory_mode', memory_mode, '--num_workers', '2')
-    result = run_cli(entry_point, args, env=os.environ.copy())
+    result = reject_gpu_cli(entry_point, args)
 
     assert result.returncode == 2, result.stderr[-2000:]
     assert f'--num_workers 2 cannot be used with --memory_mode {memory_mode}' in result.stderr
@@ -853,6 +851,17 @@ def test_script_prints_one_line_per_epoch(name, script_run):
 
 
 @pytest.mark.parametrize('name', DEFAULTS_RUNS)
+def test_script_prints_training_notes(name, script_run):
+    result, _ = script_run(name)
+    assert result.returncode == 0, result.stderr[-3000:]
+    if CONFIGURATIONS[RUNS[name][1]].mode == 'piano':
+        assert 'Training started using device=cpu' in result.stdout
+        assert re.search(r'Best model at epoch [12] saved to', result.stdout)
+    else:
+        assert 'Training in scVI mode on ' in result.stdout
+
+
+@pytest.mark.parametrize('name', DEFAULTS_RUNS)
 def test_script_shows_no_minibatch_bar_by_default(name, script_run):
     # The minibatch bar is off unless --show_minibatch_progress True (it was on before the change)
     result, _ = script_run(name)
@@ -879,55 +888,16 @@ def test_show_minibatch_progress_true_shows_the_bar(tmp_path, data_paths, script
     assert len(script_epoch_lines(result.stdout)) == 1
 
 
-def recorded_train_output_kwargs(entry_point, args, env):
-    """
-    The output keywords the script passes to its model class's train(): a fresh interpreter replaces PIANO.train and
-    SCVI.train, which print them as JSON (to the real stdout) and stop the script there, so nothing is trained. The
-    replacements keep each train's signature (functools.wraps), whose defaults the classes read at construction.
-    Keywords not passed are recorded as 'not passed'.
-    """
-    code = f'''
-        import functools, json, runpy, sys
-        import piano.model
-
-        class TrainingStarted(Exception):
-            pass
-
-        def recorder(train):
-            # A new function per class: functools.wraps updates the wrapper in place, so one shared function would
-            # carry only the last class's signature
-            @functools.wraps(train)
-            def record_train(self, **kwargs):
-                names = ['show_minibatch_progress', 'enable_progress_bar', 'early_stopping_monitor']
-                print(json.dumps({{name: kwargs.get(name, 'not passed') for name in names}}), file=sys.__stdout__,
-                      flush=True)
-                raise TrainingStarted
-            return record_train
-
-        for model_class in (piano.model.PIANO, piano.model.SCVI):
-            model_class.train = recorder(model_class.train)
-        sys.argv = {['entry_point', *args]!r}
-        try:
-            {RUN_ENTRY_POINTS[entry_point]}
-        except TrainingStarted:
-            pass
-    '''
-    result = subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=REPO_ROOT, capture_output=True, text=True,
-                            timeout=600, env=env)
-    assert result.returncode == 0, result.stderr[-3000:]
-    return json.loads(result.stdout.strip().splitlines()[-1])
-
-
 @pytest.mark.parametrize('run', list(OUTPUT_RUNS))
 @pytest.mark.parametrize('flag_args, expected', [([], False), (['--show_minibatch_progress', 'True'], True),
                                                  (['--show_minibatch_progress', 'False'], False)],
                          ids=['default', 'true', 'false'])
-def test_show_minibatch_progress_reaches_train(tmp_path, data_paths, script_env, run, flag_args, expected):
+def test_show_minibatch_progress_reaches_train(tmp_path, data_paths, record_train, run, flag_args, expected):
     # The flag reaches train() as the bool show_minibatch_progress (default False); enable_progress_bar stays at
     # train()'s default (on), so the epoch lines always print
     entry_point, configuration = OUTPUT_RUNS[run]
     args = script_args(configuration, data_paths, tmp_path / 'outdir') + flag_args
-    recorded = recorded_train_output_kwargs(entry_point, args, script_env)
+    recorded = record_train(entry_point, args)
 
     assert recorded['show_minibatch_progress'] is expected
     assert recorded['enable_progress_bar'] in ('not passed', True)
@@ -935,21 +905,20 @@ def test_show_minibatch_progress_reaches_train(tmp_path, data_paths, script_env,
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 @pytest.mark.parametrize('configuration, expected', [('piano_flags', 'train_loss'), ('piano_defaults', 'not passed')])
-def test_early_stopping_monitor_reaches_train(tmp_path, data_paths, script_env, entry_point, configuration, expected):
+def test_early_stopping_monitor_reaches_train(tmp_path, data_paths, record_train, entry_point, configuration, expected):
     # --early_stopping_monitor reaches PIANO.train() as given, and is not passed without the flag. Checked here rather
     # than by a changed latent: in the flags run every loss falls from the first to the second (last) epoch, so each
     # monitor keeps the same final weights
     args = script_args(CONFIGURATIONS[configuration], data_paths, tmp_path / 'outdir')
-    assert recorded_train_output_kwargs(entry_point, args, script_env)['early_stopping_monitor'] == expected
+    assert record_train(entry_point, args)['early_stopping_monitor'] == expected
 
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
-def test_bad_show_minibatch_progress_value_is_a_usage_error(tmp_path, data_paths, script_env, entry_point):
+def test_bad_show_minibatch_progress_value_is_a_usage_error(tmp_path, data_paths, reject_cli, entry_point):
     # Only True and False: anything else is argparse's usage error naming the flag (exit code 2, before any data is
     # read), not an unrecognized argument
     args = script_args(PIANO_DEFAULTS_RUN, data_paths, tmp_path / 'outdir') + ['--show_minibatch_progress', 'yes']
-    result = subprocess.run(CLI_ENTRY_POINTS[entry_point] + args, cwd=REPO_ROOT, capture_output=True, text=True,
-                            timeout=600, env=script_env)
+    result = reject_cli(entry_point, args)
 
     assert result.returncode == 2, result.stderr[-2000:]
     assert 'usage:' in result.stderr
@@ -960,12 +929,11 @@ def test_bad_show_minibatch_progress_value_is_a_usage_error(tmp_path, data_paths
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 @pytest.mark.parametrize('value', ['adversary_loss_train', 'ref', 'TRAIN_LOSS'])
-def test_bad_early_stopping_monitor_is_a_usage_error(tmp_path, data_paths, script_env, entry_point, value):
+def test_bad_early_stopping_monitor_is_a_usage_error(tmp_path, data_paths, reject_cli, entry_point, value):
     # Only the monitors PIANO takes: anything else (the adversary's loss included) is argparse's usage error naming the
     # flag, before any data is read
     args = script_args(PIANO_DEFAULTS_RUN, data_paths, tmp_path / 'outdir') + ['--early_stopping_monitor', value]
-    result = subprocess.run(CLI_ENTRY_POINTS[entry_point] + args, cwd=REPO_ROOT, capture_output=True, text=True,
-                            timeout=600, env=script_env)
+    result = reject_cli(entry_point, args)
 
     assert result.returncode == 2, result.stderr[-2000:]
     assert 'usage:' in result.stderr
@@ -998,7 +966,7 @@ def small_piano_args(tmp_path, *extra):
 
 @pytest.mark.parametrize('names', ['piano', 'scvi-tools'])
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
-def test_each_flag_and_its_alias_reach_the_class(tmp_path, entry_point, names):
+def test_each_flag_and_its_alias_reach_the_class(training_settings, tmp_path, entry_point, names):
     # Every setting by piano's flags, or every one by scvi-tools' alias flags: the class trains with the given values
     flag_index = 0 if names == 'piano' else 1
     flags = [arg for flag, alias, value, _ in ALIAS_FLAGS.values() for arg in ((flag, alias)[flag_index], value)]
@@ -1008,7 +976,7 @@ def test_each_flag_and_its_alias_reach_the_class(tmp_path, entry_point, names):
 
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
-def test_without_either_flag_the_modes_defaults_apply(tmp_path, entry_point):
+def test_without_either_flag_the_modes_defaults_apply(training_settings, tmp_path, entry_point):
     # Neither name given: the class's defaults, which are the mode's (min_kld_weight 0, PIANO's 'nb')
     settings = training_settings(entry_point, small_piano_args(tmp_path))
     expected = {**{name: PIANO_DEFAULTS[name] for name in ALIAS_FLAGS if name in PIANO_DEFAULTS}, 'min_kld_weight': 0.0,
@@ -1018,7 +986,7 @@ def test_without_either_flag_the_modes_defaults_apply(tmp_path, entry_point):
 
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
-def test_scvi_mode_defaults_to_zinb(tmp_path, entry_point):
+def test_scvi_mode_defaults_to_zinb(training_settings, tmp_path, entry_point):
     # As piano.model.SCVI and scvi-tools; --distribution nb or --gene_likelihood nb gives NB
     args = cli_args(tmp_path, write_small_adata(tmp_path), '--mode', 'scvi', '--memory_mode', 'CPU', '--n_top_genes',
                     '-1')
@@ -1028,11 +996,11 @@ def test_scvi_mode_defaults_to_zinb(tmp_path, entry_point):
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 @pytest.mark.parametrize('setting', list(ALIAS_FLAGS))
-def test_a_flag_and_its_alias_are_a_usage_error_before_any_file_is_read(tmp_path, entry_point, setting):
+def test_a_flag_and_its_alias_are_a_usage_error_before_any_file_is_read(reject_cli, tmp_path, entry_point, setting):
     # argparse refuses the pair (exit code 2, naming both flags) while it parses the arguments: the training file does
     # not exist, which any later error would report instead, and no output folder is made
     flag, alias, value, _ = ALIAS_FLAGS[setting]
-    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), flag, value, alias, value))
+    result = reject_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), flag, value, alias, value))
 
     assert result.returncode == 2, result.stderr[-2000:]
     assert 'usage:' in result.stderr
