@@ -381,9 +381,7 @@ def _check_checkpoint_epochs_have_outdir(outdir, checkpoint_epochs):
 
 def _check_exact_random_seed(random_seed):
     """Raise a ValueError for random_seed=None, since exact scVI mode reproduces a seeded scvi-tools run."""
-    # The model classes turn None into piano.settings.seed, but a Config built directly keeps it. Exact training would
-    # then skip the reseeding (reseed_for_training), split the cells with an unseeded generator (scvi_split) and seed
-    # the CUDA generator with None (exact_random_state), so it would match no scvi-tools run, which always has a seed
+    # A directly constructed Config can keep None. Exact scVI needs a seed for the split and CUDA generator.
     if random_seed is None:
         raise ValueError("exact=True reproduces a seeded scvi-tools run, so it needs a random_seed: give an integer "
                          "from 0 to 2**32 - 1")
