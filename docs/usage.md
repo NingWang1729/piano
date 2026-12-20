@@ -22,9 +22,9 @@ What the two classes share:
 - Each model is built when you create it, so `get_latent_representation()` works before training too. It is built
   from `piano.settings.seed`, which is read at each construction. A `random_seed=` argument takes precedence.
 - Nothing is written into the AnnData. Training writes no files unless you give `train(checkpoint_dir=...)`.
-- Unknown keywords of the constructor or of `get_latent_representation()` raise a `TypeError`. scvi-tools arguments
-  that are not supported yet, and unknown `train()` keywords, raise a `NotImplementedError` that names what to use.
-  The docstrings of each class and of its `train()` list the arguments it takes.
+- Only `max_epochs` can be positional in `train()`. For example, use `model.train(20, accelerator='cpu')`.
+  Unknown keywords in the constructor, `train()`, or `get_latent_representation()` raise `TypeError`.
+  Unsupported keys inside `plan_kwargs` raise `NotImplementedError`.
 - Arguments are checked when you give them. A value of the wrong type, or out of its range, raises a `ValueError` that
   names the argument. For example, the str 'False' is the wrong type for a True/False argument, and so is 2.0 for an
   integer.
@@ -32,8 +32,7 @@ What the two classes share:
 `piano.model.PIANO` has its own constructor options: `decoder_dropout_rate`, `adversarial`, `parameterization`,
 `sparse_continuous_covariate_keys`, `stratify_column`, and `samples_per_class`.
 
-It does not take scVI's `labels_key`, `size_factor_key`, `use_observed_lib_size`, `latent_distribution`, `exact`, or
-`dispersion`. Its `train()` takes `train_size` only as None, and does not take
+PIANO does not accept `exact` or `dispersion`. Its `train()` takes `train_size` only as None and does not take
 `early_stopping_monitor='elbo_validation'`. Its `history` is None.
 
 ## Settings and defaults
@@ -249,6 +248,8 @@ with `early_stopping_monitor`:
 - With `early_stopping=True`, training stops after `patience` (5) epochs whose loss has fallen by less than
   `min_delta` (1.0) since the last improvement. `min_delta` is in the units of the monitored loss, so set it for the
   loss you choose.
+- `early_stopping_monitor='auto'` selects the model default on each call, even after a custom monitor.
+  SCVI uses `elbo_validation` and PIANO uses `unweighted_loss_train`. Passing `None` raises an error.
 - `piano.model.PIANO` ends every `train()` on the weights of the epoch with the lowest monitored loss. This holds with
   or without early stopping, and that epoch can be earlier than the last.
 - `piano.model.SCVI` keeps the last epoch's weights, and stops on the validation ELBO. See
@@ -264,7 +265,6 @@ with `early_stopping_monitor`:
   starts. scvi-tools fails in its first training step instead.
 - `train_size=1.0` leaves no validation cells. So with `early_stopping=True` or `checkpoint_epochs`, it raises a
   `ValueError`.
-- `validation_size` takes only None, so the cells not used for training validate.
 - `piano.model.PIANO` has no split. It trains on all cells, so its `train_size` takes only None.
 
 ### Training again

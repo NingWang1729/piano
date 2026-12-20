@@ -11,6 +11,10 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ### Changed
 
+- Pass training options after `max_epochs` by name. The `train()` signature now lists all supported keywords.
+  Use `early_stopping_monitor='auto'` for the model default. Remove unused scvi-tools options from SCVI
+  construction, training, and latent inference as described in the [migration guide](docs/scvi_tools_migration.md).
+
 - Both model classes now share `train(batch_size='auto')`. Python SCVI training defaults to 512 cells
   per batch in non-exact mode (previously 128). Exact scVI on the CLI defaults to 128 (previously 512).
   These changes can affect the training split and learned weights. To reproduce an earlier run,
