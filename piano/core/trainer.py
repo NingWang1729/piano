@@ -229,8 +229,7 @@ class Trainer:
         """Train on each minibatch and return the epoch's mean losses."""
         run, plan = self.run, self.plan
         output = run.config.output
-        plan.start_epoch(epoch_idx)
-        sums = plan.new_epoch_sums()
+        sums = plan.start_epoch(epoch_idx)
         label = epoch_label(epoch_idx, run.config.training.max_epochs)
         # Each minibatch's range holds the loading of its batch (a range of its own) and its step, so a profile
         # tells loading from compute; the loop opens the ranges of the minibatch after the last, closed after it

@@ -91,7 +91,7 @@ class TrainingPlan(ABC):
         training_context: entered for the whole call
         setup: loaders and optimizer (and the plan's note of the training settings)
         for each epoch:
-            start_epoch, new_epoch_sums
+            start_epoch: return fresh loss sums for the epoch
             for each minibatch: step_weights, then the training step, then the sums' add(losses, n_cells)
             epoch_metrics: the epoch's means
             [the epoch's checkpoint, here if checkpoint_before_epoch_end]
@@ -148,12 +148,9 @@ class TrainingPlan(ABC):
     def setup(self):
         """Build the training loader and the optimizer (TrainingSetup) and put the network in training mode."""
 
-    def start_epoch(self, epoch_idx):
-        """Prepare an epoch before its first minibatch: nothing by default."""
-
     @abstractmethod
-    def new_epoch_sums(self):
-        """A new accumulator of the epoch's losses, with add(losses, n_cells) for each minibatch."""
+    def start_epoch(self, epoch_idx):
+        """Initialize the epoch and return fresh loss sums with add(losses, n_cells) for each minibatch."""
 
     @abstractmethod
     def step_weights(self, epoch_idx, batch_idx):
@@ -263,7 +260,7 @@ class PianoTrainingPlan(TrainingPlan):
         training = self.run.config.training
         return torch.optim.AdamW(self.run.network.parameters(), lr=training.lr, weight_decay=training.weight_decay)
 
-    def new_epoch_sums(self):
+    def start_epoch(self, epoch_idx):
         return PianoEpochSums(self.run.device)
 
     def step_weights(self, epoch_idx, batch_idx):
@@ -407,12 +404,10 @@ class ScviTrainingPlan(TrainingPlan):
                                 weight_decay=training.weight_decay)
 
     def start_epoch(self, epoch_idx):
-        """Set the epoch's KL weight (scvi_kl_weight), constant within the epoch."""
+        """Set the KL weight for every minibatch in this epoch and return fresh metrics."""
         training = self.run.config.training
         self._kld_weight.fill_(scvi_kl_weight(epoch_idx, training.n_annealing_epochs, training.min_kld_weight,
                                               training.max_kld_weight))
-
-    def new_epoch_sums(self):
         return ScviEpochMetrics(self.run.device)
 
     def step_weights(self, epoch_idx, batch_idx):
