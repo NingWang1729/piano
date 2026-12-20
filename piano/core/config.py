@@ -979,16 +979,11 @@ class Config:
         return Config(**{group: cls(**values[group]) for group, cls in GROUPS.items()})
 
 
-def is_setting(name):
-    """Return True if a settings group holds the setting name."""
-    return name in _GROUP_BY_SETTING
-
-
 def _group_settings(arguments, caller):
     """Group flat settings by their owner, reporting the first unknown name at the calling interface."""
     grouped = {group: {} for group in GROUPS}
     for name, value in arguments.items():
-        if not is_setting(name):
+        if name not in _GROUP_BY_SETTING:
             raise TypeError(f"{caller}() got an unexpected setting {name!r}")
         grouped[_GROUP_BY_SETTING[name]][name] = value
     return grouped
