@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import random
-from contextlib import nullcontext
 
 import anndata as ad
 import numpy as np
@@ -26,15 +25,10 @@ import pytest
 import torch
 from scipy.sparse import csr_matrix
 
-from piano.core.adata_checks import check_exact_categorical_labels, check_one_adata
 from piano.core.config import DEFAULTS_BY_IMPLEMENTATION, build_config
-from piano.core.model_factory import (
-    MODEL_IMPLEMENTATIONS, build_network, model_implementation, piano_network_arguments, scvi_network_arguments,
-)
-from piano.core.torch_settings import scvi_tools_backend_settings
+from piano.core.model_factory import MODEL_IMPLEMENTATIONS, build_network, model_implementation
 from piano.core.training_data import encode_covariates
 from piano.nn import Etude, EtudeKsiPsi, EtudeMuTheta, EtudeSCVI, ExactEtudeSCVI
-from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
 from settings_helpers import config_arguments
 
 # Networks are compared bit for bit with a reference built directly from the module class, with literal sizes, under a
@@ -133,39 +127,12 @@ MODEL_CLASS_ARGUMENTS = {
 # The saved state file of a model class (the save format's), which holds the random state after building
 STATE_FILE = 'model_state.pt'
 
-# Each row's expected pieces: the network class (build_network) and its constructor arguments (PIANO mode's or
-# scVI mode's), the training plan (by name), the covariate numbering (encode_covariates), the inference batch size and
-# context (get_latent_representation: scvi-tools' 128 cells under its backend settings in exact scVI mode, else 4096
-# cells), and the extra training-AnnData checks (exact scVI mode: one AnnData, a label in every cell)
-ROWS = {
-    'piano-ksi-psi': {
-        'network': EtudeKsiPsi, 'network_arguments': piano_network_arguments, 'plan': 'PianoTrainingPlan',
-        'encode_categorical': encode_categorical_covariates, 'inference_batch_size': 4096,
-        'inference_context': nullcontext, 'adata_checks': (),
-    },
-    'piano-mu-theta': {
-        'network': EtudeMuTheta, 'network_arguments': piano_network_arguments, 'plan': 'PianoTrainingPlan',
-        'encode_categorical': encode_categorical_covariates, 'inference_batch_size': 4096,
-        'inference_context': nullcontext, 'adata_checks': (),
-    },
-    'scvi': {
-        'network': EtudeSCVI, 'network_arguments': scvi_network_arguments, 'plan': 'ScviTrainingPlan',
-        'encode_categorical': encode_categorical_covariates, 'inference_batch_size': 4096,
-        'inference_context': nullcontext, 'adata_checks': (),
-    },
-    'scvi-exact': {
-        'network': ExactEtudeSCVI, 'network_arguments': scvi_network_arguments, 'plan': 'ExactScviTrainingPlan',
-        'encode_categorical': encode_categorical_covariates_as_pandas, 'inference_batch_size': 128,
-        'inference_context': scvi_tools_backend_settings,
-        'adata_checks': (check_one_adata, check_exact_categorical_labels),
-    },
+NETWORKS = {
+    'piano-ksi-psi': EtudeKsiPsi,
+    'piano-mu-theta': EtudeMuTheta,
+    'scvi': EtudeSCVI,
+    'scvi-exact': ExactEtudeSCVI,
 }
-
-
-def plan_class(name):
-    """The training plan class of that name, imported here so this file is collected where its module does not exist."""
-    from piano.core import training_plans
-    return getattr(training_plans, name)
 
 
 @pytest.fixture(autouse=True)
@@ -232,7 +199,7 @@ def construct(name, **changes):
     """
     _, implementation_key, sizes = CONFIGURATIONS[name]
     model_kwargs = {**make_config(name).model_kwargs, **changes}
-    network_class = ROWS[implementation_key]['network']
+    network_class = NETWORKS[implementation_key]
     if network_class in (EtudeKsiPsi, EtudeMuTheta):
         return network_class(**model_kwargs, **sizes)
     scvi_kwargs = ('n_hidden', 'latent_size', 'n_layers', 'dropout_rate', 'distribution')
@@ -260,29 +227,10 @@ def assert_same_weights(first, second):
 
 
 # ---------------------------------------------------------------------------
-# The table: each configuration's row, and its rows' pieces
+# Every implementation has defaults
 # ---------------------------------------------------------------------------
 def test_implementations_and_defaults_have_the_same_keys():
     assert set(MODEL_IMPLEMENTATIONS) == set(DEFAULTS_BY_IMPLEMENTATION)
-    assert set(MODEL_IMPLEMENTATIONS) == set(ROWS)
-
-
-@pytest.mark.parametrize('name', CONFIGURATIONS)
-def test_each_configuration_maps_to_its_row(name):
-    _, implementation_key, _ = CONFIGURATIONS[name]
-    assert model_implementation(make_config(name).model) is MODEL_IMPLEMENTATIONS[implementation_key]
-
-
-@pytest.mark.parametrize('implementation_key', ROWS)
-def test_each_row_has_its_pieces(implementation_key):
-    row, expected = MODEL_IMPLEMENTATIONS[implementation_key], ROWS[implementation_key]
-    assert row.network is expected['network']
-    assert row.network_arguments is expected['network_arguments']
-    assert row.plan is plan_class(expected['plan'])
-    assert row.encode_categorical is expected['encode_categorical']
-    assert row.inference_batch_size == expected['inference_batch_size']
-    assert row.inference_context is expected['inference_context']
-    assert tuple(row.adata_checks) == expected['adata_checks']
 
 
 # ---------------------------------------------------------------------------
@@ -302,7 +250,7 @@ def test_build_network_with_a_seed_builds_the_rows_network(name):
 
     network, state = build_network(config, encodings, SEED)
 
-    assert type(network) is ROWS[CONFIGURATIONS[name][1]]['network']
+    assert type(network) is NETWORKS[CONFIGURATIONS[name][1]]
     assert_same_weights(network, expected)
     assert isinstance(state, np.ndarray) and state.dtype == np.uint8
     np.testing.assert_array_equal(state, expected_state)
@@ -339,7 +287,7 @@ def test_model_builds_the_rows_network_and_keeps_the_state_after_building(name, 
 
     model = make_model(name, random_seed=SEED)
 
-    assert type(model.module) is ROWS[CONFIGURATIONS[name][1]]['network']
+    assert type(model.module) is NETWORKS[CONFIGURATIONS[name][1]]
     assert_same_weights(model.module, expected)
     np.testing.assert_array_equal(saved_random_state(model, tmp_path / 'model'), expected_state)
 

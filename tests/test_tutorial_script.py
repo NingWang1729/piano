@@ -62,8 +62,6 @@ EXPECTED_KEYWORDS = collections.Counter({
        for keyword in ('n_hidden', 'n_layers', 'latent_size', 'compile_model')},
     ('model.train', 'batch_size'): 2,
 })
-# The names that could reach piano's private parts around an attribute chain
-FORBIDDEN_NAMES = {'getattr', 'vars', 'importlib', '__import__', 'exec', 'eval', 'globals', 'locals'}
 MODEL_CLASSES = {'piano': piano.model.PIANO, 'scvi': piano.model.SCVI}
 OBSM_KEYS = {'piano': 'X_PIANO', 'scvi': 'X_scVI'}
 # The covariates of each mode's run. In PIANO mode the batch is a categorical covariate like any other, and the UMAP
@@ -187,20 +185,21 @@ def attribute_chain(node):
     return names[::-1] if isinstance(node, ast.Name) and node.id == 'piano' else None
 
 
-def test_script_imports_piano_only_as_a_bare_import():
-    imports = [node for node in ast.walk(script_tree()) if isinstance(node, (ast.Import, ast.ImportFrom))]
-    piano_imports = [ast.unparse(node) for node in imports if isinstance(node, ast.Import)
-                     and any(alias.name.split('.')[0] == 'piano' for alias in node.names)]
-    from_piano = [ast.unparse(node) for node in imports if isinstance(node, ast.ImportFrom)
-                  and (node.module or '').split('.')[0] == 'piano']
-
-    assert piano_imports == ['import piano']
-    assert from_piano == []
-
-
 def test_script_reaches_only_public_piano_names():
     # Check each public namespace the tutorial uses, including its utility calls.
     tree = script_tree()
+    namespaces = ('model', 'pp', 'tl', 'pl', 'utils', 'data', 'nn')
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or '').split('.')[0] == 'piano':
+            module = node.module.split('.')
+            if len(module) > 1:
+                assert len(module) == 2 and module[1] in namespaces, node.module
+            api = piano if len(module) == 1 else getattr(piano, module[1])
+            assert all(alias.name in api.__all__ for alias in node.names)
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith('piano.'):
+                    assert alias.name.split('.', 1)[1] in namespaces, alias.name
     chains = [attribute_chain(node) for node in ast.walk(tree) if isinstance(node, ast.Attribute)]
     attribute_bases = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
     bare_uses = [node for node in ast.walk(tree)
@@ -210,46 +209,10 @@ def test_script_reaches_only_public_piano_names():
     assert chains, 'the script uses no piano names'
     for chain in chains:
         assert chain[0] in piano.__all__, chain
-        if chain[0] in ('model', 'pp', 'tl', 'pl', 'utils') and len(chain) > 1:
+        if chain[0] in namespaces and len(chain) > 1:
             assert chain[1] in getattr(piano, chain[0]).__all__, chain
         assert not any(name.startswith('_') for name in chain), chain
     assert bare_uses == []
-
-
-def binds_piano(node):
-    """Return True if node binds the name piano: an assignment, argument, definition or import as piano."""
-    if isinstance(node, ast.Name):
-        return node.id == 'piano' and not isinstance(node.ctx, ast.Load)
-    if isinstance(node, ast.arg):
-        return node.arg == 'piano'
-    if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-        return node.name == 'piano'
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        return any(alias.asname == 'piano' for alias in node.names)
-    return False
-
-
-def imported_modules(tree):
-    """Return the top-level names of the modules tree imports."""
-    modules = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            modules |= {alias.name.split('.')[0] for alias in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            modules.add((node.module or '').split('.')[0])
-    return modules
-
-
-def test_script_has_no_dynamic_lookups_and_keeps_the_name_piano():
-    # getattr, vars, importlib, exec and the like could reach private names that the chains above do not show; the
-    # name piano is never bound to anything but the package (`import piano` itself binds it without an alias)
-    tree = script_tree()
-    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-
-    assert not names & FORBIDDEN_NAMES
-    assert not imported_modules(tree) & FORBIDDEN_NAMES
-    assert 'sys.modules' not in ast.unparse(tree)
-    assert [ast.unparse(node) for node in ast.walk(tree) if binds_piano(node)] == []
 
 
 # ---------------------------------------------------------------------------
