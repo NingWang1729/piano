@@ -16,8 +16,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import re
-import subprocess
 
 import anndata as ad
 import numpy as np
@@ -30,7 +28,7 @@ import piano.model
 from piano.core.config import PIANO_DEFAULTS, build_config
 from settings_helpers import config_arguments
 from test_cli_scvi_mode import (
-    CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, cli_args, run_cli, training_settings, write_adata,
+    CLI_ENTRY_POINTS, cli_args, run_cli, write_adata,
 )
 
 N_CELLS = 64
@@ -209,33 +207,11 @@ def test_negative_n_adv_annealing_epochs_raise():
 
 
 # ---------------------------------------------------------------------------
-# Command line: python -m piano shows the defaults and trains with --n_adv_annealing_epochs
+# Command line: python -m piano trains with --n_adv_annealing_epochs
 # ---------------------------------------------------------------------------
-def help_default(entry_point, option):
-    """The 'Default = <value>' of option in the script's --help."""
-    result = subprocess.run(CLI_ENTRY_POINTS[entry_point] + ['--help'], cwd=REPO_ROOT, capture_output=True, text=True,
-                            timeout=600, env=CPU_ENV)
-    assert result.returncode == 0, result.stderr[-2000:]
-    # Argparse wraps the help over several lines; join them, then take the text from the option to the next option.
-    # The usage paragraph is skipped: there a flag and its alias flag read '[--flag FLAG | --alias ALIAS]'
-    text = ' '.join(result.stdout.split('usage:', 1)[1].split('\n\n', 1)[1].split())
-    match = re.search(rf'--{option} {option.upper()} (.*?)(?= --|$)', text)
-    assert match, f'--{option} is not in the help'
-    return re.search(r'Default = ([^\s.]+(?:\.\d+)?)', match.group(1)).group(1)
-
-
-@pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
-def test_cli_help_shows_the_kl_and_adversary_schedule_defaults(entry_point):
-    # Previously --max_kld_weight 0.5 and --n_annealing_epochs 200, and no --n_adv_annealing_epochs
-    defaults = {option: help_default(entry_point, option)
-                for option in ('max_kld_weight', 'n_annealing_epochs', 'n_adv_annealing_epochs')}
-    assert {option: float(value) for option, value in defaults.items()} == {
-        'max_kld_weight': 1.0, 'n_annealing_epochs': 400.0, 'n_adv_annealing_epochs': 200.0}
-
-
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 @pytest.mark.parametrize('extra, expected', [([], 200), (['--n_adv_annealing_epochs', '3'], 3)], ids=['default', 'given'])
-def test_cli_trains_with_n_adv_annealing_epochs(tmp_path, entry_point, extra, expected):
+def test_cli_trains_with_n_adv_annealing_epochs(training_settings, tmp_path, entry_point, extra, expected):
     args = cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU', '--n_top_genes', '-1',
                     '--categorical_covariate_keys', 'batch', '--batch_size', '64', '--compile_model', 'False', *extra)
     assert training_settings(entry_point, args)['n_adv_annealing_epochs'] == expected

@@ -260,11 +260,11 @@ def test_sparse_covariate_pair_listed_twice_raises_naming_it():
     (['--categorical_covariate_keys', 'batch', 'batch'], "--categorical_covariate_keys.*'batch'"),
     (['--continuous_covariate_keys', 'depth', 'depth'], "--continuous_covariate_keys.*'depth'"),
 ])
-def test_script_with_a_covariate_key_listed_twice_stops_before_reading_data(tmp_path, entry_point, flags, message):
+def test_script_with_a_covariate_key_listed_twice_stops_before_reading_data(reject_cli, tmp_path, entry_point, flags, message):
     # The data file does not exist: the flag's usage error (exit code 2) comes before any data are read
-    from test_cli_scvi_mode import cli_args, run_cli
+    from test_cli_scvi_mode import cli_args
 
-    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
+    result = reject_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
     assert result.returncode == 2
     assert re.search(message, result.stderr), result.stderr[-2000:]
 
@@ -301,11 +301,11 @@ def test_sparse_value_column_among_categorical_covariates_raises_naming_it():
     # cli_args gives --batch_key batch
     (['--continuous_covariate_keys', 'batch'], r"--batch_key\b.*--continuous_covariate_keys\b.*'batch'"),
 ])
-def test_script_with_a_column_given_as_both_kinds_stops_before_reading_data(tmp_path, flags, message):
+def test_script_with_a_column_given_as_both_kinds_stops_before_reading_data(reject_cli, tmp_path, flags, message):
     # The data file does not exist: the flags' usage error (exit code 2) comes before any data are read
-    from test_cli_scvi_mode import cli_args, run_cli
+    from test_cli_scvi_mode import cli_args
 
-    result = run_cli('piano', cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
+    result = reject_cli('piano', cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
     assert result.returncode == 2
     assert re.search(message, result.stderr), result.stderr[-2000:]
 
@@ -581,11 +581,11 @@ def test_script_with_a_negative_learning_rate_stops_before_training(tmp_path, en
     (['--n_latent', '0'], '--n_latent must be at least 1'),
     (['--lr', 'nan'], '--lr must be a finite number above 0'),
 ])
-def test_script_with_a_number_flag_out_of_range_stops_before_reading_data(tmp_path, entry_point, flags, message):
+def test_script_with_a_number_flag_out_of_range_stops_before_reading_data(reject_cli, tmp_path, entry_point, flags, message):
     # The data file does not exist: the flag's usage error (exit code 2) comes before any data are read
-    from test_cli_scvi_mode import cli_args, run_cli
+    from test_cli_scvi_mode import cli_args
 
-    result = run_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
+    result = reject_cli(entry_point, cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *flags))
     assert result.returncode == 2
     assert re.search(message, result.stderr), result.stderr[-2000:]
 

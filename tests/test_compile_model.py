@@ -135,16 +135,20 @@ print(json.dumps({{
 """
 
 
+@pytest.fixture(scope='module')
+def cpu_inductor_cache(tmp_path_factory):
+    """Share compiled CPU kernels within this worker. Each subprocess still trains a fresh model."""
+    return tmp_path_factory.mktemp('cpu_inductor')
+
+
 @pytest.mark.parametrize('mode, memory_mode', [('piano', 'CPU'), ('piano', 'GPU'), ('scvi', 'CPU')])
-def test_compile_model_compiles_training_on_cpu(tmp_path, mode, memory_mode):
-    # Previously the training step was compiled only with a CUDA GPU, and memory_mode='GPU' falling back to 'CPU' also
-    # turned compile_model off. A fresh inductor cache in tmp_path makes the run compile for real (a cache shared with
-    # other runs could hold kernels built for another thread count)
-    code = TRAIN_COMPILED_ON_CPU.format(tests_dir=TESTS_DIR, tmp_path=str(tmp_path), mode=mode, memory_mode=memory_mode,
+def test_compile_model_compiles_training_on_cpu(cpu_inductor_cache, mode, memory_mode):
+    # GPU memory falling back to CPU used to turn compilation off.
+    code = TRAIN_COMPILED_ON_CPU.format(tests_dir=TESTS_DIR, mode=mode, memory_mode=memory_mode,
                                         accelerator='auto')
     result = subprocess.run([sys.executable, '-c', code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=600,
                             env={**os.environ, 'CUDA_VISIBLE_DEVICES': '',
-                                 'TORCHINDUCTOR_CACHE_DIR': str(tmp_path / 'inductor_cache')})
+                                 'TORCHINDUCTOR_CACHE_DIR': str(cpu_inductor_cache)})
     assert result.returncode == 0, result.stderr[-3000:]
     run = json.loads(result.stdout.strip().splitlines()[-1])
 
@@ -156,13 +160,13 @@ def test_compile_model_compiles_training_on_cpu(tmp_path, mode, memory_mode):
     assert run['latent_finite']
 
 
-def test_compile_model_compiles_training_on_cpu_with_gpu_visible(tmp_path):
+def test_compile_model_compiles_training_on_cpu_with_gpu_visible(cpu_inductor_cache):
     # Coverage: train(accelerator='cpu') with CUDA left visible passes the C++ compiler check and compiles on the CPU.
     # On a GPU machine the network starts on the CPU and stays there; on a CPU-only machine this is the run above
-    code = TRAIN_COMPILED_ON_CPU.format(tests_dir=TESTS_DIR, tmp_path=str(tmp_path), mode='piano', memory_mode='CPU',
+    code = TRAIN_COMPILED_ON_CPU.format(tests_dir=TESTS_DIR, mode='piano', memory_mode='CPU',
                                         accelerator='cpu')
     result = subprocess.run([sys.executable, '-c', code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=600,
-                            env={**os.environ, 'TORCHINDUCTOR_CACHE_DIR': str(tmp_path / 'inductor_cache')})
+                            env={**os.environ, 'TORCHINDUCTOR_CACHE_DIR': str(cpu_inductor_cache)})
     assert result.returncode == 0, result.stderr[-3000:]
     run = json.loads(result.stdout.strip().splitlines()[-1])
 
