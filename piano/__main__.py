@@ -276,14 +276,6 @@ def get_usable_memory_mode(memory_mode):
     return fallback
 
 
-def save_model(model, outdir):
-    """
-    Save the trained model to outdir/model.
-
-    Load it with piano.model.PIANO.load or SCVI.load.
-    """
-    model.save(f'{outdir}/model', overwrite=True)
-
 def store_embedding_umap(adata, rep_key, neighbors, umap, random_state):
     """Store the representation's UMAP in adata.obsm, removing temporary graph entries from adata."""
     n_neighbors = 15  # Scanpy's default neighborhood size
@@ -388,7 +380,7 @@ def main(args):
         accelerator = 'auto' if torch.cuda.is_available() else 'cpu'
         # The checkpoint files go to outdir/checkpoints, as before
         model.train(**get_train_kwargs(args), accelerator=accelerator, checkpoint_dir=f'{outdir}/checkpoints')
-    save_model(model, outdir)
+    model.save(f'{outdir}/model', overwrite=True)
     # The model classes leave numpy's global generator as it was, unseeded; seeded here, the plots below (which shuffle
     # the points with it) are reproducible for a --random_seed
     np.random.seed(args.random_seed)
