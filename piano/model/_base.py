@@ -540,7 +540,7 @@ class _BaseModel:
                                       f"stopping monitors {self._early_stopping_monitor!r}")
 
     def get_latent_representation(self, adata=None, indices=None, *, mc_samples=0, batch_size=None,
-                                  return_dist=False, dataloader=None, memory_mode=None):
+                                  memory_mode=None):
         """
         Return the latent representation of the training cells or of adata, a float32 array with one row per cell.
 
@@ -554,8 +554,6 @@ class _BaseModel:
             about mc_samples x batch_size x n_latent x 4 bytes, so lower batch_size for many draws.
         :param batch_size: Cells per minibatch, an integer of at least 1; None: the mode's default (SCVI: 128 with
             exact=True, as scvi-tools, else 4096).
-        :param return_dist: Only False (the posterior's parameters are not returned yet).
-        :param dataloader: Only None.
         :param memory_mode: Where this call reads its cells from (see piano.core.devices), case-insensitive; None
             (default): the model's memory mode. Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to 'CPU' and
             'SparseCPU' with a warning, as at construction. 'backed' needs a backed adata (or backed training AnnDatas
@@ -563,12 +561,7 @@ class _BaseModel:
             extension.
         """
         validate_integer('batch_size', batch_size, 1, allow_none=True)
-        validate_bool('return_dist', return_dist)
-        if return_dist:
-            raise NotImplementedError("return_dist=True is not supported yet: leave return_dist=False")
         check_mc_samples(mc_samples)
-        if dataloader is not None:
-            raise NotImplementedError("dataloader is not supported: pass adata (and indices) instead")
         if adata is None:
             self._check_has_adata('get the latent representation of its cells',
                                   'pass adata, or load the model with load(dir_path, adata=...)')

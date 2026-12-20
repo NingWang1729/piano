@@ -54,9 +54,7 @@ class PIANO(_BaseModel):
     """
     PIANO's own model in the API of piano.model.SCVI (scvi-tools' model classes), with setup_anndata's arguments in the
     constructor. Scripts written for piano.model.SCVI that use the keys both classes share run with this class by
-    changing its name; scVI-only arguments (labels_key, size_factor_key, use_observed_lib_size, latent_distribution,
-    exact, dispersion, and train's train_size other than None and early_stopping_monitor='elbo_validation') are not
-    accepted:
+    changing its name. PIANO does not accept exact, dispersion, a training fraction, or a validation monitor.
 
         piano.settings.seed = 0
         model = piano.model.PIANO(adata, layer='counts', categorical_covariate_keys=['batch', 'donor'])

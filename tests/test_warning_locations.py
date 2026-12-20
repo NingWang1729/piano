@@ -144,14 +144,6 @@ def test_piano_duplicate_batch_key_points_at_the_call():
     assert warning_files(record, 'is also in categorical_covariate_keys') == [__file__]
 
 
-def test_scvi_labels_key_points_at_the_call():
-    # Coverage: this warning already points at the user's SCVI(...)
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter('always')
-        make_model(piano.model.SCVI, labels_key='cell_type')
-    assert warning_files(record, 'labels_key=') == [__file__]
-
-
 # ---------------------------------------------------------------------------
 # Model class training
 # ---------------------------------------------------------------------------

@@ -69,7 +69,7 @@ def _check_one_name_per_setting(given, aliases):
         if alias in given and name in given:
             raise TypeError(f"pass {name} or its alias {alias}, not both")
 
-def resolve_constructor_settings(arguments, defaults, *, exclude):
+def resolve_constructor_settings(arguments, defaults, *, exclude=()):
     """
     Return model settings by field name, preserving the original arguments for save().
 
