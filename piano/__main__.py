@@ -371,21 +371,17 @@ def main(args):
             del gene_set_genes
         with time_code("Loading validation data"):
             print("Warning: Validation data using metadata from training data for highly variable genes")
-            same_valid_data_as_first_train_data, same_valid_data_as_full_train_data = False, False
-            # Without --adata_valid, validate on the first training file, which then is not read a second time
-            valid_path = args.adata_train_list[0] if args.adata_valid is None else args.adata_valid
-            if valid_path == args.adata_train_list[0]:
-                same_valid_data_as_first_train_data = True
-                if len(args.adata_train_list) == 1:
+            use_first_train = args.adata_valid is None or args.adata_valid == args.adata_train_list[0]
+            if use_first_train:
+                adata_valid = adata_train_list[0]
+                if len(adata_train_list) == 1:
                     print("  - Using same validation data as training data")
-                    same_valid_data_as_full_train_data = True
                 else:
                     print("  - Using same validation data as first training data")
-            if same_valid_data_as_first_train_data:
-                adata_valid = adata_train_list[0]  # Reference to the first training adata
             else:
-                adata_valid = read_adata(valid_path)  # Different dataset
-                adata_valid.var['highly_variable'] = adata_train_list[0].var['highly_variable']  # Delay subsetting to HVGs until after initial PCA plots, which use the full transcriptome
+                adata_valid = read_adata(args.adata_valid)
+                # Keep all genes for the optional PCA before subsetting.
+                adata_valid.var['highly_variable'] = adata_train_list[0].var['highly_variable']
 
     if args.plot_unintegrated:
         with time_code('Original data: PCA & UMAP'):
@@ -401,7 +397,7 @@ def main(args):
     with time_code('Subset data to training genes'):
         # The model trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
         adata_train_list = [_[:, var_names].copy() for _ in adata_train_list]
-        if same_valid_data_as_first_train_data:
+        if use_first_train:
             adata_valid = adata_train_list[0]  # Reference to the first training adata
         else:
             adata_valid = adata_valid[:, adata_valid.var['highly_variable']].copy()
@@ -419,9 +415,11 @@ def main(args):
     # the points with it) are reproducible for a --random_seed
     np.random.seed(args.random_seed)
 
+    # None reuses every training cell. The first file alone is a query when there are several files.
+    inference_data = None if use_first_train and len(adata_train_list) == 1 else adata_valid
     with time_code('Validating PIANO model'):
         with time_code('Sample latent representation'):
-            adata_valid.obsm['X__Original__PIANO'] = model.get_latent_representation(None if same_valid_data_as_full_train_data else adata_valid)
+            adata_valid.obsm['X__Original__PIANO'] = model.get_latent_representation(inference_data)
         visualize_embedding(adata_valid, 'X__Original__PIANO', compute_neighbors, compute_umap,
                             random_state, umap_labels, outdir, time_umap=True)
 
@@ -431,7 +429,7 @@ def main(args):
                 # The batch is a categorical covariate of the model too, so its latents read it
                 batch_keys = [] if batch_key is None else [batch_key]
                 adata_cf = ad.AnnData(
-                    X=model.get_counterfactuals(None if same_valid_data_as_full_train_data else adata_valid),
+                    X=model.get_counterfactuals(inference_data),
                     obs=adata_valid.obs[np.unique(batch_keys + args.categorical_covariate_keys + args.continuous_covariate_keys + umap_labels)].copy(),  # Copy only unique, relevant columns for dataloader and umap plotting; the .copy() is probably not necessary
                     var=pd.DataFrame(index=adata_valid.var_names.copy()),  # Do not modify reference to .var; the .copy() is probably not necessary
                 )
