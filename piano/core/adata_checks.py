@@ -568,11 +568,15 @@ def class_sizes(adatas, stratify_column):
 # ---------------------------------------------------------------------------
 def check_settings_fit_cells(config, n_cells, sizes):
     """
-    Raise if the training settings of config do not fit n_cells training cells: an epoch without minibatches, a last
+    Raise if the training settings of config do not fit n_cells training cells: an epoch without minibatches, a
     training minibatch of 1 cell, or, in scVI mode, no validation cells for early_stopping and checkpoint_epochs to
     score. sizes, the class sizes ({label: number of cells}, from class_sizes), is read only with stratified sampling
     (samples_per_class), so it may be None otherwise.
     """
+    if config.training.batch_size == 1:
+        raise ValueError("batch_size=1 gives only single-cell batches, which batch normalization cannot train on. "
+                         "Set batch_size to at least 2.")
+
     _check_epoch_has_batches(config, n_cells, sizes)
     if config.model.mode == 'scvi':
         _check_last_training_batch(config, n_cells)

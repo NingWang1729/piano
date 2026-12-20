@@ -272,7 +272,7 @@ class _BaseModel:
         :param devices: 'auto' or 1 (one device, as in scvi-tools: the current GPU), or [i] for GPU i. Several devices
             (an integer above 1, -1, a longer list) raise NotImplementedError; 0 and other values a ValueError.
         :param batch_size: Cells per training minibatch. 'auto' uses 512 for PIANO and SCVI, or 128 for
-            SCVI with exact=True. Pass a positive integer to override this for one call. None is invalid.
+            SCVI with exact=True. Pass an integer of at least 2 to override this for one call. None is invalid.
             If dropping the last incomplete minibatch would leave no training batches, lower batch_size or
             pass drop_last=False.
         :param early_stopping: Stop after patience epochs without an improvement of at least min_delta.
