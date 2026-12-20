@@ -203,7 +203,7 @@ def prepare_save_folder(dir_path, prefix, names, overwrite):
 
     # Files in the way: save beside dir_path. overwrite=True would have saved in place only if every blocking file is
     # an earlier save's, so the hint says so only then
-    overwrite_would_replace = not overwrite and not get_blocking_file_names(dir_path, names, earlier_names)
+    overwrite_would_replace = not overwrite and all(name in earlier_names for name in blocking_names)
     hint = ("Pass overwrite=True to replace the earlier save" if overwrite_would_replace else
             "overwrite=True replaces only files that an earlier save there wrote")
     beside = make_folder_beside(dir_path)

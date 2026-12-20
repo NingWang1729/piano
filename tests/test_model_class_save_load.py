@@ -860,6 +860,26 @@ def test_loaded_model_splits_by_its_own_train_size(tmp_path):
 # ---------------------------------------------------------------------------
 # Saving where a save exists: without overwrite, a new save beside it; with overwrite=True, in place
 # ---------------------------------------------------------------------------
+def test_overwrite_hint_accounts_for_user_files_even_if_they_disappear(tmp_path, monkeypatch):
+    model = make_model('SCVI', make_adata())
+    folder = tmp_path / 'model'
+    model.save(str(folder))
+    user_file = folder / 'adata.h5ad'
+    user_file.write_text('user data')
+    find_files = piano.model._files.get_blocking_file_names
+
+    def remove_user_file_after_detection(*args):
+        names = find_files(*args)
+        if user_file.name in names:
+            user_file.unlink()
+        return names
+
+    monkeypatch.setattr(piano.model._files, 'get_blocking_file_names', remove_user_file_after_detection)
+    with pytest.warns(UserWarning, match='adata.h5ad') as record:
+        model.save(str(folder), save_anndata=True)
+
+    assert not any('Pass overwrite=True' in str(warning.message) for warning in record)
+
 @pytest.mark.parametrize('class_name', CLASSES)
 def test_save_where_a_save_exists_writes_a_new_save_beside_it(tmp_path, monkeypatch, class_name):
     # Unlike scvi-tools, which raises: the first save stays as it was, and the new save goes to a new folder next to
@@ -881,6 +901,7 @@ def test_save_where_a_save_exists_writes_a_new_save_beside_it(tmp_path, monkeypa
     new_save = tmp_path / 'runs' / new_entries.pop()
     assert set(os.listdir(tmp_path)) == {'cwd', 'runs'} and os.listdir(tmp_path / 'cwd') == []
     assert any(new_save.name in str(warning.message) for warning in record)
+    assert any('Pass overwrite=True' in str(warning.message) for warning in record)
     # save() returns the folder it saved to
     assert os.path.samefile(returned, new_save)
 
