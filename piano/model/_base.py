@@ -402,14 +402,12 @@ class _BaseModel:
         if 'early_stopping_monitor' in trainer_kwargs:
             self._check_early_stopping_monitor(trainer_kwargs['early_stopping_monitor'])
 
-        # Only stopping options treat None as omitted, by either spelling.
-        trainer = {'patience': patience, 'min_delta': min_delta, **trainer_kwargs}
-        trainer = {name: value for name, value in trainer.items()
-                   if value is not None or name == 'early_stopping_monitor'}
         if is_auto(batch_size):
             batch_size = self._training_defaults['batch_size']
         settings = _arguments.resolve_training_settings(
-            max_epochs, batch_size, early_stopping, checkpoint_dir, plan_kwargs, trainer)
+            batch_size=batch_size, early_stopping=early_stopping, checkpoint_dir=checkpoint_dir,
+            max_epochs=max_epochs, **plan_kwargs, patience=patience, min_delta=min_delta, **trainer_kwargs,
+        )
         _arguments.validate_checkpoint_epochs_have_dir(checkpoint_dir, checkpoint_epochs)
 
         changes = {
