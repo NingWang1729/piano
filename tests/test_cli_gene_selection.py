@@ -164,8 +164,7 @@ def test_gene_set_with_n_top_genes_selects_hvgs_within_set(tmp_path, entry_point
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_gene_set_matched_by_name_in_files_with_other_gene_orders(tmp_path, entry_point):
     # A second training file and a separate validation file with their genes in other orders than the first file's:
-    # each file's highly_variable mask is matched by gene name, and every training file gets the genes in the first
-    # file's order (before, each training file kept its own gene order)
+    # both training and validation must follow the first file's order.
     first_path = write_adata(tmp_path, n_genes=N_GENES)
     second_path = write_with_genes_shuffled(tmp_path, 'second', seed=1)
     valid_path = write_with_genes_shuffled(tmp_path, 'valid', seed=2)
@@ -173,7 +172,25 @@ def test_gene_set_matched_by_name_in_files_with_other_gene_orders(tmp_path, entr
                               write_gene_set(tmp_path, GENE_SET))
     genes, valid_genes, _ = genes_given_to_model(entry_point, args)
     assert genes == [in_adata_order(ad.read_h5ad(first_path).var_names, GENE_SET)] * 2
-    assert valid_genes == in_adata_order(ad.read_h5ad(valid_path).var_names, GENE_SET)
+    assert valid_genes == genes[0]
+
+
+def test_validation_with_extra_genes_uses_training_order(tmp_path):
+    first = write_adata(tmp_path, n_genes=N_GENES - 1)
+    valid = write_with_genes_shuffled(tmp_path, 'valid', seed=2)
+    args = several_files_args(tmp_path, [first], valid, '--n_top_genes', '-1')
+    _, valid_genes, _ = genes_given_to_model('piano', args)
+    assert valid_genes == list(ad.read_h5ad(first).var_names)
+
+
+def test_missing_validation_gene_fails_before_training(tmp_path):
+    train = write_with_genes_shuffled(tmp_path, 'train', seed=1)
+    valid = write_adata(tmp_path, n_genes=N_GENES - 1)
+    args = several_files_args(tmp_path, [train], valid, '--n_top_genes', '-1')
+    result = run_until_model('piano', args)
+    assert result.returncode != 0
+    assert 'missing' in result.stderr and f'gene_{N_GENES - 1}' in result.stderr
+    assert 'Training PIANO model' not in result.stdout
 
 
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)

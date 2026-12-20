@@ -174,7 +174,9 @@ def test_incompatible_mode_arguments_fail_before_loading(reject_cli, tmp_path, e
     (['--batch_size', 'auto'], r"argument --batch_size: invalid int value: 'auto'"),
     (['--mode', 'foo'], r"argument --mode: invalid choice: 'foo'"),
     (['--exact', 'yes'], r"argument --exact: invalid choice: 'yes'"),
-], ids=['batch_size_auto', 'unknown_mode', 'exact_not_true_or_false'])
+    *[([flag, 'true'], f"argument {flag}: invalid choice: 'true'")
+      for flag in ('--early_stopping', '--compile_model', '--deterministic', '--adversarial')],
+])
 def test_invalid_flags_fail_when_parsed(reject_cli, tmp_path, extra, expected_error):
     result = reject_cli('piano', cli_args(tmp_path, str(tmp_path / 'missing.h5ad'), *extra))
     assert result.returncode == 2, result.stderr[-2000:]

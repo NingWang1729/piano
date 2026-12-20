@@ -16,6 +16,7 @@ from piano.model import PIANO, SCVI
 from piano import pl, pp, tl
 from piano.utils import read_gene_set_genes, time_code
 from piano.utils.io import read_adata
+from piano.core.adata_checks import _check_query_has_model_genes
 from piano.core.config import (
     EARLY_STOPPING_MONITORS, MEMORY_MODE_BY_NAME, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,
     is_number, validate_setting,
@@ -335,7 +336,6 @@ def main(args):
                 _.var['highly_variable'] = np.isin(_.var_names, var_names)
             del gene_set_genes
         with time_code("Loading validation data"):
-            print("Warning: Validation data using metadata from training data for highly variable genes")
             use_first_train = args.adata_valid is None or args.adata_valid == args.adata_train_list[0]
             if use_first_train:
                 adata_valid = adata_train_list[0]
@@ -345,15 +345,16 @@ def main(args):
                     print("  - Using same validation data as first training data")
             else:
                 adata_valid = read_adata(args.adata_valid)
-                # Keep all genes for the optional PCA before subsetting.
-                adata_valid.var['highly_variable'] = adata_train_list[0].var['highly_variable']
+                if not adata_valid.var_names.is_unique:
+                    raise ValueError("--adata_valid needs unique gene names. Resolve duplicates in var_names first.")
+                _check_query_has_model_genes(adata_valid, var_names)
 
     if args.plot_unintegrated:
         with time_code('Original data: PCA & UMAP'):
             adata_norm = adata_valid.copy()  # Avoid modifying original data
             sc.pp.normalize_total(adata_norm, target_sum=1e4)
             sc.pp.log1p(adata_norm)
-            adata_norm = adata_norm[:, adata_norm.var['highly_variable']].copy()  # Subset to save memory
+            adata_norm = adata_norm[:, var_names].copy()  # Normalize over all genes before selecting training genes.
             sc.pp.pca(adata_norm, n_comps=n_pcs_pca, use_highly_variable=False)  # Avoid using hvg mask
             adata_valid.obsm['X__Original__PCA'] = adata_norm.obsm['X_pca']; del adata_norm
             visualize_embedding(adata_valid, 'X__Original__PCA', compute_neighbors, compute_umap,
@@ -365,7 +366,8 @@ def main(args):
         if use_first_train:
             adata_valid = adata_train_list[0]  # Reference to the first training adata
         else:
-            adata_valid = adata_valid[:, adata_valid.var['highly_variable']].copy()
+            adata_valid = adata_valid[:, var_names].copy()
+            adata_valid.var['highly_variable'] = True
 
     with time_code('Training PIANO model'):
         # piano.model.PIANO in PIANO mode, piano.model.SCVI in scVI mode; settings not given take the CLI's mode defaults
@@ -484,7 +486,7 @@ if __name__ == '__main__':
     parser.add_argument("--n_adv_annealing_epochs", type=int, default=None, help=f"Number of epochs over which the ADV weight warms up from its min to its max. Default = {PIANO_DEFAULTS['n_adv_annealing_epochs']} (scVI mode has no adversary: an error if given)")
     parser.add_argument("--lr", type=float, default=None, help=f"Learning rate. Default = {PIANO_DEFAULTS['lr']} (scVI mode: {SCVI_DEFAULTS['lr']})")
     parser.add_argument("--weight_decay", type=float, default=None, help=f"Weight decay. Default = {PIANO_DEFAULTS['weight_decay']} (scVI mode: {SCVI_DEFAULTS['weight_decay']})")
-    parser.add_argument("--early_stopping", type=str, default=None, help=f"Use early stopping (True/False). Default = {PIANO_DEFAULTS['early_stopping']} (scVI mode: {SCVI_DEFAULTS['early_stopping']})")
+    parser.add_argument("--early_stopping", type=str, choices=['True', 'False'], default=None, help=f"Use early stopping (True/False). Default = {PIANO_DEFAULTS['early_stopping']} (scVI mode: {SCVI_DEFAULTS['early_stopping']})")
     flag_or_alias = parser.add_mutually_exclusive_group()
     flag_or_alias.add_argument("--min_delta", type=float, default=None, help=f"Minimum improvement over previous early stopping improvement. Default = {PIANO_DEFAULTS['min_delta']} (scVI mode: {SCVI_DEFAULTS['min_delta']})")
     flag_or_alias.add_argument("--early_stopping_min_delta", type=float, default=None, help="scvi-tools' name of --min_delta, an alias (not with --min_delta)")
@@ -495,11 +497,11 @@ if __name__ == '__main__':
     parser.add_argument("--checkpoint_epochs", type=int, nargs='+', default=None, help="Save the weights after exactly these numbers of trained epochs (e.g. 50 100) to checkpoints/model_epochs=<N>.pt, and the best epoch's to checkpoints/model_best.pt. The last epoch's weights are always saved to checkpoints/model_last.pt. Default = None")
     parser.add_argument("--show_minibatch_progress", type=str, choices=['True', 'False'], default='False', help="Show a progress bar over each epoch's minibatches, on stderr (True/False); each epoch's losses are printed on one line either way. Default = False")
 
-    parser.add_argument("--adversarial", type=str, default=None, help=f"Use adversarial training (True/False). Default = {PIANO_DEFAULTS['adversarial']} (scVI mode: {SCVI_DEFAULTS['adversarial']}, which has no adversary)")
-    parser.add_argument("--deterministic", type=str, default='False',
+    parser.add_argument("--adversarial", type=str, choices=['True', 'False'], default=None, help=f"Use adversarial training (True/False). Default = {PIANO_DEFAULTS['adversarial']} (scVI mode: {SCVI_DEFAULTS['adversarial']}, which has no adversary)")
+    parser.add_argument("--deterministic", type=str, choices=['True', 'False'], default='False',
                         help="Use deterministic training (True/False). Off by default: deterministic algorithms can "
                              "make training slightly slower, mostly on a GPU without compiling.")
-    parser.add_argument("--compile_model", type=str, default=None, help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True (False with --exact True)")
+    parser.add_argument("--compile_model", type=str, choices=['True', 'False'], default=None, help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True (False with --exact True)")
 
     # Validation parameters
     parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking (which needs it), and the model's batch: with --mode piano the first categorical covariate (listing it in --categorical_covariate_keys too is fine), with --mode scvi the scVI batch (without it, all cells are one batch)")
