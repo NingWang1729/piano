@@ -147,6 +147,8 @@ The run folder is `<outdir>/piano/piano_v<version>/`. It holds:
 
 Three flags are required: `--adata_train_list`, `--outdir`, and `--umap_labels`. A run without one of them is a usage
 error, before any data are read. `--adata_valid` is optional, and defaults to the first training file.
+A separate validation file must have unique gene names and contain every selected training gene.
+The CLI accepts extra genes and puts the selected genes in training order before inference.
 
 `python -m piano --help` lists the defaults. In the tables, "both" means both modes. "PIANO" marks the PIANO-only
 flags, which are a usage error in scVI mode when given away from their defaults.

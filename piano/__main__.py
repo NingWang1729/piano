@@ -16,6 +16,7 @@ from piano.model import PIANO, SCVI
 from piano import pl, pp, tl
 from piano.utils import read_gene_set_genes, time_code
 from piano.utils.io import read_adata
+from piano.core.adata_checks import _check_query_has_model_genes
 from piano.core.config import (
     EARLY_STOPPING_MONITORS, MEMORY_MODE_BY_NAME, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,
     is_number, validate_setting,
@@ -335,7 +336,6 @@ def main(args):
                 _.var['highly_variable'] = np.isin(_.var_names, var_names)
             del gene_set_genes
         with time_code("Loading validation data"):
-            print("Warning: Validation data using metadata from training data for highly variable genes")
             use_first_train = args.adata_valid is None or args.adata_valid == args.adata_train_list[0]
             if use_first_train:
                 adata_valid = adata_train_list[0]
@@ -345,15 +345,16 @@ def main(args):
                     print("  - Using same validation data as first training data")
             else:
                 adata_valid = read_adata(args.adata_valid)
-                # Keep all genes for the optional PCA before subsetting.
-                adata_valid.var['highly_variable'] = adata_train_list[0].var['highly_variable']
+                if not adata_valid.var_names.is_unique:
+                    raise ValueError("--adata_valid needs unique gene names. Resolve duplicates in var_names first.")
+                _check_query_has_model_genes(adata_valid, var_names)
 
     if args.plot_unintegrated:
         with time_code('Original data: PCA & UMAP'):
             adata_norm = adata_valid.copy()  # Avoid modifying original data
             sc.pp.normalize_total(adata_norm, target_sum=1e4)
             sc.pp.log1p(adata_norm)
-            adata_norm = adata_norm[:, adata_norm.var['highly_variable']].copy()  # Subset to save memory
+            adata_norm = adata_norm[:, var_names].copy()  # Normalize over all genes before selecting training genes.
             sc.pp.pca(adata_norm, n_comps=n_pcs_pca, use_highly_variable=False)  # Avoid using hvg mask
             adata_valid.obsm['X__Original__PCA'] = adata_norm.obsm['X_pca']; del adata_norm
             visualize_embedding(adata_valid, 'X__Original__PCA', compute_neighbors, compute_umap,
@@ -365,7 +366,8 @@ def main(args):
         if use_first_train:
             adata_valid = adata_train_list[0]  # Reference to the first training adata
         else:
-            adata_valid = adata_valid[:, adata_valid.var['highly_variable']].copy()
+            adata_valid = adata_valid[:, var_names].copy()
+            adata_valid.var['highly_variable'] = True
 
     with time_code('Training PIANO model'):
         # piano.model.PIANO in PIANO mode, piano.model.SCVI in scVI mode; settings not given take the CLI's mode defaults
