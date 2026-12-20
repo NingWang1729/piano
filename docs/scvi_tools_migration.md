@@ -229,7 +229,7 @@ Each difference is given in short here. The linked sections of the usage guide g
 ## Coming from scanpy
 
 Like scvi-tools, the model classes train on all genes they are given, so select genes before you create the model.
-`piano.utils.highly_variable_genes` replaces `scanpy.pp.highly_variable_genes` on raw counts, for the 'seurat_v3' and
+`piano.pp.highly_variable_genes` replaces `scanpy.pp.highly_variable_genes` on raw counts, for the 'seurat_v3' and
 'seurat_v3_paper' flavors. Other flavors raise an error.
 
 - It takes scanpy's arguments for these flavors: `n_top_genes`, `layer`, `batch_key`, `span`, `subset`, `inplace`, and

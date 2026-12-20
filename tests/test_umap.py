@@ -24,8 +24,8 @@ import pytest
 
 matplotlib.use('Agg')  # Render without a display
 
-from piano.utils import umap as piano_umap
-from piano.utils.umap import generate_distinct_colors, plot_umaps
+from piano import pl
+from piano.pl import generate_distinct_colors, plot_umaps
 
 
 # ---------------------------------------------------------------------------
@@ -55,7 +55,7 @@ def test_generate_distinct_colors(n):
 def test_plot_umaps_colors_every_category(n_categories, expect_legend, tmp_path, monkeypatch):
     # plot_umaps closes each figure after saving; keep them open so they can be inspected
     figures = []
-    monkeypatch.setattr(piano_umap.plt, 'close', figures.append)
+    monkeypatch.setattr(pl.plt, 'close', figures.append)
 
     # Plot one label and check the figure was saved
     plot_umaps(make_labeled_adata(n_categories), ['label'], outdir=str(tmp_path))
@@ -68,3 +68,8 @@ def test_plot_umaps_colors_every_category(n_categories, expect_legend, tmp_path,
 
     # Legend is kept below 500 categories and removed at or above
     assert (ax.get_legend() is not None) == expect_legend
+
+def test_umap_returns_axes():
+    ax = pl.umap(make_labeled_adata(3), color='label', show=False)
+    assert ax.get_title() == 'label'
+    pl.plt.close(ax.figure)

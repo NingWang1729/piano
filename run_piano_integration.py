@@ -20,7 +20,6 @@ import os
 
 import anndata as ad
 import numpy as np
-import scanpy as sc
 
 import piano
 
@@ -44,7 +43,7 @@ def main():
     # --hvg_batch_key (None: across all cells), and keep only those. Backed files cannot be subset in place: pass
     # subset=False, then give the model the views adata[:, adata.var['highly_variable']]. For a curated gene list, pass
     # genes=piano.utils.read_gene_set_genes(...). For a targeted panel of a few hundred genes, skip this step
-    piano.utils.highly_variable_genes(adatas, n_top_genes=4096, batch_key=args.hvg_batch_key, subset=True)
+    piano.pp.highly_variable_genes(adatas, n_top_genes=4096, batch_key=args.hvg_batch_key, subset=True)
 
     # Train, and save the model: load it with piano.model.PIANO.load or piano.model.SCVI.load
     os.makedirs(args.outdir, exist_ok=True)
@@ -69,12 +68,11 @@ def main():
     # import rapids_singlecell as rsc
     # rsc.pp.neighbors(latent_adata, use_rep=obsm_key)
     # rsc.tl.umap(latent_adata)
-    sc.pp.neighbors(latent_adata, use_rep=obsm_key)
-    sc.tl.umap(latent_adata)
+    piano.pp.neighbors(latent_adata, use_rep=obsm_key)
+    piano.tl.umap(latent_adata)
     # plot_umaps draws the cells in a random order from numpy's global generator: seeded, the plots are reproducible
     np.random.seed(0)
-    piano.utils.plot_umaps(latent_adata, umap_labels=args.umap_labels, outdir=f'{args.outdir}/figures',
-                           umap_key='X_umap')
+    piano.pl.plot_umaps(latent_adata, umap_labels=args.umap_labels, outdir=f'{args.outdir}/figures')
     latent_adata.write_h5ad(f'{args.outdir}/latents.h5ad')
 
 

@@ -19,6 +19,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 __version__ = '0.3.1'
 
 from ._settings import settings
-from . import nn, utils, model, data
+from . import nn, utils, model, data, pp, tl, pl
 
-__all__ = ['settings', 'model', 'nn', 'data', 'utils']
+__all__ = ['settings', 'model', 'nn', 'data', 'pp', 'tl', 'pl', 'utils']

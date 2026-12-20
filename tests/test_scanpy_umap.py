@@ -28,8 +28,9 @@ import scanpy as sc
 import scipy.sparse.csgraph
 import scipy.sparse.linalg
 
+import piano
 from piano.utils import scanpy_umap as scanpy_umap_module
-from piano.utils.scanpy_umap import ARPACK_MAX_ENTRIES, eigensolver, scanpy_umap
+from piano.utils.scanpy_umap import ARPACK_MAX_ENTRIES, eigensolver
 
 from test_cli_scvi_mode import CPU_ENV, REPO_ROOT, cli_args, write_adata
 
@@ -41,8 +42,18 @@ def latent_adata(n_clusters, cells_per_cluster, n_dims=10, separation=0.0, seed=
     latent = np.concatenate([center + rng.normal(size=(cells_per_cluster, n_dims)) for center in centers])
     adata = ad.AnnData(obs={'cell': np.arange(len(latent)).astype(str)})
     adata.obsm['X_latent'] = latent.astype(np.float32)
-    sc.pp.neighbors(adata, n_neighbors=15, use_rep='X_latent', random_state=0)
+    piano.pp.neighbors(adata, n_neighbors=15, use_rep='X_latent', random_state=0)
     return adata
+
+
+def test_neighbors_uses_the_requested_representation():
+    adata = ad.AnnData(np.zeros((60, 2)))
+    adata.obsm['X_latent'] = np.random.default_rng(0).normal(size=(60, 4))
+    expected = adata.copy()
+    sc.pp.neighbors(expected, n_neighbors=7, use_rep='X_latent')
+    piano.pp.neighbors(adata, n_neighbors=7, use_rep='X_latent')
+    for key in ('distances', 'connectivities'):
+        assert (adata.obsp[key] != expected.obsp[key]).nnz == 0
 
 
 def n_connected_components(adata):
@@ -92,7 +103,7 @@ def test_spectral_start_uses_lobpcg_for_components_above_the_bound(monkeypatch):
 
     monkeypatch.setattr(scanpy_umap_module, 'ARPACK_MAX_ENTRIES', 10_000)
     monkeypatch.setattr(scipy.sparse.linalg, 'eigsh', no_eigsh)
-    scanpy_umap(adata, random_state=0, maxiter=20)
+    piano.tl.umap(adata, random_state=0, maxiter=20)
     assert np.isfinite(adata.obsm['X_umap']).all()
 
 
@@ -112,7 +123,7 @@ def test_scanpy_umap_equals_sc_tl_umap(n_clusters, separation, expected_componen
 
     expected, result = adata.copy(), adata.copy()
     sc.tl.umap(expected, random_state=random_state)
-    scanpy_umap(result, random_state=random_state)
+    piano.tl.umap(result, random_state=random_state)
 
     np.testing.assert_array_equal(result.obsm['X_umap'], expected.obsm['X_umap'])
     assert result.uns['umap'] == expected.uns['umap']
@@ -125,7 +136,7 @@ def test_scanpy_umap_equals_sc_tl_umap_above_10000_cells():
     adata = latent_adata(n_clusters=1, cells_per_cluster=10_500, n_dims=5)
     expected, result = adata.copy(), adata.copy()
     sc.tl.umap(expected, random_state=0, maxiter=20)
-    scanpy_umap(result, random_state=0, maxiter=20)
+    piano.tl.umap(result, random_state=0, maxiter=20)
     np.testing.assert_array_equal(result.obsm['X_umap'], expected.obsm['X_umap'])
 
 def run_isolated_cli(code, args=()):
@@ -161,10 +172,8 @@ def test_cli_embedding_backends(tmp_path, backend):
 
         import numpy as np
         from anndata import read_h5ad
-        import scanpy as sc
 
         import piano.model
-        from piano.utils import scanpy_umap
 
         backend = sys.argv.pop(1)
         piano.model.PIANO = Mock()
@@ -196,15 +205,15 @@ def test_cli_embedding_backends(tmp_path, backend):
             np.testing.assert_array_equal(adata.obsm[umap_key], adata.obsm[rep][:, :2])
             plots.append((umap_key, adata.obsm[rep].shape[1]))
 
-        piano.utils.plot_umaps = plot
+        piano.pl.plot_umaps = plot
         sys.modules['rapids_singlecell'] = None
         if backend == 'rapids':
             sys.modules['rapids_singlecell'] = SimpleNamespace(pp=SimpleNamespace(neighbors=neighbors),
                                                              tl=SimpleNamespace(umap=umap))
-            sc.pp.neighbors = scanpy_umap.scanpy_umap = Mock(side_effect=AssertionError('CPU backend'))
+            piano.pp.neighbors = piano.tl.umap = Mock(side_effect=AssertionError('CPU backend'))
         else:
-            sc.pp.neighbors = neighbors
-            scanpy_umap.scanpy_umap = umap
+            piano.pp.neighbors = neighbors
+            piano.tl.umap = umap
 
         expected = [('X__Original__PCA__UMAP', 5), ('X__Original__PIANO__UMAP', 3),
                     ('X__Counterfactual__PIANO__UMAP', 3), ('X__Counterfactual__PCA__UMAP', 5)]

@@ -13,7 +13,8 @@ import torch
 from piano._settings import _set_print_notes  # Private: the notes switch
 from piano._warnings import warn
 from piano.model import PIANO, SCVI
-from piano.utils import plot_umaps, read_gene_set_genes, time_code
+from piano import pl, pp, tl
+from piano.utils import read_gene_set_genes, time_code
 from piano.utils.io import read_adata
 from piano.core.config import (
     EARLY_STOPPING_MONITORS, MEMORY_MODES, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,
@@ -26,7 +27,6 @@ from piano.core.devices import cpu_fallback, has_cpu_fallback
 # Private: the alias names
 from piano.model._arguments import CONSTRUCTOR_ALIASES, PLAN_KWARGS_ALIASES, TRAINER_KWARGS_ALIASES
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
-from piano.utils.scanpy_umap import scanpy_umap
 
 def embedding_backend():
     """Choose the CLI's embedding functions without changing Scanpy."""
@@ -36,7 +36,7 @@ def embedding_backend():
     except Exception:
         print('Warning: Unable to use rapids singlecell in this environment', flush=True)
         # PIANO's CPU UMAP avoids umap-learn's ARPACK crash on connected components of about 1.66M to 2M cells.
-        return sc.pp.neighbors, scanpy_umap
+        return pp.neighbors, tl.umap
     print('Using rapids singlecell to speed up neighbors and umap', flush=True)
     return backend
 
@@ -321,7 +321,7 @@ def visualize_embedding(adata, rep_key, neighbors, umap, random_state, umap_labe
     """Plot the UMAP stored in adata by store_embedding_umap."""
     with time_code('Run UMAP') if time_umap else nullcontext():
         umap_key = store_embedding_umap(adata, rep_key, neighbors, umap, random_state)
-    plot_umaps(adata, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key=umap_key)
+    pl.plot_umaps(adata, umap_labels=umap_labels, outdir=f'{outdir}/figures', umap_key=umap_key)
 
 def main(args):
     # The command line prints piano's notes (compilation, training start, early stopping, saved files), which the
