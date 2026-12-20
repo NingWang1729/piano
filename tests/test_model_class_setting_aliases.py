@@ -255,9 +255,7 @@ def test_piano_takes_the_adversary_warmups_earlier_key_as_any_unknown_key():
     assert not model.is_trained
 
 
-# Each dict of train() with an unknown key, and train()'s keywords outside its signature with an unknown keyword, and
-# the start of the message: the key, then the keys taken (for train(), also piano's names patience and min_delta, which
-# are in its signature)
+# Unknown options and the start of the message listing accepted keys
 UNKNOWN_KEYS = {
     'plan_kwargs': ({'plan_kwargs': {'no_such_key': 1}},
                     r"plan_kwargs 'no_such_key' is not a key piano's model classes take: the keys it takes are lr, "
@@ -266,17 +264,12 @@ UNKNOWN_KEYS = {
                        r"train\(\) keyword 'no_such_key' is not one piano's model classes take: besides the arguments "
                        r"in its signature, such as patience and min_delta, train\(\) takes enable_progress_bar, "
                        r"early_stopping_monitor, early_stopping_patience, early_stopping_min_delta$"),
-    'datasplitter_kwargs': ({'datasplitter_kwargs': {'no_such_key': 1}},
-                            r"datasplitter_kwargs 'no_such_key' is not a key piano's model classes take: it takes no "
-                            r"keys"),
 }
 
 
 @pytest.mark.parametrize('dict_name', list(UNKNOWN_KEYS))
 @pytest.mark.parametrize('name', list(CLASSES))
 def test_unknown_keys_raise_naming_the_key_and_the_keys_taken(name, dict_name):
-    # The same neutral message for the two dicts and train()'s keywords: an unknown key need not be an scvi-tools
-    # option, so the message does not call it one
     train_kwargs, message = UNKNOWN_KEYS[dict_name]
     model = make_model(name, latent_size=4)
     with pytest.raises(NotImplementedError, match=message) as error:
@@ -285,20 +278,21 @@ def test_unknown_keys_raise_naming_the_key_and_the_keys_taken(name, dict_name):
     assert not model.is_trained
 
 
-def test_an_empty_datasplitter_kwargs_trains_as_none():
-    # An empty dict has no key piano does not take, so it is no reason to refuse training
-    model = make_model('SCVI', latent_size=4)
-    model.train(**TRAINING, datasplitter_kwargs={})
+@pytest.mark.parametrize('name', list(CLASSES))
+def test_train_only_accepts_max_epochs_positionally(name):
+    model = make_model(name, latent_size=4)
+    with pytest.raises(TypeError, match='positional'):
+        model.train(1, 'cpu')
+    model.train(1, accelerator='cpu', batch_size=16)
     assert model.is_trained
 
 
-@pytest.mark.parametrize('value', [False, 0, '', 'ab', ['no_such_key']])
-def test_datasplitter_kwargs_that_is_no_dict_raises(value):
-    # Only None means not given: a false value is no empty dict, and a string's characters are no keys
-    model = make_model('SCVI', latent_size=4)
-    with pytest.raises(ValueError, match=r"datasplitter_kwargs must be None or a dict, not "):
-        model.train(**TRAINING, datasplitter_kwargs=value)
-    assert not model.is_trained
+@pytest.mark.parametrize('name', list(CLASSES))
+def test_train_omits_unsupported_options(name):
+    parameters = inspect.signature(CLASSES[name].train).parameters
+    removed = {'validation_size', 'shuffle_set_split', 'load_sparse_tensor', 'plan_config', 'trainer_config',
+               'datamodule', 'datasplitter_kwargs'}
+    assert removed.isdisjoint(parameters)
 
 
 def test_none_by_either_name_is_not_a_second_name():

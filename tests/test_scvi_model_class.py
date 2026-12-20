@@ -314,11 +314,6 @@ def test_unknown_dispersion_raises_naming_the_dispersions(dispersion):
 
 
 @pytest.mark.parametrize('kwargs, name', [
-    ({'validation_size': 0.1}, 'validation_size'),
-    ({'shuffle_set_split': False}, 'shuffle_set_split'),
-    ({'load_sparse_tensor': True}, 'load_sparse_tensor'),
-    ({'datasplitter_kwargs': {'drop_last': True}}, 'datasplitter_kwargs'),
-    ({'datamodule': object()}, 'datamodule'),
     ({'plan_kwargs': {'n_steps_kl_warmup': 10}}, 'n_steps_kl_warmup'),
     ({'plan_kwargs': {'optimizer': 'AdamW'}}, 'optimizer'),
     ({'plan_kwargs': {'n_epochs_kl_warmup': None}}, 'n_epochs_kl_warmup'),  # Valid in scvi-tools, no setting here

@@ -237,10 +237,8 @@ class _BaseModel:
             'outdir': None, **_model_class_output(),
         }))
 
-    def train(self, max_epochs=None, accelerator='auto', devices='auto', train_size=None, validation_size=None,
-              shuffle_set_split=True, load_sparse_tensor=False, batch_size='auto',
-              early_stopping=SCVI_DEFAULTS['early_stopping'], datasplitter_kwargs=None, plan_config=None,
-              plan_kwargs=None, datamodule=None, trainer_config=None,
+    def train(self, max_epochs=None, *, accelerator='auto', devices='auto', train_size=None, batch_size='auto',
+              early_stopping=SCVI_DEFAULTS['early_stopping'], plan_kwargs=None,
               checkpoint_dir=None, checkpoint_epochs=None, show_minibatch_progress=False, shuffle=SHUFFLE, drop_last=None,
               patience=None, min_delta=None, **trainer_kwargs):
         """
@@ -302,9 +300,7 @@ class _BaseModel:
             "Epoch 3/400: Loss: ..., Reconstruction: ..., KL: ..., KLD weight: ..., Time: 0.4 s"; False: no training
             output at all; other values, None included, raise a ValueError), early_stopping_monitor, and the aliases
             early_stopping_patience and early_stopping_min_delta (with patience or min_delta as well, a TypeError);
-            others raise NotImplementedError. scvi-tools' train_size, validation_size, shuffle_set_split,
-            load_sparse_tensor, plan_config, datamodule and trainer_config raise NotImplementedError unless left at
-            their defaults (train_size: see above); datasplitter_kwargs takes None (its default) or {}.
+            others raise NotImplementedError.
 
         SCVI accepts only 'elbo_validation' for early_stopping_monitor. PIANO uses all cells for training.
         Its monitor also selects the final weights from the epoch with the lowest loss, even without early
@@ -343,14 +339,8 @@ class _BaseModel:
         """
         accelerator = canonical_accelerator(accelerator)
         self._check_has_adata('train', 'load it with load(dir_path, adata=...)')
-        # Only SCVI supports a validation split. Other unsupported scvi-tools options must keep their defaults.
-        unsupported = {} if self._has_validation_split else {'train_size': (train_size, None)}
-        _arguments.validate_unsupported_arguments_at_default({
-            **unsupported, 'validation_size': (validation_size, None), 'shuffle_set_split': (shuffle_set_split, True),
-            'load_sparse_tensor': (load_sparse_tensor, False), 'plan_config': (plan_config, None),
-            'datamodule': (datamodule, None), 'trainer_config': (trainer_config, None),
-        })
-        _arguments.validate_datasplitter_kwargs(datasplitter_kwargs)
+        if train_size is not None and not self._has_validation_split:
+            raise NotImplementedError("PIANO trains on all cells. Leave train_size at None.")
 
         changes = self._settings_from_train_arguments(
             max_epochs=max_epochs, batch_size=batch_size, train_size=train_size, shuffle=shuffle, drop_last=drop_last,
