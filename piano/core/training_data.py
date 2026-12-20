@@ -195,30 +195,30 @@ def indexed_datasets(dataset):
     parts = dataset.datasets if isinstance(dataset, ConcatAnnDataset) else [dataset]
     return parts if any(isinstance(part, _IndexedDataset) for part in parts) else []
 
-def _indexed_reason(part, shuffle, tile_type):
-    """Explain why this source requires individual row reads."""
-    if not isinstance(part.source, tile_type):
-        return 'the source is not an AnnTile store'
-    source = part.source
-    if source.is_view and source.X.cells is not None:
-        return 'an AnnTile view selects individual cells'
-    if not np.array_equal(part.columns, np.arange(source.n_vars)):
-        return 'training genes differ from the stored genes or their order'
-    if shuffle and source.cell_order['kind'] != 'shuffle':
-        return 'the store was not randomized when written'
-    return None
-
 def _tile_sources(parts, shuffle, tile_type):
-    """Return eligible stores keyed by their position among all training inputs."""
-    stores = {}
+    """Ask AnnTile which inputs can be read as blocks in the requested order."""
+    stores, widths = {}, set()
     for i, part in enumerate(parts):
-        if isinstance(part, _IndexedDataset):
-            reason = _indexed_reason(part, shuffle, tile_type)
-            if reason:
-                warn(f'Using indexed reads for source {i} because {reason}')
-            else:
-                stores[i] = part.source
-    return stores
+        if not isinstance(part, _IndexedDataset):
+            continue
+        source = part.source
+        if not isinstance(source, tile_type) or not hasattr(source, 'block_size'):
+            warn(f'Using indexed reads for source {i} because it does not provide AnnTile block reads')
+            continue
+        # A block preserves adjacency. Ask the store whether that adjacency is
+        # compatible with shuffled sampling or with the requested public row order.
+        width = source.block_size(shuffle=shuffle)
+        if width is None:
+            order = 'random cell sampling' if shuffle else 'source order'
+            warn(f'Using indexed reads for source {i} because its blocks cannot preserve {order}')
+            continue
+        if not np.array_equal(part.columns, np.arange(source.n_vars)):
+            # The block reader bypasses the indexed column lookup. Give it the same
+            # gene order through a view so both readers feed identical model columns.
+            source = source[:, part.columns]
+        stores[i] = source
+        widths.add(width)
+    return stores, widths
 
 # Draw a nonnegative signed 32-bit seed when the user leaves the shuffle order unseeded.
 _SHUFFLE_SEED_LIMIT = 2**31
@@ -240,7 +240,7 @@ def tile_loader(run, resources):
     if data.samples_per_class is not None or data.num_workers not in (0, 'auto'):
         warn('Using indexed reads because stratified sampling or explicit workers require individual cells')
         return None
-    stores = _tile_sources(parts, data.shuffle, AnnTile)
+    stores, widths = _tile_sources(parts, data.shuffle, AnnTile)
     if not stores:
         return None
     mode = data.memory_mode.removeprefix('Sparse').lower()
@@ -248,7 +248,6 @@ def tile_loader(run, resources):
     if data.shuffle and seed is None:
         seed = torch.randint(_SHUFFLE_SEED_LIMIT, ()).item()
 
-    widths = {(t.X.root if t.is_view else t.X).cell_block for t in stores.values()}
     # A single native loader needs a common block width that divides the batch.
     # For shuffled multi-store runs, let PIANO interleave blocks across stores.
     if (len(stores) == len(parts) and len(widths) == 1 and not training.batch_size % next(iter(widths))

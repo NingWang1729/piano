@@ -124,10 +124,11 @@ def scheduled_blocks(monkeypatch):
     consumed = []
     read = anntile.AnnTileDataset.iter_blocks
 
-    def record(dataset, block_ids, *, blocks_per_read):
-        blocks = read(dataset, block_ids, blocks_per_read=blocks_per_read)
+    def record(dataset, block_ids, *, blocks_per_read, output):
+        assert output == 'joined'
+        blocks = read(dataset, block_ids, blocks_per_read=blocks_per_read, output=output)
         for block_id, block in zip(block_ids, blocks, strict=True):
-            consumed.append((dataset.cell_block, int(block_id)))
+            consumed.append((dataset.cell_block, int(block_id), block[:, -1].cpu().tolist()))
             yield block
 
     monkeypatch.setattr(anntile.AnnTileDataset, 'iter_blocks', record)
@@ -160,9 +161,9 @@ def mixed_sources(tmp_path):
     sources = originals.copy()
     for i, width in [(0, 16), (2, 32)]:
         path = tmp_path / f'{i}.anntile'
-        anntile.write(originals[i], path, cell_block=width, cell_order='shuffle', seed=i)
+        anntile.write(originals[i], path, cell_block=width, cell_order='shuffle', seed=i, gene_order=['9', '1'])
         sources[i] = anntile.open(path)
-        originals[i] = originals[i][sources[i].obs_names].copy()
+        assert sources[i].obs_names.equals(originals[i].obs_names)
     return sources, expected_rows(originals)
 
 def train_mixed(sources, batches, **options):
@@ -178,17 +179,19 @@ def test_mixed_epochs(mixed_sources, scheduled_blocks, batches, shuffle):
     assert [len(batch) for batch in batches] == [24, 24, 24, 24, 3] * 2
     blocks = [(16, 0), (16, 1), (16, 2), (32, 0), (32, 1)]
     for i, rows in enumerate(epochs):
-        assert sorted(scheduled_blocks[i * 5:(i + 1) * 5]) == blocks
         if shuffle:
+            observed = scheduled_blocks[i * 5:(i + 1) * 5]
+            assert sorted((width, index) for width, index, _ in observed) == blocks
             positions = {dose: j for j, dose in enumerate(rows[:, -1])}
-            for start, stop in [(0, 16), (16, 32), (32, 39), (64, 96), (96, 99)]:
-                block = [positions[dose] for dose in expected[start:stop, -1]]
+            for _, _, doses in observed:
+                block = [positions[dose] for dose in doses]
                 assert np.all(np.diff(block) % len(rows) == 1)
             individual = np.isin(rows[:, -1], expected[39:64, -1])
             assert np.count_nonzero(individual & ~np.roll(individual, 1)) > 1
             # Dose identifies each cell independently of the physical order.
             np.testing.assert_array_equal(rows[rows[:, -1].argsort()], expected[expected[:, -1].argsort()])
         else:
+            assert not scheduled_blocks
             np.testing.assert_array_equal(rows, expected)
     if shuffle:
         assert not np.array_equal(epochs[0], epochs[1])

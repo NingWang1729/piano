@@ -72,7 +72,7 @@ def _scheduled_batches(dataset, positions, rows, batch_size):
     cuts = np.flatnonzero((np.diff(batches) != 0) | (np.diff(ids) != 0) | (np.diff(rows) != 1)) + 1
     # Group roughly one batch of blocks per read. Even a batch smaller than one
     # block needs a full decode. Closing the generator releases pending reads on early exit.
-    reads = dataset.iter_blocks(schedule, blocks_per_read=max(1, batch_size // width))
+    reads = dataset.iter_blocks(schedule, blocks_per_read=max(1, batch_size // width), output='joined')
     with closing(reads):
         pieces = []
         held = {}
@@ -82,8 +82,7 @@ def _scheduled_batches(dataset, positions, rows, batch_size):
             # A batch boundary can split a block. Reuse the saved decode on the next
             # visit so the reader stays aligned with the first-use schedule.
             if block_id not in held:
-                counts, covariates = next(reads)
-                block = counts if covariates is None else torch.hstack((counts, covariates))
+                block = next(reads)
                 held[block_id] = block, len(block)
             block, remaining = held.pop(block_id)
             offset = rows[start] % width

@@ -98,7 +98,7 @@ Both gene slices create views. When you construct the model, PIANO copies the se
 counts from the in-memory AnnData view, even with `copy_adata=False`. It keeps the AnnTile
 view and shares its compressed counts. Training may cache data according to `memory_mode`.
 
-The first rows of `latent` correspond to `adata`, followed by the cells in the store's current order.
+The first rows of `latent` correspond to `adata`, followed by the cells in the original AnnData order or the requested view order.
 PIANO fits one batch vocabulary across sources and applies `drop_last` once per epoch. A final training
 batch of one cell is incompatible with batch normalization.
 
@@ -115,8 +115,9 @@ of the sources can vary across minibatches. PIANO chooses a random starting cell
 every cell has the same chance of falling in a dropped final batch.
 
 A single randomized store with an aligned batch size uses `AnnTileLoader` directly.
-With `shuffle=False`, PIANO keeps input order and can stream compatible whole stores
-together. Gene-only views work directly. CPU and SparseCPU use AnnTile's compressed
+With `shuffle=False`, PIANO keeps input order. It uses indexed reads for stores whose
+blocks would reorder the cells. AnnTile reports eligibility through `block_size(shuffle=...)`.
+Gene-only views work directly. CPU and SparseCPU use AnnTile's compressed
 CPU mode, GPU and SparseGPU use GPU mode, and backed reads from disk.
 
 When shuffling, PIANO samples file-order and user-ordered stores by cell because their
