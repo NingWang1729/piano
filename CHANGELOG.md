@@ -44,6 +44,8 @@ All notable changes to PIANO are listed here, newest first, in the style of
 - Saved models retain the original constructor arguments if the caller later modifies a list or array.
 - The CLI aligns validation genes to the training order and reports missing genes before training.
 - Importing `piano.__main__` with RAPIDS installed no longer replaces `scanpy.pp.neighbors` for other callers.
+- PIANO and SCVI now reject `batch_size=1` before training because batch normalization requires at least
+  two cells per training batch. Inference still accepts `batch_size=1`.
 
 ## [0.3.1] - 2026-12-18
 

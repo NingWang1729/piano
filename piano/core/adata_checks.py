@@ -568,45 +568,31 @@ def class_sizes(adatas, stratify_column):
 # ---------------------------------------------------------------------------
 def check_settings_fit_cells(config, n_cells, sizes):
     """
-    Raise if the training settings of config do not fit n_cells training cells: an epoch without minibatches, a last
+    Raise if the training settings of config do not fit n_cells training cells: an epoch without minibatches, a
     training minibatch of 1 cell, or, in scVI mode, no validation cells for early_stopping and checkpoint_epochs to
     score. sizes, the class sizes ({label: number of cells}, from class_sizes), is read only with stratified sampling
     (samples_per_class), so it may be None otherwise.
     """
-    _check_epoch_has_batches(config, n_cells, sizes)
+    if config.training.batch_size == 1:
+        raise ValueError("batch_size=1 gives only single-cell batches, which batch normalization cannot train on. "
+                         "Set batch_size to at least 2.")
+
+    data, training = config.data, config.training
     if config.model.mode == 'scvi':
-        _check_last_training_batch(config, n_cells)
-        _check_validation_cells(config, n_cells)
+        n_train, n_validation = scvi_split_sizes(n_cells, training.train_size, training.batch_size, data.drop_last)
+        _check_epoch_has_batches(config, n_train)
+        _check_last_training_batch(config, n_cells, n_train)
+        _check_validation_cells(config, n_cells, n_validation)
     else:
-        _check_last_piano_batch(config, n_cells, sizes)
+        class_counts = None if sizes is None else sizes.values()
+        n_cells_per_epoch = count_cells_per_epoch(n_cells, class_counts, data.samples_per_class)
+        _check_epoch_has_batches(config, n_cells_per_epoch)
+        _check_last_piano_batch(config, n_cells_per_epoch)
 
 
-def _scvi_split_sizes(config, n_cells):
-    """The numbers of training and validation cells of scVI's split of n_cells cells with config's settings."""
-    return scvi_split_sizes(n_cells, config.training.train_size, config.training.batch_size, config.data.drop_last)
-
-
-def _count_training_cells(config, n_cells):
-    """The cells of n_cells an epoch draws from: all in PIANO mode, the training cells of scVI's split in scVI mode."""
-    if config.model.mode != 'scvi':
-        return n_cells
-    return _scvi_split_sizes(config, n_cells)[0]
-
-
-def _check_epoch_has_batches(config, n_cells, sizes):
-    """
-    Raise an error if a training epoch of config's settings would have no batches of batch_size cells out of the
-    n_cells training cells, e.g. fewer cells than batch_size with drop_last=True (in scVI mode, fewer training cells
-    of the split by train_size).
-
-    Training would otherwise fail with a ZeroDivisionError in the annealing schedule, or train nothing. The count
-    needs only obs, so it is checked with the training sampler's own counting, before data preparation.
-    """
+def _check_epoch_has_batches(config, n_cells_per_epoch):
+    """Raise if the sampler would yield no batches, leaving the annealing schedule to divide by zero."""
     data, batch_size = config.data, config.training.batch_size
-    # Stratified sampling draws up to samples_per_class cells of each class; sizes is given only then
-    class_counts = None if sizes is None else list(sizes.values())
-    n_training_cells = _count_training_cells(config, n_cells)
-    n_cells_per_epoch = count_cells_per_epoch(n_training_cells, class_counts, data.samples_per_class)
     # In scVI mode, a larger training fraction also gives more cells
     fixes = ('lower batch_size, raise train_size or set drop_last=False' if config.model.mode == 'scvi'
              else 'lower batch_size or set drop_last=False')
@@ -617,16 +603,9 @@ def _check_epoch_has_batches(config, n_cells, sizes):
         )
 
 
-def _check_last_piano_batch(config, n_cells, sizes):
-    """
-    Raise if, without drop_last, PIANO mode's epoch ends on a minibatch of 1 cell.
-
-    Batch normalization cannot train on 1 cell, and torch would fail partway through the first epoch. sizes, the class
-    sizes, is read only with stratified sampling.
-    """
+def _check_last_piano_batch(config, n_cells_per_epoch):
+    """Raise if PIANO would keep a final batch of one cell, which batch normalization cannot train on."""
     data, batch_size = config.data, config.training.batch_size
-    class_counts = None if sizes is None else list(sizes.values())
-    n_cells_per_epoch = count_cells_per_epoch(n_cells, class_counts, data.samples_per_class)
     if not data.drop_last and n_cells_per_epoch % batch_size == 1:
         raise ValueError(
             f"An epoch draws {n_cells_per_epoch} cells, whose last minibatch of batch_size={batch_size} holds 1 cell, "
@@ -634,14 +613,13 @@ def _check_last_piano_batch(config, n_cells, sizes):
         )
 
 
-def _check_last_training_batch(config, n_cells):
+def _check_last_training_batch(config, n_cells, n_train):
     """
     Raise if, without drop_last, the last training minibatch of scVI's split holds 1 cell, which batch normalization
     cannot train on (scvi-tools fails in its first training step there). Only an explicit train_size can leave one:
     the default split moves such a minibatch to the validation cells.
     """
     train_size, batch_size, drop_last = config.training.train_size, config.training.batch_size, config.data.drop_last
-    n_train = _scvi_split_sizes(config, n_cells)[0]
     if not drop_last and n_train % batch_size == 1:
         raise ValueError(
             f"{_describe_train_size(train_size)} of {n_cells} cells gives {n_train} training "
@@ -650,17 +628,16 @@ def _check_last_training_batch(config, n_cells):
         )
 
 
-def _check_validation_cells(config, n_cells):
+def _check_validation_cells(config, n_cells, n_validation):
     """Raise if early stopping or checkpoint_epochs in scVI mode would have no validation cells to score."""
     training = config.training
-    has_validation_cells = _scvi_split_sizes(config, n_cells)[1] > 0
     split = f"scVI's split of {n_cells} cells with {_describe_train_size(training.train_size)}"
-    if training.early_stopping and not has_validation_cells:
+    if training.early_stopping and n_validation == 0:
         raise ValueError(
             f"early_stopping in scVI mode scores the validation cells, but {split} leaves none: set "
             "early_stopping=False, lower train_size or train on more cells"
         )
-    if config.output.checkpoint_epochs is not None and not has_validation_cells:
+    if config.output.checkpoint_epochs is not None and n_validation == 0:
         raise ValueError(
             f"checkpoint_epochs in scVI mode scores the validation cells every epoch to find the best epoch "
             f"(model_best.pt), but {split} leaves none: set checkpoint_epochs=None, lower train_size or train on "

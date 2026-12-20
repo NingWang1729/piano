@@ -379,6 +379,14 @@ def test_check_settings_fit_cells_raises_todays_errors(front_end, case, n_cells,
             adata_checks.check_settings_fit_cells(make_config(n_cells, **settings), n_cells, sizes)
 
 
+@pytest.mark.parametrize('settings', [{}, SCVI], ids=['piano', 'scvi'])
+@pytest.mark.parametrize('drop_last', [False, True])
+def test_training_rejects_batches_of_one_cell(settings, drop_last, tmp_path):
+    settings = {**settings, 'batch_size': 1, 'drop_last': drop_last}
+    with pytest.raises(ValueError, match='batch_size=1.*batch normalization'):
+        train_with_settings(make_adata(), settings, tmp_path)
+
+
 @pytest.mark.parametrize('settings', [{}, SCVI, {'stratify_column': 'cls', 'samples_per_class': 4}],
                          ids=['piano', 'scvi', 'stratified'])
 def test_check_settings_fit_cells_accepts_settings_that_fit(settings):

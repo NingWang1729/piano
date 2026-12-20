@@ -510,6 +510,14 @@ def test_inference_loader_uses_no_workers_in_a_gpu_memory_mode(inference):
 # ---------------------------------------------------------------------------
 # Compare public inference with the network and check the settings used during each call.
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize('name', list(LATENT_CONFIGURATIONS))
+def test_inference_accepts_batches_of_one_cell(name):
+    model = make_model(name)
+    adata = make_adata()
+    latents = model.get_latent_representation(adata, batch_size=1, mc_samples=0)
+    assert latents.shape == (adata.n_obs, MODEL_SMALL['n_latent'])
+
+
 @pytest.mark.parametrize('mc_samples', [0, 1, 2])
 @pytest.mark.parametrize('name', list(LATENT_CONFIGURATIONS))
 def test_latent_representation_equals_the_model_classes(name, mc_samples, inference):
