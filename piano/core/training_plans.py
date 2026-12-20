@@ -124,6 +124,7 @@ class TrainingPlan(ABC):
         self.persistent_workers = self.num_workers > 0 and not run.config.training.deterministic
         # The call's results, filled in by the plan while it trains
         self.best_epoch = None
+        self._best_weights = None
         self.history = None
         self.train_indices = None
         self.validation_indices = None
@@ -189,8 +190,8 @@ class TrainingPlan(ABC):
         """The final weights in words, for the note on the saved model_checkpoint.pt."""
 
     def best_weights(self):
-        """The best epoch's weights for model_best.pt, or None when there is no best epoch: none by default."""
-        return None
+        """Return the best epoch's weights for model_best.pt, or None if no epoch was selected."""
+        return self._best_weights
 
 
 class PianoTrainingPlan(TrainingPlan):
@@ -208,10 +209,7 @@ class PianoTrainingPlan(TrainingPlan):
         # Each minibatch's weights, filled in place on the training device (no new tensor per minibatch)
         self._kld_weight = torch.zeros((), dtype=torch.float32, device=device)
         self._adv_weight = torch.zeros((), dtype=torch.float32, device=device)
-        # The best epoch so far (0-based) by the early stopping metric, and its weights
-        self._best_epoch_idx = 0
         self._best_loss = torch.tensor(torch.inf, dtype=torch.float32, device=device)
-        self._best_weights = None
         # Early stopping: the last loss that improved by min_delta, and the epochs since then
         self._previous_loss = torch.tensor(torch.inf, dtype=torch.float32, device=device)
         self._n_epochs_no_improvement = torch.zeros((), dtype=torch.float32, device=device)
@@ -284,7 +282,6 @@ class PianoTrainingPlan(TrainingPlan):
         """Keep the epoch's weights if its early stopping metric is the lowest so far."""
         loss = summary.metrics[self.early_stopping_metric]
         if loss < self._best_loss:
-            self._best_epoch_idx = epoch_idx
             self.best_epoch = epoch_idx + 1
             self._best_loss.fill_(loss)
             self._best_weights = copy.deepcopy(self.run.network.state_dict())
@@ -323,11 +320,7 @@ class PianoTrainingPlan(TrainingPlan):
         return self._best_weights
 
     def describe_final_weights(self, last_epoch_idx):
-        # Numbered as the output's epoch lines: in the model classes' output the same number as best_epoch
-        return f'Best model at epoch {epoch_number(self._best_epoch_idx)}'
-
-    def best_weights(self):
-        return self._best_weights
+        return f'Best model at epoch {self.best_epoch}'
 
 
 class ScviTrainingPlan(TrainingPlan):
@@ -351,7 +344,7 @@ class ScviTrainingPlan(TrainingPlan):
         self._kld_weight = torch.zeros((), dtype=torch.float32, device=run.device)
         self._early_stopping = ScviEarlyStopping(training.min_delta, training.patience)
         # With checkpoint_epochs, the epoch of the lowest validation ELBO is kept for model_best.pt (no min_delta)
-        self._lowest_validation_elbo, self._best_weights = math.inf, None
+        self._lowest_validation_elbo = math.inf
         self._validation_loader = None
         self._loader_generator = None  # Exact scVI draws from the global generator.
         self.history = {}
@@ -515,13 +508,6 @@ class ScviTrainingPlan(TrainingPlan):
 
     def describe_final_weights(self, last_epoch_idx):
         return f'Model of the last epoch ({epoch_number(last_epoch_idx)})'
-
-    def best_weights(self):
-        """
-        The weights of the lowest validation ELBO, or None without checkpoint_epochs (no epoch is tracked) or when no
-        epoch's validation ELBO was finite.
-        """
-        return self._best_weights
 
 
 class ExactScviTrainingPlan(ScviTrainingPlan):

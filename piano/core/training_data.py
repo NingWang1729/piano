@@ -144,23 +144,15 @@ def encode_covariates(adatas: Sequence[DataSource], config, encode_categorical):
     )
 
 
-def _must_copy_counts(adata, copy_adata):
-    """
-    Whether the training AnnData built from in-memory AnnData adata must copy its counts rather than share them:
-    with copy_adata, or if adata is a view.
-    """
-    # A view re-slices its parent on every read and follows edits to it, so it is copied (materialized)
-    return copy_adata or adata.is_view
-
-
-def _training_adata(adata, layer, copy_counts):
+def _training_adata(adata, layer, copy_adata):
     """
     The AnnData training reads for in-memory AnnData adata, with only X, obs and var. X holds adata's counts (adata.X,
-    or adata.layers[layer] if layer is not None), copied if copy_counts, else shared with adata.
+    or adata.layers[layer] if layer is not None), copied on request or for a view, otherwise shared.
     """
     # Each dataset stores its own copy of the counts (to_stored_dense, to_stored_csr), so training never changes them
     counts = _get_counts_matrix(adata, layer)
-    X = counts.copy() if copy_counts else counts
+    # Materialize views so reads do not re-slice the parent or follow edits to it.
+    X = counts.copy() if copy_adata or adata.is_view else counts
     # obs and var are always its own: SparseCPU datasets read obs on every batch, so caller edits must not reach them
     return ad.AnnData(X=X, obs=adata.obs.copy(), var=adata.var.copy())
 
@@ -208,7 +200,7 @@ class TrainingData:
         if memory_mode == 'backed':
             self.adatas = list(adatas)
         else:
-            self.adatas = [_training_adata(a, layer, _must_copy_counts(a, copy_adata)) for a in adatas]
+            self.adatas = [_training_adata(a, layer, copy_adata) for a in adatas]
         self.training_memory_mode = memory_mode
         self.cached_dataset = None
 

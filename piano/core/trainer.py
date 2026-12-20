@@ -28,7 +28,7 @@ generator or reorders a float operation: the draws happen where the plan and the
 
 import time
 from dataclasses import dataclass
-from typing import Callable, TextIO
+from typing import TextIO
 
 import numpy as np
 import pandas as pd
@@ -64,15 +64,21 @@ class TrainingRun:
     # torch's CPU generator state right after building the network (a numpy uint8 array), or None before a network
     # exists; exact scVI training starts from it
     build_rng_state: np.ndarray | None
-    # Called with no arguments to reseed the global random generators from the settings and return the loaders'
-    # (worker_init_fn, generator). The model classes set torch's determinism flags in train(). The fast plans call it
-    # right before building their loaders, and exact scVI training never does
-    reseed: Callable[[], object]
 
     @property
     def device(self):
         """The device training runs on: the network's."""
         return self.network.device
+
+    def reseed(self):
+        """
+        Reset the global random generators if random_seed is set.
+        Return the loaders' worker initializer and generator in either case.
+        """
+        training = self.config.training
+        if training.random_seed is not None:
+            seed_everything(training.random_seed)
+        return loader_seeding(training)
 
 
 @dataclass(frozen=True)
@@ -91,16 +97,6 @@ class TrainingResult:
     # (see ModelState.n_obs). A save sizes and unpacks the split's bit masks with it, and
     # ModelState.keep_training_result raises if an index lies outside it.
     n_obs: int | None
-
-
-def reseed_for_training(training):
-    """
-    Reseed the global random generators with training.random_seed, unless it is None.
-
-    A training call does this before it builds its loaders.
-    """
-    if training.random_seed is not None:
-        seed_everything(training.random_seed)
 
 
 def loader_seeding(training):

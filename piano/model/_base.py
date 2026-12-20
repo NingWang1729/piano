@@ -53,7 +53,7 @@ from piano.core.inference import (
 from piano.core.model_factory import build_network, model_implementation
 from piano.core.model_state import ModelState, validate_saved_state
 from piano.core.random_state import cuda_devices_to_restore, keep_global_random_state
-from piano.core.trainer import Trainer, TrainingRun, loader_seeding, reseed_for_training, set_determinism_flags
+from piano.core.trainer import Trainer, TrainingRun, set_determinism_flags
 from piano.core.training_data import TrainingData, encode_covariates
 
 # The setting that no model class takes an argument for, which the settings views leave out: the mode is the class
@@ -104,18 +104,6 @@ def _devices_for_load_device(device):
     a tuple. 'auto' comes back as 'auto'.
     """
     return device if is_auto(device) else (int(device),)
-
-
-def _reseed_run(training):
-    """
-    Reseed the global random generators for a training run and return the loaders' seeding.
-
-    train() has already set torch's determinism flags.
-
-    :returns: The loaders' (worker_init_fn, generator).
-    """
-    reseed_for_training(training)
-    return loader_seeding(training)
 
 
 def _model_state_from_saved_state(values):
@@ -495,7 +483,6 @@ class _BaseModel:
             network=state.network, dataset=self._training_data.dataset(config, state.encodings),
             var_names=pd.Index(state.encodings.var_names), config=config, stream=sys.stdout,
             build_rng_state=state.build_rng_state,
-            reseed=lambda: _reseed_run(config.training),
         )
         metric = self._early_stopping_metric(config.training.early_stopping_monitor)
         return Trainer(run, row.plan, metric).fit()

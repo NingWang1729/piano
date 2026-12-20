@@ -107,16 +107,12 @@ class EtudeSCVI(Etude):
         self.dropout_rate = dropout_rate
         self.n_continuous_cov = int(n_continuous_cov)
 
-        # Decoder covariates: one-hot batch and categorical covariates, leaving out single-category ones
-        self.n_covariate_dims = sum(n for n in (self.n_batch, *self.n_cats_per_cov) if n > 1)
-
-        # Columns of the decoder covariates in PIANO's augmented matrix, which has a column for every category; not saved
-        # in the state_dict, as they follow from the architecture
-        self.register_buffer('decoder_covariate_columns', self._decoder_covariate_columns(), persistent=False)
-
-        # First column of the continuous covariates in PIANO's augmented matrix: after the counts and every categorical
-        # block (single-category ones included)
-        self.continuous_start = self.input_size + self._n_batch_columns() + sum(self.n_cats_per_cov)
+        # Every categorical block occupies columns in the input, but the decoder skips single-category blocks.
+        categorical_blocks = (self.n_batch, *self.n_cats_per_cov) if self.has_batch_column else self.n_cats_per_cov
+        self.continuous_start = self.input_size + sum(categorical_blocks)
+        self.n_covariate_dims = sum(n for n in categorical_blocks if n > 1)
+        columns = self._decoder_covariate_columns(categorical_blocks)
+        self.register_buffer('decoder_covariate_columns', columns, persistent=False)
 
         # Batch normalisation settings, scvi-tools' by default
         self.bn_eps = batchnorm_eps
@@ -183,18 +179,9 @@ class EtudeSCVI(Etude):
         for in_size, out_size in layer_sizes:
             nn.Linear(in_size, out_size)
 
-    def _n_batch_columns(self):
-        """Number of columns of the one-hot batch in PIANO's augmented matrix: none without a batch column."""
-        return self.n_batch if self.has_batch_column else 0
-
-    def _decoder_covariate_columns(self):
-        """
-        Indices, in PIANO's augmented matrix [counts | one-hot batch | one-hot of each other categorical covariate], of
-        the decoder covariates: every categorical block except those of a single category (so never the batch without a
-        batch column, whose one batch is a single category). Shape (C,).
-        """
+    def _decoder_covariate_columns(self, categorical_blocks):
+        """Indices of the categorical columns used by the decoder in the augmented input matrix."""
         columns, start = [], self.input_size
-        categorical_blocks = (self.n_batch, *self.n_cats_per_cov) if self.has_batch_column else self.n_cats_per_cov
         for n_categories in categorical_blocks:
             if n_categories > 1:
                 columns.append(torch.arange(start, start + n_categories))

@@ -30,10 +30,6 @@ def posterior_latents(posterior_dist, mc_samples):
         return posterior_dist.loc.unsqueeze(0)
     return posterior_dist.sample([mc_samples])
 
-def batch_latents(posterior_dist, mc_samples):
-    """Return one row per cell, averaging over draws in latent space."""
-    return torch.mean(posterior_latents(posterior_dist, mc_samples), dim=0).cpu().numpy()
-
 @contextmanager
 def evaluation(network):
     """Run inference without gradients. As before, a failed call leaves the network in evaluation mode."""
