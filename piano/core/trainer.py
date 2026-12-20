@@ -187,7 +187,8 @@ class Trainer:
         """
         nvtx.range_push("Train model")
         with matmul_precision(self.run.config.training.matmul_precision), self.plan.training_context():
-            setup = self._start()
+            setup = self.plan.setup()
+            self.checkpoints.make_folder()
             n_epochs_trained = self._train_epochs(setup)
             self._finish(n_epochs_trained)
         nvtx.range_pop()  # "Train model"
@@ -195,12 +196,6 @@ class Trainer:
             best_epoch=self.plan.best_epoch, history=self.plan.history, train_indices=self.plan.train_indices,
             validation_indices=self.plan.validation_indices, n_obs=self.plan.n_obs,
         )
-
-    def _start(self):
-        """Set up the plan (loaders, optimizer, its note), then make the files' folder."""
-        setup = self.plan.setup()
-        self.checkpoints.make_folder()
-        return setup
 
     def _train_epochs(self, setup):
         """The epoch loop, until max_epochs or until the plan asks to stop; returns the number of epochs trained."""
