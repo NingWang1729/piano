@@ -249,6 +249,7 @@ def test_round_trip_after_training_gives_identical_latents_and_state(tmp_path, c
     model = make_trained_model(class_name, adata, **kwargs)
     model.save(str(tmp_path / 'model'))
 
+    assert isinstance(torch.load(tmp_path / 'model' / STATE_FILE, weights_only=True), dict)
     loaded = load(class_name, tmp_path / 'model', adata=adata)
 
     assert type(loaded) is model_class(class_name)
@@ -464,13 +465,9 @@ def edit_state_file(folder, edit):
     torch.save(values, path)
 
 
-@pytest.mark.parametrize('trained', [False, True], ids=['untrained', 'trained'])
 @pytest.mark.parametrize('class_name, kwargs', SAVED_STATE_MODELS)
-def test_state_file_loads_weights_only(tmp_path, class_name, kwargs, trained):
-    # Every value a save holds is one torch's weights-only load reads (no numpy, no classes), for every kind of model
+def test_untrained_state_file_loads_weights_only(tmp_path, class_name, kwargs):
     model = make_model(class_name, **kwargs)
-    if trained:
-        model.train(**TRAIN)
     model.save(str(tmp_path / 'model'))
 
     assert isinstance(torch.load(tmp_path / 'model' / STATE_FILE, weights_only=True), dict)

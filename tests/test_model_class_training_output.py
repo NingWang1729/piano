@@ -165,14 +165,6 @@ def test_default_train_prints_one_line_per_epoch_and_no_other_note(name, tmp_pat
 
 
 @pytest.mark.parametrize('name', CLASS_NAMES)
-def test_default_train_shows_no_minibatch_bar(name, capfd):
-    # The minibatch bar is off by default (it was on before the change)
-    make_model(name).train(**TRAIN)
-
-    assert_no_progress_bar(capfd.readouterr().err)
-
-
-@pytest.mark.parametrize('name', CLASS_NAMES)
 def test_show_minibatch_progress_shows_the_bar_labeled_as_the_epoch_lines(name, capfd):
     # The bar goes to stderr, labeled with the 1-based "Epoch n/N" of the lines;
     # the epoch lines still go to stdout
@@ -450,10 +442,11 @@ def test_output_settings_of_a_call_do_not_carry_into_the_next(name, tmp_path, ca
 # Nothing of a call is left on the model, also when training raises
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('name', CLASS_NAMES)
-def test_model_saves_after_train(name, tmp_path):
+def test_default_train_hides_the_minibatch_bar_and_allows_saving(name, tmp_path, capfd):
     model = make_model(name)
     model.train(**TRAIN)
 
+    assert_no_progress_bar(capfd.readouterr().err)
     assert_model_saves(model, tmp_path / 'model')
 
 
