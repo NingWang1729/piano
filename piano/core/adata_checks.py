@@ -544,17 +544,8 @@ def check_same_genes_as_model(adata, var_names, index):
 def _check_stratify_column(adata, index, column):
     """Raise an error if the stratify column of adata.obs cannot give every cell a class label."""
     _check_obs_has_column(adata, index, column, 'stratify_column')
-    _check_stratify_labels(adata.obs[column], index, column)
-
-
-def _check_stratify_labels(values, index, column):
-    """
-    Raise an error if the stratify column has missing labels (NaN, None or pd.NA).
-
-    np.unique cannot sort str labels mixed with NaN, and fails with a bare TypeError; treating NaN as a class of its
-    own would instead give it its own samples_per_class quota and silently skew the sampling.
-    """
-    n_nan = int(values.isna().sum())
+    # Missing labels can break sorting or silently receive their own sampling quota.
+    n_nan = int(adata.obs[column].isna().sum())
     if n_nan > 0:
         raise ValueError(
             f"adata {index}.obs['{column}'] has {n_nan} NaN values, but stratified sampling needs a class for every cell: "
