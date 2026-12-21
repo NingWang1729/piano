@@ -578,3 +578,19 @@ def test_inference_settings_during_and_after_prediction(name, precision, method,
     assert observed == [(precision, name == 'scvi-exact')]
     assert torch.get_float32_matmul_precision() == caller_settings['matmul_precision']
     assert torch.backends.cudnn.benchmark == caller_settings['cudnn_benchmark']
+
+def test_predict_copies_reused_batches_before_advancing(inference):
+    from piano.nn._inference import predict_in_batches
+
+    loader = inference.inference_loader(cpu_query_dataset(inference), 3, 'CPU', 0, 'cpu')
+    buffer = np.empty((3, 1), dtype=np.float32)
+    position = 0
+
+    def predict(batch):
+        nonlocal position
+        buffer[:len(batch), 0] = np.arange(position, position + len(batch))
+        position += len(batch)
+        return buffer[:len(batch)]
+
+    actual = predict_in_batches(loader, 'cpu', predict)
+    np.testing.assert_array_equal(actual[:, 0], np.arange(len(loader.dataset)))

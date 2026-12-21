@@ -206,3 +206,42 @@ def test_mixed_drop_last(mixed_sources, scheduled_blocks, batches):
     for rows in epochs:
         assert len(np.unique(rows[:, -1])) == 96
         np.testing.assert_array_equal(rows, np.vstack([by_dose[dose] for dose in rows[:, -1]]))
+
+def test_inference_delegates_to_source_loader(tmp_path, monkeypatch):
+    data = make_store(77, 1, ['a', 'b'])
+    anntile.write(data[:, ::-1].copy(), tmp_path / 'query', cell_order='shuffle')
+    source = anntile.open(tmp_path / 'query', mode='backed')
+    model = make_model(PIANO, data, memory_mode='CPU')
+    expected = model.get_latent_representation(data, batch_size=32)
+    counts = model.get_counterfactuals(data, covariates=None, batch_size=32)
+    mapped = []
+    original = anntile.AnnTileLoader.map_batches
+
+    def record(loader, predict, **kwargs):
+        mapped.append(loader)
+        return original(loader, predict, **kwargs)
+
+    monkeypatch.setattr(anntile.AnnTileLoader, 'map_batches', record)
+    rows = [76, 2, 76, 0]
+    actual = model.get_latent_representation(source, rows, batch_size=32, memory_mode='backed')
+    reconstructed = model.get_counterfactuals(source, covariates=None, batch_size=32, memory_mode='backed')
+    np.testing.assert_allclose(actual, expected[rows], rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(reconstructed, counts, rtol=1e-5, atol=1e-6)
+    assert len(mapped) == 2
+    for loader in mapped:
+        with pytest.raises(RuntimeError, match='closed'):
+            iter(loader)
+    observed = []
+    predict = model.module.get_batch_latent_representation
+
+    def record_batch(batch, **kwargs):
+        observed.append(batch[:, :data.n_vars].cpu().numpy().copy())
+        return predict(batch, **kwargs)
+
+    monkeypatch.setattr(model.module, 'get_batch_latent_representation', record_batch)
+    for size, draws in [(32, 2), (13, 0)]:
+        observed.clear()
+        model.get_latent_representation(source, batch_size=size, mc_samples=draws, memory_mode='backed')
+        assert [len(batch) for batch in observed] == [size] * (len(data) // size) + [len(data) % size]
+        np.testing.assert_array_equal(np.vstack(observed), data.X.toarray())
+    assert len(mapped) == 2

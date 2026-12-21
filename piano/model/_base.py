@@ -21,6 +21,7 @@ _BaseModel holds a model's state (its settings, encodings, network and training 
 scvi-tools' train(), get_latent_representation(), save() and load() onto the units of piano.core.
 """
 
+from contextlib import nullcontext
 import os
 import sys
 import types
@@ -580,8 +581,8 @@ class _BaseModel:
         self._check_memory_mode_reads_sparse_covariates(memory_mode)
         if adata is not None:
             validate_latent_query(adata, memory_mode, config, encodings)
-        loader = self._inference_loader(adata, batch_size, memory_mode, config)
-        with inference_settings(config):
+        batches = self._inference_loader(adata, batch_size, memory_mode, config, mc_samples)
+        with batches as loader, inference_settings(config):
             latent = self.module.get_latent_representation(loader, mc_samples=mc_samples)
         # All cells go through the model and indices select rows afterwards (possible optimization: embed only those)
         return latent if indices is None else latent[np.asarray(indices)]
@@ -602,7 +603,7 @@ class _BaseModel:
         """Return the model's settings with this call's output settings, print_notes read from the notes switch now."""
         return self._model_state.config.replace(**_model_class_output())
 
-    def _inference_loader(self, adata, batch_size, memory_mode, config):
+    def _inference_loader(self, adata, batch_size, memory_mode, config, mc_samples):
         """Read a validated query or reuse the training dataset when its memory mode matches."""
         # Exact scVI matches scvi-tools' 128 cells per batch because the batch size can change floating-point results.
         if batch_size is None:
@@ -614,7 +615,17 @@ class _BaseModel:
         else:
             dataset = query_dataset(adata, memory_mode, config, encodings)
         # A numpy integer becomes a Python int: torch's split refuses a numpy integer
-        return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers, self.device)
+        batch_size = int(batch_size)
+        workers = config.data.num_workers
+        # Keep draw order, exact scVI batch boundaries, and explicit worker settings intact.
+        factory = getattr(getattr(dataset, 'source', None), 'inference_loader', None)
+        if callable(factory) and not mc_samples and not config.model.exact and workers in (0, 'auto'):
+            loader = factory(batch_size=batch_size, genes=dataset.columns, device=self.device,
+                             covariates=dataset.aug_data if dataset.aug_data.shape[1] else None,
+                             mode=memory_mode.removeprefix('Sparse').lower())
+            if loader is not None:
+                return loader
+        return nullcontext(inference_loader(dataset, batch_size, memory_mode, workers, self.device))
 
     def load_weights(self, path, accelerator='auto', device='auto'):
         """

@@ -245,10 +245,10 @@ class PIANO(_BaseModel):
         if adata is not None:
             validate_counterfactual_query(adata, covariates, memory_mode, config, encodings)
 
-        loader = self._inference_loader(adata, batch_size, memory_mode, config)
         # covariates=None decodes the cells' own covariates (a reconstruction): no mask and values
         mask, values = None, None
         if covariates is not None:
             mask, values = counterfactual_mask_and_values(covariates, encodings)
-        with inference_settings(config):
+        batches = self._inference_loader(adata, batch_size, memory_mode, config, mc_samples)
+        with batches as loader, inference_settings(config):
             return self.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)

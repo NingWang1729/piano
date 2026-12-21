@@ -49,7 +49,7 @@ class Etude(nn.Module, ABC):
         """Return a NumPy array with one latent vector per cell in loader order."""
         with _inference.evaluation(self):
             return _inference.predict_in_batches(dataloader, self.device, self.get_batch_latent_representation,
-                                                 mc_samples=mc_samples)
+                                                 exact=getattr(self, 'exact', False), mc_samples=mc_samples)
 
     def get_counterfactuals(self, dataloader, mask=None, counterfactuals=None, mc_samples=0):
         """Return expected counts in loader order. Networks without counterfactual support raise NotImplementedError."""

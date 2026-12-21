@@ -124,10 +124,36 @@ When shuffling, PIANO samples file-order and user-ordered stores by cell because
 neighbors may be correlated. These stores and cell subsets use indexed reads from disk.
 Other eligible stores can still stream blocks in the same run. Stratified sampling, scVI
 splits, and explicit positive worker counts use indexed reads for all tiles. PIANO warns
-when training takes this path. Inference always uses indexed reads for AnnTile.
+when training takes this path.
 
 PIANO applies `drop_last=True` once across all sources. Pass `drop_last=False` to include
 a partial batch. Compiled block training can cache separate graphs for the two sizes.
+
+### Per-cell inference
+
+Use the same model calls for AnnData and AnnTile. Results follow the input cells.
+For example, store a latent representation in an AnnData object's observation matrix:
+
+```python
+adata.obsm["X_latent"] = model.get_latent_representation(adata)
+```
+
+A single indexed source can provide `inference_loader(batch_size=..., genes=...,
+covariates=..., mode=..., device=...)`. Genes are column positions in the current
+view. Covariates are encoded rows in input order or `None`. Return a context
+manager for a loader of joined counts and covariates, or `None` to use indexed
+reads. The loader's `map_batches(predict)` can process independent batches in
+any order and must return a NumPy array in source order.
+
+PIANO keeps the ordinary loader for Monte Carlo draws, exact scVI, multiple
+sources, and explicit positive worker counts. AnnTile also uses indexed reads
+for AnnTile views that subset cells and for batch sizes that do not fit whole
+blocks. Passing `indices` to `get_latent_representation` selects rows after
+predicting on the full input, preserving the requested order and duplicates.
+
+On shuffled stores, the cells in the final short batch can change. GPU kernels
+may round differently for different batch sizes, especially with TF32. Use
+`matmul_precision="highest"` to request full FP32 matrix multiplication.
 
 ### Fixed training order
 
