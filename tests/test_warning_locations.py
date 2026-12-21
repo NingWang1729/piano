@@ -381,3 +381,20 @@ def test_warn_from_a_sibling_folder_of_piano_points_at_its_line():
         warnings.simplefilter('always')
         user['main'](helpers)
     assert [(warning.filename, warning.lineno) for warning in record] == [(user_file, 2)]
+
+def test_context_manager_warning_points_at_the_caller():
+    helpers = compile_piano_module("""
+from contextlib import contextmanager
+from piano._warnings import warn
+
+@contextmanager
+def opening():
+    warn('opening a loader')
+    yield
+""", '_test_loader.py', 'piano._test_loader')
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        line = inspect.currentframe().f_lineno + 1
+        with helpers['opening']():
+            pass
+    assert [(w.filename, w.lineno) for w in record] == [(__file__, line)]
