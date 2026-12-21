@@ -256,3 +256,34 @@ def test_etude_respects_external_loader(tmp_path, options):
         expected = module.get_latent_representation(iter(loader))
         loader.set_epoch(0)
         np.testing.assert_array_equal(module.get_latent_representation(loader), expected)
+
+def test_map_training_stores(tmp_path, monkeypatch):
+    originals = [make_store(39, 1, ['a', 'b']), make_store(35, 2, ['b', 'c'])]
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    anntile.write(originals[0], first, cell_order='shuffle')
+    anntile.write(originals[1][:, ::-1].copy(), second, cell_order='shuffle')
+    tiles = [anntile.open(first), anntile.open(second)[:, ::-1]]
+    model = make_model(PIANO, tiles, memory_mode='CPU')
+    reference = make_model(PIANO, originals, memory_mode='CPU')
+    reference.module.load_state_dict(model.module.state_dict())
+    calls = []
+    original = anntile.AnnTileLoader.map_batches
+
+    def record(loader, predict):
+        calls.append(loader)
+        return original(loader, predict)
+
+    monkeypatch.setattr(anntile.AnnTileLoader, 'map_batches', record)
+    rows = [73, 38, 39, 0, 39]
+    actual = model.get_latent_representation(indices=rows, batch_size=32)
+    expected = reference.get_latent_representation(indices=rows, batch_size=32)
+    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(model.get_counterfactuals(batch_size=32), reference.get_counterfactuals(batch_size=32),
+                               rtol=1e-5, atol=1e-6)
+    assert len(calls) == 2
+    model.get_latent_representation(batch_size=32, mc_samples=2)
+    np.testing.assert_allclose(model.get_latent_representation(batch_size=13),
+                               reference.get_latent_representation(batch_size=13), rtol=1e-5, atol=1e-6)
+    mixed = make_model(PIANO, [tiles[0], originals[1]], memory_mode='CPU')
+    mixed.get_latent_representation(batch_size=32)
+    assert len(calls) == 2

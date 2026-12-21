@@ -38,7 +38,7 @@ from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mo
 from piano.core.model_factory import model_implementation
 from piano.core.torch_settings import matmul_precision
 from piano.core.loaders import PredictionBatches, make_loader, map_ordered
-from piano.core.training_data import make_dataset
+from piano.core.training_data import indexed_datasets, make_dataset
 from piano.utils.covariates import UNLABELED
 from piano.utils.preprocessing import _get_counts_matrix
 
@@ -117,15 +117,34 @@ def inference_loader(dataset, batch_size, memory_mode, num_workers, device):
                             num_workers=workers)
     return loader
 
+def _source_loader(dataset, batch_size, memory_mode, device):
+    """Use a shared loader only when every source supports the same traversal."""
+    parts = indexed_datasets(dataset)
+    if not parts:
+        return None
+    first = parts[0]
+    options = dict(batch_size=batch_size, device=device, mode=memory_mode.removeprefix('Sparse').lower())
+    if len(parts) == 1:
+        factory = getattr(first.source, 'inference_loader', None)
+        if callable(factory):
+            return factory(genes=first.columns, covariates=first.aug_data if first.aug_data.shape[1] else None,
+                           **options)
+        return None
+
+    sources = [getattr(part, 'source', None) for part in parts]
+    factory = getattr(sources[0], 'inference_loader_for_stores', None)
+    if not callable(factory) or any(type(source) is not type(sources[0]) for source in sources):
+        return None
+    genes = first.source.var_names[first.columns]
+    covariates = [part.aug_data for part in parts] if first.aug_data.shape[1] else None
+    return factory(sources, genes=genes, covariates=covariates, **options)
+
 @contextmanager
 def prediction_batches(dataset, batch_size, memory_mode, config, device, mc_samples):
     """Allow independent predictions to use source order restoration. Keep exact batches and draw order intact."""
     workers = config.data.num_workers
-    factory = getattr(getattr(dataset, 'source', None), 'inference_loader', None)
-    if callable(factory) and not mc_samples and not config.model.exact and workers in (0, 'auto'):
-        loader = factory(batch_size=batch_size, genes=dataset.columns, device=device,
-                         covariates=dataset.aug_data if dataset.aug_data.shape[1] else None,
-                         mode=memory_mode.removeprefix('Sparse').lower())
+    if not mc_samples and not config.model.exact and workers in (0, 'auto'):
+        loader = _source_loader(dataset, batch_size, memory_mode, device)
         if loader is not None:
             with loader as active:
                 yield PredictionBatches(active.map_batches)

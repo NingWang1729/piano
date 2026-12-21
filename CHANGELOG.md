@@ -9,6 +9,7 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 - Latent representations and counterfactual predictions now fill one result array directly.
   Compatible sources can supply a loader that restores cell order during deterministic inference.
+  Predictions over compatible AnnTile training stores use one loader and retain input order.
   Direct Etude calls respect the supplied loader’s order and sample size.
 
 - Pass an open AnnTile or a compatible indexed count source to PIANO or SCVI for training and inference.
