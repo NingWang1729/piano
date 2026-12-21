@@ -594,3 +594,32 @@ def test_predict_copies_reused_batches_before_advancing(inference):
 
     actual = predict_in_batches(loader, 'cpu', predict)
     np.testing.assert_array_equal(actual[:, 0], np.arange(len(loader.dataset)))
+
+@pytest.mark.parametrize('has_mapper', [True, False])
+def test_external_prediction_respects_sample(inference, has_mapper):
+    from piano.nn._inference import predict_in_batches
+
+    class Dataset:
+        def __len__(self):
+            pytest.fail("Sample size cannot be inferred from the full dataset")
+
+    class Sample:
+        dataset = Dataset()
+
+        def __iter__(self):
+            yield next(iter(inference.inference_loader(cpu_query_dataset(inference), 3, 'CPU', 0, 'cpu')))
+
+    sample = Sample()
+    if has_mapper:
+        sample.map_batches = lambda predict: pytest.fail("Only model loaders may change traversal")
+    result = predict_in_batches(sample, 'cpu', lambda batch: batch.cpu().numpy())
+    np.testing.assert_array_equal(result, next(iter(sample)).numpy())
+    assert result.base is None
+
+def test_predict_uneven_stream():
+    from piano.nn._inference import predict_in_batches
+
+    values = torch.arange(22).reshape(11, 2).float()
+    batches = iter(values.split([1, 2, 5, 3]))
+    actual = predict_in_batches(batches, 'cpu', lambda batch: batch.numpy())
+    np.testing.assert_array_equal(actual, values.numpy())

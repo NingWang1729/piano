@@ -21,7 +21,6 @@ _BaseModel holds a model's state (its settings, encodings, network and training 
 scvi-tools' train(), get_latent_representation(), save() and load() onto the units of piano.core.
 """
 
-from contextlib import nullcontext
 import os
 import sys
 import types
@@ -48,7 +47,7 @@ from piano.core.devices import (
     memory_mode_for_device, train_device, warn_cpu_without_gpu,
 )
 from piano.core.inference import (
-    check_mc_samples, inference_loader, inference_memory_mode, inference_settings,
+    check_mc_samples, prediction_batches, inference_memory_mode, inference_settings,
     query_dataset, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
@@ -614,18 +613,7 @@ class _BaseModel:
             dataset = data.inference_dataset(memory_mode, config, encodings)
         else:
             dataset = query_dataset(adata, memory_mode, config, encodings)
-        # A numpy integer becomes a Python int: torch's split refuses a numpy integer
-        batch_size = int(batch_size)
-        workers = config.data.num_workers
-        # Keep draw order, exact scVI batch boundaries, and explicit worker settings intact.
-        factory = getattr(getattr(dataset, 'source', None), 'inference_loader', None)
-        if callable(factory) and not mc_samples and not config.model.exact and workers in (0, 'auto'):
-            loader = factory(batch_size=batch_size, genes=dataset.columns, device=self.device,
-                             covariates=dataset.aug_data if dataset.aug_data.shape[1] else None,
-                             mode=memory_mode.removeprefix('Sparse').lower())
-            if loader is not None:
-                return loader
-        return nullcontext(inference_loader(dataset, batch_size, memory_mode, workers, self.device))
+        return prediction_batches(dataset, int(batch_size), memory_mode, config, self.device, mc_samples)
 
     def load_weights(self, path, accelerator='auto', device='auto'):
         """

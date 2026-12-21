@@ -16,6 +16,10 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
 import torch
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 
@@ -50,3 +54,31 @@ def make_loader(dataset, *, batch_size, memory_mode, device, num_workers, indice
                         num_workers=num_workers, worker_init_fn=worker_init_fn, generator=generator,
                         persistent_workers=persistent_workers, pin_memory=pin_memory)
     return loader, len(sampler) * batch_size if drop_last else n_cells
+
+@dataclass(frozen=True)
+class PredictionBatches:
+    """Explicitly delegate placement for a model call. External Etude loaders always use iteration order."""
+
+    map_batches: Callable
+
+def map_ordered(dataloader, predict, *, n_cells=None):
+    """Copy each prediction before advancing. Grow only for iterators with unknown output size."""
+    result = None
+    used = 0
+    for batch in dataloader:
+        values = predict(batch)
+        end = used + len(values)
+        if result is None:
+            capacity = end if n_cells is None else n_cells
+            result = np.empty((capacity, *values.shape[1:]), dtype=values.dtype)
+        elif end > len(result):
+            # An iterator of unknown length may outgrow the buffer. Doubling capacity
+            # avoids copying all prior predictions on every batch.
+            result.resize((max(end, 2 * len(result)), *result.shape[1:]))
+        result[used:end] = values
+        used = end
+    if result is None:
+        raise ValueError("dataloader yielded 0 batches. Supply a dataloader that yields at least one batch.")
+    if used != len(result):
+        result.resize((used, *result.shape[1:]))
+    return result

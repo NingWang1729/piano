@@ -130,14 +130,14 @@ def record_training_batches(monkeypatch):
 def record_inference_batches(monkeypatch):
     """Record the batches inference calls read from their loader; returns the list they are appended to."""
     batches = []
-    inference_loader = piano.model._base.inference_loader
+    inference_loader = piano.core.inference.inference_loader
 
     def recording_loader(*args, **kwargs):
         for batch in inference_loader(*args, **kwargs):
             batches.append(batch)
             yield batch
 
-    monkeypatch.setattr(piano.model._base, 'inference_loader', recording_loader)
+    monkeypatch.setattr(piano.core.inference, 'inference_loader', recording_loader)
     return batches
 
 

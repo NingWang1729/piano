@@ -245,3 +245,14 @@ def test_inference_delegates_to_source_loader(tmp_path, monkeypatch):
         assert [len(batch) for batch in observed] == [size] * (len(data) // size) + [len(data) % size]
         np.testing.assert_array_equal(np.vstack(observed), data.X.toarray())
     assert len(mapped) == 2
+
+@pytest.mark.parametrize('options', [dict(shuffle=True, seed=42), dict(drop_last=True)])
+def test_etude_respects_external_loader(tmp_path, options):
+    data = make_store(77, 1, ['a', 'b'])
+    anntile.write(data, tmp_path / 'query')
+    module = make_model(PIANO, data, memory_mode='CPU').module
+    with anntile.AnnTileLoader(tmp_path / 'query', batch_size=32, device='cpu', mode='backed',
+                               output='joined', **options) as loader:
+        expected = module.get_latent_representation(iter(loader))
+        loader.set_epoch(0)
+        np.testing.assert_array_equal(module.get_latent_representation(loader), expected)

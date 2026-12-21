@@ -21,6 +21,7 @@ covariates, and supply the torch settings used by the model classes when they ca
 
 from collections.abc import Iterable
 from contextlib import contextmanager
+from functools import partial
 
 import anndata as ad
 import numpy as np
@@ -36,7 +37,7 @@ from piano.core.config import canonical_memory_mode, is_integer
 from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, is_auto, loader_num_workers
 from piano.core.model_factory import model_implementation
 from piano.core.torch_settings import matmul_precision
-from piano.core.loaders import make_loader
+from piano.core.loaders import PredictionBatches, make_loader, map_ordered
 from piano.core.training_data import make_dataset
 from piano.utils.covariates import UNLABELED
 from piano.utils.preprocessing import _get_counts_matrix
@@ -115,6 +116,23 @@ def inference_loader(dataset, batch_size, memory_mode, num_workers, device):
     loader, _ = make_loader(dataset, batch_size=batch_size, memory_mode=memory_mode, device=device,
                             num_workers=workers)
     return loader
+
+@contextmanager
+def prediction_batches(dataset, batch_size, memory_mode, config, device, mc_samples):
+    """Allow independent predictions to use source order restoration. Keep exact batches and draw order intact."""
+    workers = config.data.num_workers
+    factory = getattr(getattr(dataset, 'source', None), 'inference_loader', None)
+    if callable(factory) and not mc_samples and not config.model.exact and workers in (0, 'auto'):
+        loader = factory(batch_size=batch_size, genes=dataset.columns, device=device,
+                         covariates=dataset.aug_data if dataset.aug_data.shape[1] else None,
+                         mode=memory_mode.removeprefix('Sparse').lower())
+        if loader is not None:
+            with loader as active:
+                yield PredictionBatches(active.map_batches)
+            return
+
+    loader = inference_loader(dataset, batch_size, memory_mode, workers, device)
+    yield PredictionBatches(partial(map_ordered, loader, n_cells=len(dataset)))
 
 # ---------------------------------------------------------------------------
 # Checks of a call's arguments, before any data are read
