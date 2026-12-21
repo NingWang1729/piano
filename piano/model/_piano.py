@@ -19,11 +19,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 from piano._warnings import warn
 from piano.core.config import EARLY_STOPPING_MONITORS, check_covariate_kinds, validate_integer
 from piano.core.defaults import PIANO_DEFAULTS, PIANO_DISTRIBUTION
-from piano.core.inference import (
-    canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples,
-    counterfactual_mask_and_values, inference_memory_mode, inference_settings, wrap_scalar_index,
+from piano.core.counterfactuals import (
+    canonical_counterfactual_covariates, check_counterfactual_covariates, counterfactual_mask_and_values,
     validate_counterfactual_query,
 )
+from piano.core.inference import check_mc_samples, inference_memory_mode, inference_settings, wrap_scalar_index
 from piano.model._arguments import PLAN_KWARGS_SETTINGS, get_init_args, resolve_constructor_settings
 from piano.model._base import _BaseModel
 
