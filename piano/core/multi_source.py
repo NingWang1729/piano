@@ -22,7 +22,7 @@ from contextlib import ExitStack, closing
 import numpy as np
 import torch
 
-from piano.utils.data import count_batches
+from piano.utils.data import batch_on_device, count_batches, sends_stored_counts
 
 # The sampler defines one cell order across inputs without joining their count matrices.
 # The loader groups requests by source for I/O, then restores the sampled order within each batch.
@@ -133,6 +133,7 @@ class MultiSourceLoader:
         self.parts = parts
         self.tiles = tiles
         self.device = run.device
+        self.compact = sends_stored_counts(run.config.data.memory_mode, run.device)
         self.batch_size = run.config.training.batch_size
         self.drop_last = run.config.data.drop_last
         self.rng = None if seed is None else np.random.default_rng(seed)
@@ -190,14 +191,16 @@ class MultiSourceLoader:
                 piece = _block_rows(reader, held, self.widths[i], local)
             else:
                 part = self.parts[i]
-                rows = torch.as_tensor(local, device=part.aug_data.device)
-                piece = part[rows]
-            piece = piece.to(self.device)
+                rows = torch.from_numpy(local).to(part.aug_data.device, non_blocking=True)
+                # Keep counts compact during transfer. The device conversion below
+                # restores unsigned values before joining them with floating-point covariates.
+                piece = part.stored_batch(rows) if self.compact else part[rows]
+            piece = batch_on_device(piece, self.device)
             if len(where) == len(order):
                 return piece
             if result is None:
                 result = piece.new_empty((len(order), piece.shape[1]))
             # The source groups partition the batch slots. Writing each group at its
             # original positions fills every row once without a second batch for sorting.
-            result.index_copy_(0, torch.as_tensor(where, device=self.device), piece)
+            result.index_copy_(0, torch.from_numpy(where).to(self.device, non_blocking=True), piece)
         return result

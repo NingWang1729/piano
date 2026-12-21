@@ -406,3 +406,32 @@ def test_pooled_shuffled_stores(tmp_path, used_loaders, batches, drop_last):
     assert not np.array_equal(epochs[0], epochs[1])
     if drop_last:
         assert set(epochs[0, :, -1]) != set(epochs[1, :, -1])
+
+@pytest.mark.parametrize('mode', ['CPU', 'SparseCPU'])
+def test_mixed_compact_transfer(mode, tmp_path, monkeypatch, batches):
+    import torch
+    from piano.core import multi_source
+    from piano.utils.data import StoredBatch, batch_on_device
+
+    if not torch.cuda.is_available():
+        pytest.skip('needs CUDA')
+    originals = [make_store(65, 1, ['a', 'b']), make_store(67, 2, ['b', 'c'])]
+    originals[0].X[0, 0] = 65535
+    path = tmp_path / 'shuffled'
+    anntile.write(originals[1], path, cell_order='shuffle', seed=9)
+    sent = []
+
+    def record(batch, device):
+        if isinstance(batch, StoredBatch):
+            assert batch.counts.dtype == torch.int16
+            sent.append(len(batch.counts))
+        return batch_on_device(batch, device)
+
+    monkeypatch.setattr(multi_source, 'batch_on_device', record, raising=False)
+    sources = [originals[0], anntile.open(path, mode='backed')]
+    model = make_model(PIANO, sources, memory_mode=mode)
+    model.train(max_epochs=1, accelerator='gpu', drop_last=False, batch_size=64)
+    assert sum(sent) == len(originals[0])
+    actual = np.vstack(batches)
+    expected = expected_rows(originals)
+    np.testing.assert_array_equal(actual[actual[:, -1].argsort()], expected[expected[:, -1].argsort()])
