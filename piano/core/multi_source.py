@@ -175,7 +175,7 @@ class MultiSourceLoader:
 
     def _batch(self, order, sources, readers):
         """Restore global positions after fetching each source's rows together."""
-        pieces, positions = [], []
+        result = None
         for i in np.unique(sources):
             where = np.flatnonzero(sources == i)
             local = order[where] - self.boundaries[i]
@@ -186,11 +186,12 @@ class MultiSourceLoader:
                 part = self.parts[i]
                 rows = torch.as_tensor(local, device=part.aug_data.device)
                 piece = part[rows]
-            pieces.append(piece.to(self.device))
-            positions.append(where)
-        if len(pieces) == 1:
-            return pieces[0]
-        # Grouping B, A, A by source gives positions [1, 2, 0]. Sorting
-        # the positions returns the indices that undo the grouping for every column.
-        restore = torch.as_tensor(np.argsort(np.concatenate(positions)), device=self.device)
-        return torch.cat(pieces)[restore]
+            piece = piece.to(self.device)
+            if len(where) == len(order):
+                return piece
+            if result is None:
+                result = piece.new_empty((len(order), piece.shape[1]))
+            # The source groups partition the batch slots. Writing each group at its
+            # original positions fills every row once without a second batch for sorting.
+            result.index_copy_(0, torch.as_tensor(where, device=self.device), piece)
+        return result
