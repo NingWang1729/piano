@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import contextlib
 import numbers
+from collections.abc import MutableMapping
 from functools import singledispatch
-from typing import List, Literal, Sequence
+from typing import TYPE_CHECKING, List, Literal, Sequence
 
 import anndata as ad
 import numba
@@ -15,7 +16,10 @@ from scipy.sparse import csr_matrix, csc_matrix, csr_array, csc_array
 from skmisc.loess import loess
 
 from piano._warnings import warn
-from piano.utils.data import _check_backed_view_keeps_cells
+from piano.utils.data import _check_backed_view_keeps_cells, is_indexed_source
+
+if TYPE_CHECKING:
+    from piano.data import DataSource
 
 # From ScanPy: https://github.com/scverse/scanpy/blob/main/src/scanpy/_compat.py#L47
 CSRBase = csr_matrix | csr_array
@@ -154,15 +158,13 @@ def _check_enough_variable_genes(non_zero: np.ndarray, cells: str) -> None:
         )
 
 
-def _canonicalize_adata_list(adata: ad.AnnData | list[ad.AnnData] | tuple[ad.AnnData, ...]) -> List[ad.AnnData]:
-    """Return adata as a list of AnnDatas: one AnnData becomes a list of one, a list or tuple becomes a list."""
-    if isinstance(adata, ad.AnnData):
-        return [adata]
-    is_adata_sequence = isinstance(adata, (list, tuple)) and len(adata) > 0
-    if is_adata_sequence and all(isinstance(one_adata, ad.AnnData) for one_adata in adata):
-        return list(adata)
+def _canonicalize_adata_list(adata) -> list[DataSource]:
+    """Normalize a single source or a nonempty sequence without accessing AnnData counts."""
+    sources = list(adata) if isinstance(adata, (list, tuple)) else [adata]
+    if sources and all(isinstance(source, ad.AnnData) or is_indexed_source(source) for source in sources):
+        return sources
     raise ValueError(
-        f"adata must be an AnnData or a non-empty list or tuple of AnnDatas, not {type(adata).__name__}: "
+        f"adata must be an AnnData or a non-empty list or tuple of AnnDatas (indexed sources such as AnnTile also work), not {type(adata).__name__}: "
         f"pass e.g. adata or [adata_1, adata_2]"
     )
 
@@ -270,7 +272,7 @@ def _hvg_sort_order(flavor: str) -> tuple[list[str], list[bool]]:
 
 
 def highly_variable_genes(
-    adata: ad.AnnData | list[ad.AnnData] | tuple[ad.AnnData, ...],
+    adata: DataSource | list[DataSource] | tuple[DataSource, ...],
     *,
     layer: str | None = None,
     n_top_genes: int = 2000,
@@ -283,18 +285,20 @@ def highly_variable_genes(
     genes: Sequence[str] | None = None,
     chunk_size: int = 10_000,
 ) -> pd.DataFrame | None:
-    """Annotate highly variable genes of raw counts, jointly across one or several AnnDatas.
+    """Annotate highly variable genes of raw counts, jointly across AnnData and indexed sources.
 
     A drop-in for scanpy.pp.highly_variable_genes with flavor 'seurat_v3' or 'seurat_v3_paper': same argument names,
     results, ``var`` columns and ``uns['hvg']``. Several AnnDatas (with the same genes in the same order) give the same
     result as one concatenated AnnData, without concatenating them: the gene means and variances are pooled across
     them. AnnDatas read with ``anndata.read_h5ad(path, backed='r')`` keep their counts on disk and are read in chunks
-    of chunk_size cells; summing in chunks changes results only by floating-point rounding.
+    of chunk_size cells. Rounding at different chunk boundaries can affect the LOESS fit near tied means.
 
     Parameters
     ----------
     adata
-        An AnnData, or a list or tuple of AnnDatas, holding raw counts (cells x genes).
+        An AnnData, an AnnTile, or a list or tuple mixing them in the same gene order. Indexed sources
+        read X in chunks even in memory. Annotation requires writable var and uns. Use inplace=False
+        to return a table without writing metadata. Slice by the highly_variable mask to subset.
     layer
         The layer holding the raw counts, in every AnnData; None uses X. A backed AnnData's layer is read into memory
         (only X is read from disk in chunks).
@@ -352,6 +356,17 @@ def highly_variable_genes(
     adata_list = _canonicalize_adata_list(adata)
     flavor = _canonicalize_flavor(flavor)
     _check_n_top_genes(n_top_genes)
+    for source in adata_list:
+        if not is_indexed_source(source):
+            continue
+        if inplace and not isinstance(getattr(source, 'uns', None), MutableMapping):
+            # Check every destination before writing to any source. A later failure
+            # would otherwise leave only some inputs annotated.
+            raise ValueError("Annotating an indexed source requires writable uns metadata. Use inplace=False.")
+        if layer is not None:
+            raise ValueError("Indexed sources read raw counts from X. Use layer=None.")
+        if inplace and subset:
+            raise ValueError("Indexed sources cannot be subset in place. Use subset=False and slice by highly_variable.")
     if inplace and subset and any(one_adata.isbacked for one_adata in adata_list):
         raise ValueError(
             "Backed AnnDatas cannot be subset in place: use subset=False, which annotates their var, and then subset, "
@@ -359,7 +374,7 @@ def highly_variable_genes(
             "(or .to_memory() it)"
         )
     for index, one_adata in enumerate(adata_list):
-        if one_adata.isbacked:
+        if isinstance(one_adata, ad.AnnData) and one_adata.isbacked:
             _check_backed_view_keeps_cells(one_adata, f'adata {index}')
     _check_same_var_names(adata_list)
     _check_layer_present(adata_list, layer)
@@ -644,20 +659,27 @@ def _print_cli_gene_selection(n_top_genes: int | None, gene_set_genes: pd.Index 
         print(f"  - Finding {n_top_genes} highly variable genes within the gene set across all training data!")
 
 
-class _BackedCounts:
-    """Counts of some cells (and optionally some genes) of a backed AnnData, read from disk in contiguous chunks of chunk_size cells."""
-    def __init__(self, adata: ad.AnnData, mask: np.ndarray, cols: np.ndarray | None, chunk_size: int):
+class _ChunkedCounts:
+    """Read selected rows and columns of backed AnnData or an indexed count source in bounded chunks."""
+    def __init__(self, adata: DataSource, mask: np.ndarray, cols: np.ndarray | None, chunk_size: int):
         self.adata = adata
         self.mask = mask  # Boolean, one value per cell
         self.cols = cols  # Column indices of the genes to keep, or None for all
         self.chunk_size = chunk_size
 
     def __iter__(self):
-        # Contiguous reads are fast on disk; the cells and genes to keep are then selected in memory. A backed view
-        # (adata[:, genes]) is not used instead, since anndata loads a view's whole .X into memory
+        indexed = is_indexed_source(self.adata)
         for start in range(0, self.adata.n_obs, self.chunk_size):
             keep = self.mask[start:start + self.chunk_size]
-            if keep.any():
+            if not keep.any():
+                continue
+            if indexed:
+                # Positions are relative to this view, including any reordered genes.
+                # flatnonzero counts from the start of this chunk. Add its offset
+                # to read only selected cells without first decoding the other rows.
+                yield self.adata.X.read(start + np.flatnonzero(keep), self.cols)
+            else:
+                # Read H5AD rows contiguously before filtering to avoid materializing a backed view.
                 yield _select_columns(self.adata.X[start:start + self.chunk_size][keep], self.cols)
 
 
@@ -675,7 +697,7 @@ def _counts_source(
     the file's by name.
     Possible optimization: open only the file's X (read_h5ad also reads its obs, var and layers into memory).
     """
-    if not (adata.isbacked and adata.is_view and layer is None):
+    if not (isinstance(adata, ad.AnnData) and adata.isbacked and adata.is_view and layer is None):
         return adata, cols
     stored = ad.read_h5ad(adata.filename, backed='r')
     opened_files.callback(stored.file.close)
@@ -692,10 +714,10 @@ def _counts(adata, mask, cols, chunk_size, layer):
     """Counts of the cells in mask (None for all, a slice or a boolean array) and the genes in cols (None for all),
     from X or from layer: the in-memory matrix, or for X of a backed AnnData, chunks read from disk. anndata reads a
     backed AnnData's layers into memory, so those are used as in-memory matrices."""
-    if adata.isbacked and layer is None:
+    if layer is None and (is_indexed_source(adata) or adata.isbacked):
         keep = np.zeros(adata.n_obs, dtype=bool)
         keep[slice(None) if mask is None else mask] = True
-        return _BackedCounts(adata, keep, cols, chunk_size)
+        return _ChunkedCounts(adata, keep, cols, chunk_size)
     counts = _get_counts_matrix(adata, layer)
     return _select_columns(counts if mask is None else counts[mask], cols)
 
@@ -703,7 +725,7 @@ def _counts(adata, mask, cols, chunk_size, layer):
 def _iter_counts(datas):
     """Each in-memory matrix as is, and each backed selection chunk by chunk."""
     for data in datas:
-        if isinstance(data, _BackedCounts):
+        if isinstance(data, _ChunkedCounts):
             yield from data
         else:
             yield data
@@ -720,7 +742,8 @@ def mean_var_across_datas(
     variances = []
     n_cells = []
     for data in datas:
-        mean_k, var_k = stats.mean_var(data, axis=0, correction=1)
+        # A batch or the final chunk can contribute one cell. Its within-group sum of squares is zero.
+        mean_k, var_k = stats.mean_var(data, axis=0, correction=int(data.shape[0] > 1))
         means.append(mean_k)
         variances.append(var_k)
         n_cells.append(data.shape[0])
