@@ -327,24 +327,28 @@ def main(args):
     # The command line prints piano's notes (compilation, training start, early stopping, saved files), which the
     # model classes keep quiet by default
     _set_print_notes(True)
-    compute_neighbors, compute_umap = embedding_backend(args.embedding_backend)
 
     # scib_metrics (an optional extra, built on JAX) is slow to import, so load it only when benchmarking;
     # import it before anything else so that a missing package fails at startup, not after training
     if args.scib_benchmarking:
         from scib_metrics.benchmark import Benchmarker, BioConservation, BatchCorrection
 
+    if not args.train_only:
+        compute_neighbors, compute_umap = embedding_backend(args.embedding_backend or "auto")
+
     # Run parameters
     run_name = f'piano_v{args.version}'
     outdir = f'{args.outdir}/piano/{run_name}'
-    os.makedirs(f'{outdir}/integration_results', exist_ok=True)
-    os.makedirs(f'{outdir}/figures', exist_ok=True)
+    os.makedirs(outdir, exist_ok=True)
+    if not args.train_only:
+        os.makedirs(f'{outdir}/integration_results', exist_ok=True)
+        os.makedirs(f'{outdir}/figures', exist_ok=True)
 
     # Adjustable parameters
     memory_mode = args.memory_mode  #'GPU'  # Set to 'CPU' if no GPU available
     memory_mode = get_usable_memory_mode(memory_mode)
     random_state = args.random_seed
-    n_pcs_pca = args.n_pcs_pca
+    n_pcs_pca = 50 if args.n_pcs_pca is None else args.n_pcs_pca
 
     # Metadata
     batch_key = args.batch_key
@@ -370,8 +374,10 @@ def main(args):
             for _ in adata_train_list:
                 _.var['highly_variable'] = np.isin(_.var_names, var_names)
             del gene_set_genes
+
+    if not args.train_only:
+        use_first_train = args.adata_valid is None or args.adata_valid == args.adata_train_list[0]
         with time_code("Loading validation data"):
-            use_first_train = args.adata_valid is None or args.adata_valid == args.adata_train_list[0]
             if use_first_train:
                 adata_valid = adata_train_list[0]
                 if len(adata_train_list) == 1:
@@ -386,7 +392,11 @@ def main(args):
 
     if args.plot_unintegrated:
         with time_code('Original data: PCA & UMAP'):
-            adata_norm = adata_valid.copy()  # Avoid modifying original data
+            if isinstance(adata_valid, ad.AnnData):
+                adata_norm = adata_valid.copy()
+            else:
+                warn("--plot_unintegrated loads all validation genes into memory for normalization")
+                adata_norm = ad.AnnData(X=adata_valid.X.tocsr(), var=adata_valid.var.copy())
             sc.pp.normalize_total(adata_norm, target_sum=1e4)
             sc.pp.log1p(adata_norm)
             adata_norm = adata_norm[:, var_names].copy()  # Normalize over all genes before selecting training genes.
@@ -398,11 +408,12 @@ def main(args):
     with time_code('Subset data to training genes'):
         # The model trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
         adata_train_list = [select_training_genes(source, var_names) for source in adata_train_list]
-        if use_first_train:
-            adata_valid = adata_train_list[0]  # Reference to the first training adata
-        else:
-            adata_valid = select_training_genes(adata_valid, var_names)
-            adata_valid.var['highly_variable'] = True
+        if not args.train_only:
+            if use_first_train:
+                adata_valid = adata_train_list[0]
+            else:
+                adata_valid = select_training_genes(adata_valid, var_names)
+                adata_valid.var['highly_variable'] = True
 
     with time_code('Training PIANO model'):
         # piano.model.PIANO in PIANO mode, piano.model.SCVI in scVI mode; settings not given take the CLI's mode defaults
@@ -413,6 +424,9 @@ def main(args):
         # The checkpoint files go to outdir/checkpoints, as before
         model.train(**get_train_kwargs(args), accelerator=accelerator, checkpoint_dir=f'{outdir}/checkpoints')
     model.save(f'{outdir}/model', overwrite=True)
+    if args.train_only:
+        return
+
     # The model classes leave numpy's global generator as it was, unseeded; seeded here, the plots below (which shuffle
     # the points with it) are reproducible for a --random_seed
     np.random.seed(args.random_seed)
@@ -450,12 +464,15 @@ def main(args):
     print(f"Final integrated data: {adata_valid}")
     if args.save_adata:
         with time_code('Saving Anndata'):
+            if not isinstance(adata_valid, ad.AnnData):
+                warn("--save_adata loads selected validation counts into memory for H5AD export")
+                adata_valid = adata_valid.to_anndata()
             adata_valid.write_h5ad(f'{outdir}/integration_results/adata_integrated.h5ad')
 
     if args.scib_benchmarking:
         with time_code('Integration Benchmarking'):
             bm = Benchmarker(
-                adata_valid, batch_key=batch_key, label_key=args.celltype,
+                adata_valid, batch_key=batch_key, label_key=args.celltype if args.celltype is not None else "Group",
                 embedding_obsm_keys=[_ for _ in ['X__Original__PCA', 'X__Original__PIANO', 'X__Counterfactual__PCA', 'X__Counterfactual__PIANO'] if _ in adata_valid.obsm],
                 pre_integrated_embedding_obsm_key='X__Original__PCA',
                 bio_conservation_metrics=BioConservation(isolated_labels=False, nmi_ari_cluster_labels_leiden=True, nmi_ari_cluster_labels_kmeans=False, silhouette_label=False, clisi_knn=False),
@@ -473,8 +490,7 @@ if __name__ == '__main__':
 
     # Run I/O parameters
     parser.add_argument("--version", type=str, default='0.0', help="Name of run")
-    # The training files, the output folder and --umap_labels are required, so a run without them is a usage error
-    # before any data are read
+    parser.add_argument("--train_only", action="store_true", help="Save the model and skip validation files, inference, and plots")
     parser.add_argument("--adata_train_list", type=str, nargs='+', required=True, help="Path(s) to training data: .h5ad, .zarr, .loom, or .anntile inputs")
     parser.add_argument("--adata_valid", type=str, help="Path to validation data: a .h5ad, .zarr, .loom, or .anntile input. Default = the first file of --adata_train_list")
     parser.add_argument("--outdir", type=str, required=True, help="Path to output directory")
@@ -542,20 +558,29 @@ if __name__ == '__main__':
     # Validation parameters
     parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking (which needs it), and the model's batch: with --mode piano the first categorical covariate (listing it in --categorical_covariate_keys too is fine), with --mode scvi the scVI batch (without it, all cells are one batch)")
     parser.add_argument("--geneset_path", type=str, default=None, help="Path to a gene set (one gene per line, no header) to select genes from instead of the whole transcriptome: the whole set by default, or --n_top_genes HVGs within it")
-    parser.add_argument("--umap_labels", nargs='*', type=str, required=True, help="Colors for UMAPs: the obs columns to color them by")
+    parser.add_argument("--umap_labels", nargs='*', type=str, help="Colors for UMAPs: the obs columns to color them by")
 
     # Pipeline parameters
-    parser.add_argument('--embedding_backend', choices=['auto', 'scanpy', 'piu_mosso'], default='auto',
+    parser.add_argument('--embedding_backend', choices=['auto', 'scanpy', 'piu_mosso'],
                         help='Neighbors and UMAP for CLI plots. Auto uses piu_mosso when installed, otherwise Scanpy.')
     parser.add_argument('--plot_unintegrated', action='store_true', help="Plot UMAPs of PCA of unintegrated gene expression")
     parser.add_argument('--plot_counterfactual', action='store_true', help="Plot UMAPs of PCA of counterfactual (batch-corrected) gene expression")
-    parser.add_argument('--n_pcs_pca', type=int, default=50, help="Number of PCs to use for PCA")
+    parser.add_argument('--n_pcs_pca', type=int, help="Number of PCs to use for PCA (default 50)")
     parser.add_argument('--scib_benchmarking', action='store_true', help="Run integration benchmarking (needs --batch_key)")
-    parser.add_argument('--celltype', type=str, default='Group', help="Run integration benchmarking on cell type")
+    parser.add_argument('--celltype', type=str, help="Cell type column for benchmarking (default Group)")
 
     # Script parameters
     parser.add_argument('--save_adata', action='store_true', help="Save integrated adata")
     args = parser.parse_args()
+    if args.train_only:
+        if args.plot_unintegrated or args.plot_counterfactual or args.save_adata or args.scib_benchmarking:
+            parser.error("--train_only cannot be combined with plots, --save_adata or --scib_benchmarking")
+        output_options = ('adata_valid', 'embedding_backend', 'umap_labels', 'n_pcs_pca', 'celltype')
+        ignored = [f'--{name}' for name in output_options if getattr(args, name) is not None]
+        if ignored:
+            warn(f"--train_only ignores {', '.join(ignored)}")
+    elif args.umap_labels is None:
+        parser.error("--umap_labels is required unless you pass --train_only")
     check_mode_arguments(parser, args)
     check_covariate_key_flags(parser, args)
     check_number_flags(parser, args)

@@ -17,9 +17,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import anndata as ad
+import numpy as np
 import pandas as pd
 import pytest
-from test_cli_scvi_mode import write_adata
+from test_cli_scvi_mode import run_cli, write_adata
 
 from piano import pp
 
@@ -116,3 +117,36 @@ def test_mixed_cli(inputs, tmp_path):
           '--umap_labels', 'batch', '--n_top_genes', '32', '--max_epochs', '1', '--batch_size', '64',
           '--compile_model', 'False'])
     assert next((tmp_path / 'piano/piano_v0.0/figures').rglob('*.png')).stat().st_size
+
+def test_train_only(inputs, tmp_path):
+    result = run_cli('piano', ['--adata_train_list', inputs[1], '--train_only', '--adata_valid', 'absent.h5ad', '--n_top_genes', '-1',
+                               '--outdir', str(tmp_path), '--max_epochs', '1', '--batch_size', '64',
+                               '--compile_model', 'False', '--embedding_backend', 'piu_mosso'])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any((tmp_path / 'piano/piano_v0.0/model').iterdir())
+    assert 'Sample latent representation' not in result.stdout
+    assert '--train_only ignores --adata_valid, --embedding_backend' in result.stderr
+
+def test_tile_outputs(inputs, tmp_path):
+    h5ad, _ = inputs
+    original = ad.read_h5ad(h5ad)[::-2, ::-1].copy()
+    tile = str(tmp_path / 'query.anntile')
+    anntile.write(original, tile)
+    result = run_cli('piano', ['--adata_train_list', h5ad, '--adata_valid', tile, '--batch_key', 'batch',
+                               '--outdir', str(tmp_path), '--umap_labels', 'batch', '--n_top_genes', '32',
+                               '--max_epochs', '1', '--batch_size', '64', '--compile_model', 'False',
+                               '--n_pcs_pca', '8', '--plot_unintegrated', '--plot_counterfactual', '--save_adata'])
+    assert result.returncode == 0, result.stdout + result.stderr
+    saved = ad.read_h5ad(tmp_path / 'piano/piano_v0.0/integration_results/adata_integrated.h5ad')
+    assert saved.shape == (100, 32)
+    assert saved.obs_names.equals(original.obs_names)
+    np.testing.assert_array_equal(saved.X.toarray(), original[:, saved.var_names].X.toarray())
+    for prefix in ('Original', 'Counterfactual'):
+        for method in ('PIANO', 'PCA'):
+            assert saved.obsm[f'X__{prefix}__{method}__UMAP'].shape == (100, 2)
+
+def test_train_only_rejects_export(tmp_path):
+    result = run_cli('piano', ['--adata_train_list', 'absent.h5ad', '--outdir', str(tmp_path),
+                               '--train_only', '--save_adata'])
+    assert result.returncode == 2
+    assert '--train_only cannot be combined' in result.stderr
