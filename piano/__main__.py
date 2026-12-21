@@ -291,9 +291,15 @@ def get_usable_memory_mode(memory_mode):
 
 
 def select_training_genes(source, var_names):
-    """Keep tile views lazy. Give AnnData its own selected matrix for training."""
-    selected = source[:, var_names]
-    return selected.copy() if isinstance(source, ad.AnnData) else selected
+    """Reuse aligned inputs. Detach an AnnData subset so the full matrix can be released."""
+    if not source.var_names.equals(var_names):
+        # An AnnData view retains its full parent until detached. An AnnTile
+        # view can keep sharing compressed storage and map columns on demand.
+        source = source[:, var_names]
+        if isinstance(source, ad.AnnData):
+            source = source.copy()
+    source.var['highly_variable'] = True
+    return source
 
 def store_embedding_umap(adata, rep_key, neighbors, umap, random_state):
     """Store the representation's UMAP in adata.obsm, removing temporary graph entries from adata."""
@@ -371,8 +377,6 @@ def main(args):
             _check_cli_files_have_genes(adata_train_list, var_names)
             if gene_set_genes is not None:
                 print(f"  - The {len(var_names)} genes used (and set as highly_variable) are: {var_names}")
-            for _ in adata_train_list:
-                _.var['highly_variable'] = np.isin(_.var_names, var_names)
             del gene_set_genes
 
     if not args.train_only:
@@ -413,7 +417,6 @@ def main(args):
                 adata_valid = adata_train_list[0]
             else:
                 adata_valid = select_training_genes(adata_valid, var_names)
-                adata_valid.var['highly_variable'] = True
 
     with time_code('Training PIANO model'):
         # piano.model.PIANO in PIANO mode, piano.model.SCVI in scVI mode; settings not given take the CLI's mode defaults

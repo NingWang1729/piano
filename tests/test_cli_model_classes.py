@@ -1088,3 +1088,12 @@ def test_backed_cli_rejects_non_tiles_before_loading(tmp_path, paths):
                                '--outdir', str(tmp_path), '--umap_labels', 'batch'])
     assert result.returncode == 2
     assert '--memory_mode backed' in result.stderr and '.anntile' in result.stderr
+
+def test_selection_reuses_aligned_counts():
+    from piano.__main__ import select_training_genes
+
+    source = ad.AnnData(np.ones((3, 4)))
+    assert select_training_genes(source, source.var_names) is source
+    subset = select_training_genes(source, source.var_names[::-2])
+    assert subset.var_names.equals(source.var_names[::-2])
+    assert subset.var.highly_variable.all()
