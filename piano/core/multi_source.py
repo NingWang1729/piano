@@ -16,6 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+from bisect import bisect_left, bisect_right
 from contextlib import ExitStack, closing
 
 import numpy as np
@@ -45,7 +46,10 @@ class MultiSourceSampler:
         self.units = np.arange(n, dtype=np.int32 if n <= np.iinfo(np.int32).max else np.int64)
         rng.shuffle(self.units)
         # Cumulative cell boundaries locate a batch even when units have unequal widths.
-        self.edges = np.ones(n + 1, dtype=np.int64)
+        # Unit IDs count blocks, but the final edge counts cells. A schedule can
+        # fit in 32-bit unit IDs while its cumulative cell count needs 64 bits.
+        edge_dtype = np.int32 if self.rows[-1] <= np.iinfo(np.int32).max else np.int64
+        self.edges = np.ones(n + 1, dtype=edge_dtype)
         self.edges[0] = 0
         # Fill the lengths in shuffled order, then turn them into boundaries in place.
         # For example, lengths [4, 1, 2] give edges [0, 4, 5, 7]. Position 5 starts unit
@@ -54,10 +58,10 @@ class MultiSourceSampler:
         for i, width in enumerate(widths):
             if width > 1:
                 lo, hi = self.offsets[i:i + 2]
-                lengths[(self.units >= lo) & (self.units < hi)] = width
+                lengths[(self.units >= lo) & (self.units < hi)] = min(width, sizes[i])
                 if sizes[i] % width:
                     lengths[self.units == hi - 1] = sizes[i] % width
-        self.edges.cumsum(out=self.edges)
+        self.edges.cumsum(dtype=edge_dtype, out=self.edges)
 
     def batch(self, start, stop):
         """Translate positions in the rotated epoch to global cell indices."""
@@ -67,6 +71,8 @@ class MultiSourceSampler:
         if not self.shuffled:
             return np.arange(start, stop)
         positions = (np.arange(start, stop) + self.start) % self.rows[-1]
+        # Match the search keys to the edges so NumPy never widens the whole epoch for one batch.
+        positions = positions.astype(self.edges.dtype, copy=False)
         index = np.searchsorted(self.edges, positions, side='right') - 1
         units = self.units[index]
         sources = np.searchsorted(self.offsets, units, side='right') - 1
@@ -83,14 +89,14 @@ class MultiSourceSampler:
         # block containing start, but exclude a block beginning exactly at the stop position.
         # If the interval wraps, schedule the tail first and then the head.
         lo, hi = self.offsets[source:source + 2]
-        first = np.searchsorted(self.edges, self.start, side='right') - 1
+        first = bisect_right(self.edges, self.start) - 1
         stop = self.start + self.limit
         # Read a split starting unit only once even if its prefix ends the epoch.
         if stop > self.rows[-1]:
-            end = min(first, np.searchsorted(self.edges, stop - self.rows[-1]))
+            end = min(first, bisect_left(self.edges, stop - self.rows[-1]))
             segments = (self.units[first:], self.units[:end])
         else:
-            segments = (self.units[first:np.searchsorted(self.edges, stop)],)
+            segments = (self.units[first:bisect_left(self.edges, stop)],)
         return np.concatenate([ids[(ids >= lo) & (ids < hi)] for ids in segments]) - int(lo)
 
 def _block_rows(reader, held, width, rows):
