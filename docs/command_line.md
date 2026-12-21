@@ -157,7 +157,7 @@ flags, which are a usage error in scVI mode when given away from their defaults.
 
 | Flag | Meaning | Modes |
 |---|---|---|
-| `--adata_train_list` | required: training files, .h5ad, .zarr or .loom | both |
+| `--adata_train_list` | required: training files, .h5ad, .zarr, .loom, or .anntile | both |
 | `--adata_valid` | the file whose latents and plots are computed; by default the first training file | both |
 | `--outdir` | required: the folder the run folder is written into | both |
 | `--version` | the run's name, in the run folder's name | both |

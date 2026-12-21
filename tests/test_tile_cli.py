@@ -75,3 +75,44 @@ def test_hvg_metadata_checked_before_annotating(inputs):
     assert 'hvg' not in original.uns
     result = pp.highly_variable_genes(tile, n_top_genes=24, inplace=False)
     assert result.highly_variable.sum() == 24
+
+def test_mixed_cli(inputs, tmp_path):
+    from test_scanpy_umap import run_isolated_cli
+    from piano.utils.io import read_adata
+
+    h5ad, tile = inputs
+    assert read_adata(tile).isbacked
+    run_isolated_cli("""
+        import runpy
+        import anndata as ad
+        import numpy as np
+        from piano.model import PIANO
+
+        init = PIANO.__init__
+        infer = PIANO.get_latent_representation
+        queries = []
+
+        def check_training(model, sources, **kwargs):
+            first, second = sources
+            assert first.isbacked and first.is_view and first.n_vars == 32
+            assert isinstance(second, ad.AnnData)
+            assert first.var_names.equals(second.var_names)
+            init(model, sources, **kwargs)
+
+        def check_query(model, query):
+            assert query.isbacked and query.is_view and query.n_vars == 32
+            queries.append(query)
+            query.obsm['X_umap'] = np.zeros((query.n_obs, 2))
+            query.uns['neighbors'] = {'original': True}
+            return infer(model, query)
+
+        PIANO.__init__ = check_training
+        PIANO.get_latent_representation = check_query
+        runpy.run_module('piano.__main__', run_name='__main__')
+        query, = queries
+        assert query.uns['neighbors'] == {'original': True}
+        assert not query.obsm['X_umap'].any()
+    """, ['--adata_train_list', tile, h5ad, '--batch_key', 'batch', '--outdir', str(tmp_path),
+          '--umap_labels', 'batch', '--n_top_genes', '32', '--max_epochs', '1', '--batch_size', '64',
+          '--compile_model', 'False'])
+    assert next((tmp_path / 'piano/piano_v0.0/figures').rglob('*.png')).stat().st_size

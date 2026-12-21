@@ -182,6 +182,12 @@ array with `np.save("order.npy", order)` and pass `--cell_order order.npy`.
 python -m piano --adata_train_list adata.h5ad --outdir results \
   --categorical_covariate_keys batch donor --umap_labels batch donor
 ```
+
+With the `[anntile]` extra, `--adata_train_list counts.anntile other.h5ad` can mix formats.
+Use matching gene names in the same order for joint HVG selection. The CLI opens tiles
+backed and passes selected views to the model. `--memory_mode` controls training storage.
+Plots use the first input unless you pass a separate `--adata_valid` file.
+
 `python -m piano` runs the whole pipeline, with every setting as a flag. It selects genes, trains the model, and plots
 the results. It can also save the latents and run benchmarking.
 

@@ -290,15 +290,31 @@ def get_usable_memory_mode(memory_mode):
     return fallback
 
 
+def select_training_genes(source, var_names):
+    """Keep tile views lazy. Give AnnData its own selected matrix for training."""
+    selected = source[:, var_names]
+    return selected.copy() if isinstance(source, ad.AnnData) else selected
+
 def store_embedding_umap(adata, rep_key, neighbors, umap, random_state):
     """Store the representation's UMAP in adata.obsm, removing temporary graph entries from adata."""
     # Scanpy shrinks the neighborhood for small cohorts. piu_mosso needs that size explicitly.
     n_neighbors = 15 if adata.n_obs >= 15 else 1 + adata.n_obs // 2
-    neighbors(adata, n_neighbors=n_neighbors, use_rep=rep_key, random_state=random_state)
-    umap(adata, random_state=random_state)
+    # Both backends write standard keys. A tile view can share these mappings with its source.
+    keys = [(adata.uns, 'neighbors'), (adata.uns, 'umap'), (adata.obsm, 'X_umap'),
+            (adata.obsp, 'distances'), (adata.obsp, 'connectivities')]
+    saved = [(mapping, key, mapping[key]) for mapping, key in keys if key in mapping]
     umap_key = f'{rep_key}__UMAP'
-    adata.obsm[umap_key] = adata.obsm.pop('X_umap')
-    del adata.uns['umap'], adata.obsp['distances'], adata.obsp['connectivities'], adata.uns['neighbors']
+    try:
+        neighbors(adata, n_neighbors=n_neighbors, use_rep=rep_key, random_state=random_state)
+        umap(adata, random_state=random_state)
+        adata.obsm[umap_key] = adata.obsm['X_umap']
+    finally:
+        # Remove keys created by this run, then restore any that it overwrote.
+        # This also cleans up a neighbors graph if layout computation failed.
+        for mapping, key in keys:
+            mapping.pop(key, None)
+        for mapping, key, value in saved:
+            mapping[key] = value
     return umap_key
 
 def visualize_embedding(adata, rep_key, neighbors, umap, random_state, umap_labels, outdir, *, time_umap=False):
@@ -381,11 +397,11 @@ def main(args):
 
     with time_code('Subset data to training genes'):
         # The model trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
-        adata_train_list = [_[:, var_names].copy() for _ in adata_train_list]
+        adata_train_list = [select_training_genes(source, var_names) for source in adata_train_list]
         if use_first_train:
             adata_valid = adata_train_list[0]  # Reference to the first training adata
         else:
-            adata_valid = adata_valid[:, var_names].copy()
+            adata_valid = select_training_genes(adata_valid, var_names)
             adata_valid.var['highly_variable'] = True
 
     with time_code('Training PIANO model'):
@@ -459,8 +475,8 @@ if __name__ == '__main__':
     parser.add_argument("--version", type=str, default='0.0', help="Name of run")
     # The training files, the output folder and --umap_labels are required, so a run without them is a usage error
     # before any data are read
-    parser.add_argument("--adata_train_list", type=str, nargs='+', required=True, help="Path(s) to training data: .h5ad, .zarr or .loom files")
-    parser.add_argument("--adata_valid", type=str, help="Path to validation data: a .h5ad, .zarr or .loom file. Default = the first file of --adata_train_list")
+    parser.add_argument("--adata_train_list", type=str, nargs='+', required=True, help="Path(s) to training data: .h5ad, .zarr, .loom, or .anntile inputs")
+    parser.add_argument("--adata_valid", type=str, help="Path to validation data: a .h5ad, .zarr, .loom, or .anntile input. Default = the first file of --adata_train_list")
     parser.add_argument("--outdir", type=str, required=True, help="Path to output directory")
     parser.add_argument("--random_seed", type=int, default=0, help="Random seed")
     parser.add_argument("--memory_mode", type=str, default='GPU', help="Memory mode. Default = 'GPU'")
