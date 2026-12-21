@@ -363,3 +363,24 @@ def test_selected_batches_follow_store_preference(tmp_path, monkeypatch):
     monkeypatch.setattr(source.X, "preferred_read_order", lambda selected: np.zeros(len(selected), dtype=int))
     with pytest.raises(ValueError, match="permutation"):
         model.get_latent_representation(source, rows, batch_size=32)
+
+def test_counterfactual_selected_reads(tmp_path, monkeypatch):
+    data = make_store(155, 5, ['a', 'b'])
+    anntile.write(data, tmp_path / 'query', cell_order='shuffle', seed=9)
+    source = anntile.open(tmp_path / 'query', mode='backed')
+    model = make_model(PIANO, data, memory_mode='CPU')
+    mask = np.arange(len(data)) % 2 == 0
+    read = source.X.read
+    seen = []
+
+    def record(cells, genes):
+        seen.extend(cells)
+        return read(cells, genes)
+
+    monkeypatch.setattr(source.X, 'read', record)
+    actual = model.get_counterfactuals(source, indices=mask, batch_size=32)
+    np.testing.assert_array_equal(np.sort(seen), np.flatnonzero(mask))
+    expected = model.get_counterfactuals(data)[mask]
+    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+    draws = model.get_counterfactuals(source, indices=[3, 3], mc_samples=1)
+    assert not np.array_equal(draws[0], draws[1])

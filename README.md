@@ -142,12 +142,13 @@ For example, store a latent representation in an AnnData object's observation ma
 adata.obsm["X_latent"] = model.get_latent_representation(adata)
 ```
 
-To embed a subset, pass positions, unique observation names, or a boolean mask.
+Both methods predict all cells by default. To select a subset, pass positions, unique observation names, or a boolean mask.
 Positions refer to the inputs in the order supplied. Only selected rows go through
 the model. Repeats get independent Monte Carlo draws.
 
 ```python
 latent = model.get_latent_representation(indices=[8, 2, 8])
+counts = model.get_counterfactuals(indices=[8, 2, 8])
 ```
 
 By default, PIANO can group reads across batches and restore the requested

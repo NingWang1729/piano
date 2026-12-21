@@ -148,6 +148,21 @@ def _map_sources(predict, *, parts, batch_size, memory_mode, device, width):
         start += len(part)
     return result
 
+def wrap_scalar_index(indices):
+    """Return batchable observation indices and whether the caller should remove the row axis.
+
+    Wrap a single position or name so the loader can process it as a one-row batch.
+    For indices=8 the caller returns a vector. For indices=[8] it keeps a one-row
+    matrix. Pass through None and non-scalar selections with a false flag.
+    A boolean mask needs one entry per observation, so reject a lone boolean.
+    """
+    if indices is None or np.ndim(indices) != 0:
+        return indices, False
+    rows = np.atleast_1d(indices)
+    if rows.dtype.kind == 'b':
+        raise TypeError("pass a boolean mask with one entry per observation")
+    return rows, True
+
 def _cell_positions(dataset, indices):
     """Resolve positions, a mask, or exact observation names in input order."""
     values = np.asarray(indices)

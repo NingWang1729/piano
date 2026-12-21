@@ -21,7 +21,8 @@ from piano.core.config import EARLY_STOPPING_MONITORS, check_covariate_kinds, va
 from piano.core.defaults import PIANO_DEFAULTS, PIANO_DISTRIBUTION
 from piano.core.inference import (
     canonical_counterfactual_covariates, check_counterfactual_covariates, check_mc_samples,
-    counterfactual_mask_and_values, inference_memory_mode, inference_settings, validate_counterfactual_query,
+    counterfactual_mask_and_values, inference_memory_mode, inference_settings, wrap_scalar_index,
+    validate_counterfactual_query,
 )
 from piano.model._arguments import PLAN_KWARGS_SETTINGS, get_init_args, resolve_constructor_settings
 from piano.model._base import _BaseModel
@@ -199,8 +200,8 @@ class PIANO(_BaseModel):
         """Return the training plan's name (LOSS_KEYS) of the loss early_stopping_monitor names."""
         return EARLY_STOPPING_MONITORS[early_stopping_monitor]
 
-    def get_counterfactuals(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0, memory_mode=None,
-                            *, traversal='auto'):
+    def get_counterfactuals(self, adata=None, covariates='marginal', *, indices=None, mc_samples=0, batch_size=None,
+                            memory_mode=None, traversal='auto'):
         """
         Return each cell's expected counts, decoded with other covariate values.
 
@@ -223,6 +224,8 @@ class PIANO(_BaseModel):
             A sparse continuous covariate takes a dict {category: value}, e.g. {'A': 0.05, 'B': 0.5}, and sets its other
             categories to 0; an empty dict or None sets all of them to 0. Query cells whose category was not seen in
             training must have that covariate replaced this way.
+        :param indices: All cells by default. Select positions, unique observation names, or a boolean mask.
+            Repeated cells receive independent draws. A scalar position or name returns one vector.
         :param batch_size: Cells per minibatch, an integer of at least 1; None: the mode's default (4096), as in
             get_latent_representation.
         :param mc_samples: 0: decode each cell's posterior mean; a positive number averages that many draws from each
@@ -252,6 +255,9 @@ class PIANO(_BaseModel):
         mask, values = None, None
         if covariates is not None:
             mask, values = counterfactual_mask_and_values(covariates, encodings)
-        batches = self._inference_loader(adata, batch_size, memory_mode, config, traversal, len(encodings.var_names))
+        indices, scalar = wrap_scalar_index(indices)
+        batches = self._inference_loader(adata, batch_size, memory_mode, config, traversal,
+                                         len(encodings.var_names), indices)
         with batches as loader, inference_settings(config):
-            return self.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)
+            counts = self.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)
+        return counts[0] if scalar else counts

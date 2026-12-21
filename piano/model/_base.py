@@ -49,7 +49,7 @@ from piano.core.devices import (
 )
 from piano.core.inference import (
     check_mc_samples, prediction_batches, inference_memory_mode, inference_settings,
-    query_dataset, validate_latent_query,
+    wrap_scalar_index, query_dataset, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
 from piano.core.model_state import ModelState, validate_saved_state
@@ -584,11 +584,7 @@ class _BaseModel:
         self._check_memory_mode_reads_sparse_covariates(memory_mode)
         if adata is not None:
             validate_latent_query(adata, memory_mode, config, encodings)
-        scalar = indices is not None and np.ndim(indices) == 0
-        if scalar:
-            indices = np.atleast_1d(indices)
-            if indices.dtype.kind == "b":
-                raise TypeError("pass a boolean mask with one entry per observation")
+        indices, scalar = wrap_scalar_index(indices)
         batches = self._inference_loader(adata, batch_size, memory_mode, config, traversal,
                                          config.model.latent_size, indices)
         with batches as loader, inference_settings(config):

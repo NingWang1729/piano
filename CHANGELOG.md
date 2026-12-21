@@ -5,6 +5,9 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ## Unreleased
 
+- `get_counterfactuals` accepts the same optional `indices` as latent inference. Pass options after
+  `adata` and `covariates` by keyword. Omitting `indices` still returns predictions for all cells.
+
 - Automatic latent inference groups selected rows across batches when a source can suggest a read order.
   Use `traversal="logical"` for seeded draws in request order.
 
