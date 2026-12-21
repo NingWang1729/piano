@@ -1078,3 +1078,13 @@ def test_without_adata_valid_the_first_training_file_is_validated_and_read_once(
     # Each training file is read once, and no other file: the validation data are the first file's, already read
     assert recorded['files_read'] == [data_paths['train_1'], data_paths['train_2']]
     assert recorded['valid_cells'] == list(ad.read_h5ad(data_paths['train_1']).obs_names)
+
+@pytest.mark.parametrize('paths', [
+    ['missing.h5ad', 'tiles.anntile'], ['tiles.anntile', 'missing.h5ad'],
+    ['tiles.anntile', '--adata_valid', 'query.zarr'],
+])
+def test_backed_cli_rejects_non_tiles_before_loading(tmp_path, paths):
+    result = run_cli('piano', ['--adata_train_list', *paths, '--memory_mode', 'Backed',
+                               '--outdir', str(tmp_path), '--umap_labels', 'batch'])
+    assert result.returncode == 2
+    assert '--memory_mode backed' in result.stderr and '.anntile' in result.stderr

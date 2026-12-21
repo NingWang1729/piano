@@ -119,7 +119,7 @@ def test_mixed_cli(inputs, tmp_path):
     assert next((tmp_path / 'piano/piano_v0.0/figures').rglob('*.png')).stat().st_size
 
 def test_train_only(inputs, tmp_path):
-    result = run_cli('piano', ['--adata_train_list', inputs[1], '--train_only', '--adata_valid', 'absent.h5ad', '--n_top_genes', '-1',
+    result = run_cli('piano', ['--adata_train_list', inputs[1], '--memory_mode', 'backed', '--train_only', '--adata_valid', 'absent.h5ad', '--n_top_genes', '-1',
                                '--outdir', str(tmp_path), '--max_epochs', '1', '--batch_size', '64',
                                '--compile_model', 'False', '--embedding_backend', 'piu_mosso'])
     assert result.returncode == 0, result.stdout + result.stderr

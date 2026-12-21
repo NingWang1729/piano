@@ -495,7 +495,7 @@ if __name__ == '__main__':
     parser.add_argument("--adata_valid", type=str, help="Path to validation data: a .h5ad, .zarr, .loom, or .anntile input. Default = the first file of --adata_train_list")
     parser.add_argument("--outdir", type=str, required=True, help="Path to output directory")
     parser.add_argument("--random_seed", type=int, default=0, help="Random seed")
-    parser.add_argument("--memory_mode", type=str, default='GPU', help="Memory mode. Default = 'GPU'")
+    parser.add_argument("--memory_mode", type=str, default='GPU', help="Memory mode. Backed requires .anntile inputs. Default = 'GPU'")
     parser.add_argument("--num_workers", type=num_workers_flag, default='auto', help="DataLoader worker processes, 'auto' or a number. 'auto' uses none when training on the CPU or with the data in GPU memory, and on a GPU uses a few with --memory_mode SparseCPU and many CPUs, and about one per CPU with --memory_mode backed. It counts the CPUs this job may use. A number is used as given (above 0 only with a CPU memory mode). Default = 'auto'")
     parser.add_argument("--mode", type=str.lower, choices=MODES, default='piano', help="Train PIANO's model ('piano') or scVI's ('scvi'), in any case. In scVI mode --batch_key is the scVI batch, which is then not listed in --categorical_covariate_keys; without it all cells are one batch, as in scvi-tools. Settings not given take the mode's defaults. Default = 'piano'")
     parser.add_argument("--exact", type=str, choices=['True', 'False'], default='False', help="With --mode scvi: train bit-identically to scvi-tools (True/False); slower (uncompiled, FP32). Default = False")
@@ -581,6 +581,13 @@ if __name__ == '__main__':
             warn(f"--train_only ignores {', '.join(ignored)}")
     elif args.umap_labels is None:
         parser.error("--umap_labels is required unless you pass --train_only")
+    if canonical_memory_mode_flag(args.memory_mode) == 'backed':
+        paths = list(args.adata_train_list)
+        if args.adata_valid and not args.train_only:
+            paths.append(args.adata_valid)
+        if any(not path.lower().endswith('.anntile') for path in paths):
+            parser.error("--memory_mode backed requires .anntile inputs for training and validation. "
+                         "Use CPU or SparseCPU for other formats.")
     check_mode_arguments(parser, args)
     check_covariate_key_flags(parser, args)
     check_number_flags(parser, args)

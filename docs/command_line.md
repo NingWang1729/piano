@@ -150,6 +150,11 @@ The validation file defaults to the first training input. With `--train_only`, t
 model and skips the validation file, inference, and plots. Training-time validation still follows
 the model settings. Omit plotting, benchmarking, and integrated data export flags in this mode.
 
+The CLI supports `--memory_mode backed` only when every training input and the
+validation file are `.anntile` stores. With `--train_only`, the validation file is ignored.
+For mixed H5AD and AnnTile inputs, use `CPU` or `SparseCPU` to train from host memory.
+The Python API still accepts backed AnnData objects.
+
 AnnTile inputs use backed counts during gene selection. Training uses the requested memory mode.
 Ordinary latent plots use embeddings. Budget RAM for all validation genes with `--plot_unintegrated`
 (normalization precedes gene selection), dense predictions with `--plot_counterfactual`, and
