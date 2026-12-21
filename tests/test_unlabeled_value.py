@@ -69,7 +69,7 @@ def training_and_query_datasets(adata, query, memory_mode):
     """Return the dataset of the training AnnData adata in memory_mode, and that of the query AnnData query."""
     config, encodings = settings_and_encodings(adata, memory_mode)
     data = TrainingData([adata], config.data.layer, config.data.copy_adata, memory_mode)
-    return data.inference_dataset(memory_mode, config, encodings), query_dataset(query, memory_mode, config, encodings)
+    return data.inference_datasets(memory_mode, config, encodings)[0], query_dataset(query, memory_mode, config, encodings)
 
 
 def assert_unlabeled_cells_are_zeros(adataset):

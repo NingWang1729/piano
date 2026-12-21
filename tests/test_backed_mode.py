@@ -237,7 +237,7 @@ def test_backed_model_trains_one_epoch(files):
 
 
 def test_backed_model_trains_on_several_datasets(files):
-    # Several backed datasets train together through ConcatAnnDataset
+    # Several backed datasets train together
     _, paths = files
     latent = train_one_epoch([ad.read_h5ad(paths['csr'], backed='r'), ad.read_h5ad(paths['dense'], backed='r')])
     assert latent.shape == (2 * N_CELLS, SMALL_MODEL['n_latent']) and np.isfinite(latent).all()

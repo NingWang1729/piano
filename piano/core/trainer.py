@@ -48,12 +48,12 @@ from piano.utils.data import batch_on_device
 @dataclass(frozen=True)
 class TrainingRun:
     """
-    What one training call trains, and how: the input of Trainer and of its plan. The network and the dataset are
+    What one training call trains, and how: the input of Trainer and of its plan. The network and datasets are
     prepared by the caller (a front end), so training itself builds neither.
     """
-    # The network to train, on the device training runs on, and the training dataset (all training cells)
+    # The network to train, on the device training runs on, and the prepared sources in input order
     network: nn.Module
-    dataset: object
+    datasets: list
     # The genes of the network's input, written next to the final weights (var_names.csv)
     var_names: pd.Index
     # The settings of this call, its output settings (config.output) included: the front end's own, or those a model

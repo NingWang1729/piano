@@ -31,7 +31,7 @@ import piano.core.trainer
 import piano.model
 import piano.model._base
 import piano.utils.data as data
-from piano.utils.data import AnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SubsetAnnDataset
+from piano.utils.data import AnnDataset, SparseCPUAnnDataset
 
 N_CELLS = 120
 N_GENES = 30
@@ -80,11 +80,11 @@ def make_dataset(memory_mode, adata):
     return AnnDataset(adata, memory_mode='CPU', **covariates)
 
 
-def make_concat(memory_mode, non_integer_second=False):
-    """A ConcatAnnDataset of two AnnDatas, the second one non-integer if non_integer_second, and both count matrices."""
+def make_parts(memory_mode, non_integer_second=False):
+    """Two prepared sources and their reference counts, optionally with a float32 second source."""
     adatas = [make_adata(0), make_adata(1, non_integer=non_integer_second)]
-    concat = ConcatAnnDataset([make_dataset(memory_mode, adata) for adata in adatas])
-    return concat, np.vstack([make_counts(0), make_counts(1, non_integer_second)])
+    parts = [make_dataset(memory_mode, adata) for adata in adatas]
+    return parts, np.vstack([make_counts(0), make_counts(1, non_integer_second)])
 
 
 def make_model(cls, memory_mode, num_workers=0, adata=None, **kwargs):
@@ -220,22 +220,24 @@ def test_batches_on_device_match_the_dataset(memory_mode, device):
 @pytest.mark.parametrize('non_integer_second', [False, True], ids=['integer', 'mixed'])
 def test_concatenated_batches_on_device_match_the_counts(memory_mode, non_integer_second, device):
     # Several AnnDatas, one of them maybe stored as float32: counts above 32767 must not be read as signed values
-    concat, counts = make_concat(memory_mode, non_integer_second)
-    indices = [7, N_CELLS + 1, 0, 2 * N_CELLS - 1, N_CELLS]  # Crosses the boundary between the datasets both ways
-    stored = data.StoredBatches(concat)[indices]
-    batch = data.batch_on_device(stored, device)
+    from piano.core.loaders import make_loader
 
-    assert torch.equal(batch.cpu(), concat[indices])
-    assert np.array_equal(batch[:, :N_GENES].cpu().numpy(), counts[indices])
+    parts, counts = make_parts(memory_mode, non_integer_second)
+    indices = [7, N_CELLS + 1, 0, 2 * N_CELLS - 1, N_CELLS]
+    loader, _ = make_loader(parts, indices=indices, batch_size=8, memory_mode=memory_mode, device="cuda", num_workers=0)
+    stored = next(iter(loader))
+    batch = data.batch_on_device(stored, device)
+    np.testing.assert_array_equal(batch[:, :N_GENES].cpu().numpy(), counts[indices])
     assert sent_counts(stored).element_size() == (4 if non_integer_second else 2)
 
 
 @pytest.mark.parametrize('memory_mode', CPU_MODES)
 def test_subset_batches_on_device_match_the_counts(memory_mode):
-    concat, counts = make_concat(memory_mode)
-    cells = [3, N_CELLS + 4, 9]
-    subset = SubsetAnnDataset(concat, cells)
-    batch = data.batch_on_device(data.StoredBatches(subset)[[2, 0]], 'cpu')
+    from piano.core.loaders import make_loader
+
+    parts, counts = make_parts(memory_mode)
+    loader, _ = make_loader(parts, indices=[9, 3], batch_size=2, memory_mode=memory_mode, device="cpu", num_workers=0)
+    batch = next(iter(loader))
 
     assert np.array_equal(batch[:, :N_GENES].numpy(), counts[[9, 3]])
 

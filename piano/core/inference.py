@@ -32,7 +32,7 @@ from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mo
 from piano.core.model_factory import model_implementation
 from piano.core.torch_settings import matmul_precision
 from piano.core.loaders import PredictionBatches, make_loader, map_ordered
-from piano.core.training_data import parts_with_indexed_sources, make_dataset
+from piano.core.training_data import has_indexed_sources, make_dataset
 from piano.utils.preprocessing import _get_counts_matrix
 
 # Warning of query_dataset for a query whose genes differ from the training genes (other genes, or another order)
@@ -156,13 +156,14 @@ def wrap_scalar_index(indices):
         raise TypeError("pass a boolean mask with one entry per observation")
     return rows, True
 
-def cell_positions(dataset, indices):
+def cell_positions(parts, indices):
     """Resolve positions, a mask, or exact observation names in input order."""
+    n_cells = sum(map(len, parts))
     values = np.asarray(indices)
     if values.ndim != 1:
         raise ValueError("indices must be one-dimensional")
     if values.dtype.kind == 'b':
-        if len(values) != len(dataset):
+        if len(values) != n_cells:
             raise ValueError("boolean mask must have one entry per observation")
         return np.flatnonzero(values)
     if not len(values):
@@ -170,14 +171,13 @@ def cell_positions(dataset, indices):
     if values.dtype.kind in 'iu':
         if isinstance(indices, (list, tuple)) and any(isinstance(i, (bool, np.bool_)) for i in indices):
             raise TypeError("indices cannot mix positions and booleans")
-        if np.any(values >= len(dataset)) or (values.dtype.kind == 'i' and np.any(values < -len(dataset))):
+        if np.any(values >= n_cells) or (values.dtype.kind == 'i' and np.any(values < -n_cells)):
             raise IndexError("observation position out of range")
-        return values.astype(np.int64) % len(dataset)
+        return values.astype(np.int64) % n_cells
 
     names = np.asarray(indices, dtype=object)
     if not all(isinstance(name, str) for name in names):
         raise TypeError("indices must contain positions, observation names, or a boolean mask")
-    parts = getattr(dataset, 'datasets', [dataset])
     index = parts[0].obs.index.append([part.obs.index for part in parts[1:]])
     unique = ~index.duplicated(keep=False)
     if index[~unique].isin(names).any():
@@ -190,7 +190,7 @@ def cell_positions(dataset, indices):
     return np.flatnonzero(unique)[positions]
 
 @contextmanager
-def prediction_batches(dataset, batch_size, memory_mode, config, device, traversal, width, rows=None):
+def prediction_batches(parts, batch_size, memory_mode, config, device, traversal, width, rows=None):
     """Prefer one shared reader, then per-source readers. Exact calls keep their batch boundaries."""
     workers = config.data.num_workers
     if rows is not None:
@@ -198,7 +198,7 @@ def prediction_batches(dataset, batch_size, memory_mode, config, device, travers
             yield PredictionBatches(lambda predict: np.empty((0, width), dtype=np.float32))
             return
         order = None
-        source = getattr(dataset, 'source', None)
+        source = getattr(parts[0], "source", None) if len(parts) == 1 else None
         preferred = getattr(getattr(source, 'X', None), 'preferred_read_order', None)
         if traversal == 'auto' and not config.model.exact and len(rows) > batch_size and callable(preferred):
             order = np.asarray(preferred(rows))
@@ -209,14 +209,13 @@ def prediction_batches(dataset, batch_size, memory_mode, config, device, travers
                     or order.max() >= len(rows) or not np.all(np.bincount(order.astype(np.intp, copy=False)) == 1)):
                 raise ValueError("preferred_read_order must return a permutation of request positions")
             rows = rows[order]
-        loader = inference_loader(dataset, batch_size, memory_mode, workers, device, indices=rows)
+        loader = inference_loader(parts, batch_size, memory_mode, workers, device, indices=rows)
         yield PredictionBatches(partial(map_ordered, loader, n_cells=len(rows), order=order))
         return
     # Only a full traversal can hand the whole store to its own loader.
     # Keep the ordinary loader for exact batch boundaries or explicit workers.
     if traversal == 'auto' and not config.model.exact and workers in (0, 'auto'):
-        parts = parts_with_indexed_sources(dataset)
-        if parts:
+        if has_indexed_sources(parts):
             loader = _source_loader(parts, batch_size, memory_mode, device)
             if loader is not None:
                 with loader as active:
@@ -227,8 +226,8 @@ def prediction_batches(dataset, batch_size, memory_mode, config, device, travers
                                                 memory_mode=memory_mode, device=device, width=width))
                 return
 
-    loader = inference_loader(dataset, batch_size, memory_mode, workers, device)
-    yield PredictionBatches(partial(map_ordered, loader, n_cells=len(dataset)))
+    loader = inference_loader(parts, batch_size, memory_mode, workers, device)
+    yield PredictionBatches(partial(map_ordered, loader, n_cells=sum(map(len, parts))))
 
 # ---------------------------------------------------------------------------
 # Checks of a call's arguments, before any data are read

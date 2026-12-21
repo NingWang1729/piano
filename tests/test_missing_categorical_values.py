@@ -183,7 +183,7 @@ def test_column_with_labels_in_another_training_adata_is_encoded():
     make_model_quietly([first, second])
     assert set(encode([first, second]).categorical['batch']) == {'Unknown', 'a', 'b'}
 
-    aug_data = training_dataset([first, second], 'CPU').datasets[0].aug_data.cpu().numpy()
+    aug_data = training_dataset([first, second], 'CPU').aug_data.cpu().numpy()
     assert (aug_data == 0).all()
 
 

@@ -491,7 +491,7 @@ class _BaseModel:
         """Train the network with config on the training data, and return the TrainingResult."""
         state, row = self._model_state, model_implementation(config.model)
         run = TrainingRun(
-            network=state.network, dataset=self._training_data.dataset(config, state.encodings),
+            network=state.network, datasets=self._training_data.datasets(config, state.encodings),
             var_names=pd.Index(state.encodings.var_names), config=config, stream=sys.stdout,
             build_rng_state=state.build_rng_state, cell_order=cell_order,
         )
@@ -517,7 +517,7 @@ class _BaseModel:
         """
         # The kept dataset's training memory mode, not the settings', which change only when a train() call succeeds
         training_memory_mode = self._training_data.training_memory_mode
-        if self._training_data.cached_dataset is not None and device_memory_mode != training_memory_mode:
+        if self._training_data.cached_datasets is not None and device_memory_mode != training_memory_mode:
             raise ValueError(
                 f"An earlier train() call built the training data in memory_mode={training_memory_mode!r}, which later "
                 f"calls reuse, so this call's device cannot train in memory_mode={device_memory_mode!r}: train on the "
@@ -619,19 +619,17 @@ class _BaseModel:
         encodings = self._model_state.encodings
         data = self._training_data
         if adata is None:
-            dataset = data.inference_dataset(memory_mode, config, encodings)
+            datasets = data.inference_datasets(memory_mode, config, encodings)
         elif indices is not None and memory_mode != "backed" and not is_indexed_source(adata):
-            rows = cell_positions(adata, indices)
+            rows = cell_positions([adata], indices)
             if not len(rows):
                 return prediction_batches(None, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
-            # Slice before preparing counts. Clear the original indices because the
-            # view already contains exactly the requested occurrences, in order.
-            dataset = query_dataset(adata[rows, :], memory_mode, config, encodings)
+            datasets = [query_dataset(adata[rows, :], memory_mode, config, encodings)]
             indices = None
         else:
-            dataset = query_dataset(adata, memory_mode, config, encodings)
-        rows = None if indices is None else cell_positions(dataset, indices)
-        return prediction_batches(dataset, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
+            datasets = [query_dataset(adata, memory_mode, config, encodings)]
+        rows = None if indices is None else cell_positions(datasets, indices)
+        return prediction_batches(datasets, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
 
     def load_weights(self, path, accelerator='auto', device='auto'):
         """

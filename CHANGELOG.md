@@ -5,6 +5,7 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ## Unreleased
 
+- Multiple inputs now stay separate. Pass a list to the model. The public `ConcatAnnDataset` class has been removed.
 - Latent queries ignore batch labels and covariates. Counterfactual queries still validate decoder inputs.
 - Compatible shuffled AnnTile stores share one training loader. Seeded training order changes for these inputs.
 - `get_counterfactuals` accepts the same optional `indices` as latent inference. Pass options after

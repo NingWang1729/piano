@@ -25,12 +25,64 @@ from torch.utils.data import BatchSampler, DataLoader, RandomSampler, Sequential
 
 from piano._warnings import warn
 from piano.core.multi_source import MultiSourceLoader
-from piano.core.training_data import parts_with_indexed_sources
-from piano.utils.data import SubsetAnnDataset, TensorBatchSampler, loader_dataset
+from piano.core.training_data import has_indexed_sources
+from piano.utils.data import StoredBatch, TensorBatchSampler, loader_dataset, read_stored_counts
 
 def sampler_device(memory_mode):
     """Return the device where the dataset expects its indices."""
     return 'cuda' if memory_mode in ('GPU', 'SparseGPU') and torch.cuda.is_available() else 'cpu'
+
+class _IndexedBatches:
+    """Read one minibatch from separate sources in the order requested by the sampler.
+
+    make_loader uses this as the PyTorch DataLoader dataset for training or inference
+    when there are multiple sources or an explicit row selection. For a single source
+    without a selection, the sampler already provides the rows its reader expects.
+
+    With automatic batching disabled, DataLoader passes a whole batch of positions
+    to __getitem__. For a training split or query selection, these positions index
+    the selection first. For example, positions [1, 0] in [8, 2, 5] request rows [2, 8].
+
+    Global rows count through the sources in input order. Read each source's local
+    rows together, then restore sampler order for both counts and covariates. Only
+    the current batch needs to be assembled across sources.
+    """
+
+    def __init__(self, parts, indices, memory_mode, device):
+        self.readers = [loader_dataset(part, memory_mode, device) for part in parts]
+        self.indices = indices
+        self.starts = np.cumsum([0, *map(len, parts)])
+        # Choose the conversion for the whole loader so the count dtype stays
+        # consistent even when one minibatch happens to visit just one source.
+        self.mixed = len({getattr(part, 'stored_counts_dtype', None) for part in parts}) > 1
+
+    def __getitem__(self, rows):
+        if self.indices is not None:
+            rows = self.indices[rows]
+        if len(self.readers) == 1:
+            return self.readers[0][rows]
+
+        # Resolve all source boundaries together, without synchronizing the GPU for each source.
+        positions = rows.cpu().numpy()
+        sources = np.searchsorted(self.starts[1:], positions, side='right')
+        if np.all(sources == sources[0]) and not self.mixed:
+            i = sources[0]
+            return self.readers[i][rows - int(self.starts[i])]
+        batches, destinations = [], []
+        for i in np.unique(sources):
+            dest = np.flatnonzero(sources == i)
+            local = torch.from_numpy(positions[dest] - self.starts[i]).to(rows.device, non_blocking=True)
+            batches.append(self.readers[i][local])
+            destinations.append(dest)
+        # Each source returns a contiguous group. For example, reading A, B, A as
+        # A, A, B gives destinations [0, 2, 1]. The inverse permutation restores
+        # request order for both counts and covariates, even for repeated cells.
+        order = torch.from_numpy(np.argsort(np.concatenate(destinations))).to(rows.device, non_blocking=True)
+        if isinstance(batches[0], StoredBatch):
+            # Widen unsigned bits before combining integer counts with float32 counts.
+            counts = [read_stored_counts(b.counts) if self.mixed else b.counts for b in batches]
+            return StoredBatch(torch.cat(counts)[order], torch.cat([b.covariates for b in batches])[order])
+        return torch.cat(batches)[order]
 
 def make_loader(dataset, *, batch_size, memory_mode, device, num_workers, indices=None, shuffle=False,
                 drop_last=False, samples_per_class=None, generator=None, worker_init_fn=None, exact=False,
@@ -41,19 +93,24 @@ def make_loader(dataset, *, batch_size, memory_mode, device, num_workers, indice
     Exact scVI uses torch's global generator for the loader seed and RandomSampler seed in every epoch.
     """
     index_device = sampler_device(memory_mode)
+    parts = dataset if isinstance(dataset, list) else [dataset]
     if indices is not None:
-        dataset = SubsetAnnDataset(dataset, indices, device=index_device)
+        indices = torch.as_tensor(indices, dtype=torch.long, device=index_device)
+    source = dataset if indices is None else indices
+    reader = (loader_dataset(parts[0], memory_mode, device) if len(parts) == 1 and indices is None
+              else _IndexedBatches(parts, indices, memory_mode, device))
     if exact:
         if samples_per_class is not None or generator is not None or persistent_workers:
             raise ValueError("Exact scVI requires unstratified batches, the global generator and fresh workers")
-        order = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
+        cells = parts[0] if indices is None else indices
+        order = RandomSampler(cells) if shuffle else SequentialSampler(cells)
         sampler = BatchSampler(order, batch_size=batch_size, drop_last=drop_last)
-        n_cells = len(dataset)
+        n_cells = len(cells)
     else:
-        sampler = TensorBatchSampler(dataset, batch_size=batch_size, device=index_device, shuffle=shuffle,
+        sampler = TensorBatchSampler(source, batch_size=batch_size, device=index_device, shuffle=shuffle,
                                      drop_last=drop_last, samples_per_class=samples_per_class)
         n_cells = sampler.total_samples
-    loader = DataLoader(loader_dataset(dataset, memory_mode, device), batch_size=None, sampler=sampler,
+    loader = DataLoader(reader, batch_size=None, sampler=sampler,
                         num_workers=num_workers, worker_init_fn=worker_init_fn, generator=generator,
                         persistent_workers=persistent_workers, pin_memory=pin_memory)
     return loader, len(sampler) * batch_size if drop_last else n_cells
@@ -88,8 +145,8 @@ _SHUFFLE_SEED_LIMIT = 2**31
 
 def tile_loader(run, resources):
     """Build the joined loader for compatible whole stores, or leave sampling to PIANO."""
-    parts = parts_with_indexed_sources(run.dataset)
-    if not parts:
+    parts = run.datasets
+    if not has_indexed_sources(parts):
         return None
     try:
         from anntile import AnnTile, AnnTileDataset, AnnTileLoader

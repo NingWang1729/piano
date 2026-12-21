@@ -46,7 +46,7 @@ from piano.core.loaders import make_loader, tile_loader
 from piano.core.random_state import exact_random_state
 from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_split
 from piano.core.torch_settings import scvi_tools_backend_settings
-from piano.core.training_data import parts_with_indexed_sources
+from piano.core.training_data import has_indexed_sources
 from piano.core.training_output import epoch_number, format_piano_losses, format_scvi_losses, note
 from piano.utils.data import batch_on_device
 
@@ -137,7 +137,7 @@ class TrainingPlan(ABC):
         """Build one loader for this run using the plan's sampling rules."""
         mode = self.run.config.data.memory_mode
         return make_loader(
-            self.run.dataset, batch_size=self.run.config.training.batch_size, memory_mode=mode, device=self.run.device,
+            self.run.datasets, batch_size=self.run.config.training.batch_size, memory_mode=mode, device=self.run.device,
             num_workers=self.num_workers, indices=indices, shuffle=shuffle, drop_last=drop_last,
             samples_per_class=samples_per_class, worker_init_fn=worker_init_fn, generator=generator, exact=exact,
             persistent_workers=self.persistent_workers and not exact, pin_memory=mode not in ('GPU', 'SparseGPU'),
@@ -233,7 +233,7 @@ class PianoTrainingPlan(TrainingPlan):
         # A user permutation can split any block. Read those rows by index so
         # the order repeats exactly each epoch without another shuffle.
         if self.run.cell_order is not None:
-            if parts_with_indexed_sources(self.run.dataset):
+            if has_indexed_sources(self.run.datasets):
                 warn('Using indexed reads to follow cell_order')
             return self._loader(indices=self.run.cell_order, drop_last=data.drop_last,
                                 worker_init_fn=worker_init_fn, generator=generator)
@@ -248,7 +248,7 @@ class PianoTrainingPlan(TrainingPlan):
         self._loader_description = type(loader).__name__
         if hasattr(loader, 'backend'):
             self._loader_description += f', backend={loader.backend}'
-        n_cells = len(self.run.dataset)
+        n_cells = sum(map(len, self.run.datasets))
         # Epoch losses are per cell. Exclude the dropped tail from the denominator.
         if data.drop_last:
             n_cells = len(loader) * training.batch_size
@@ -391,10 +391,10 @@ class ScviTrainingPlan(TrainingPlan):
         note the training settings.
         """
         data, training, output = self.run.config.data, self.run.config.training, self.run.config.output
-        if parts_with_indexed_sources(self.run.dataset):
+        if has_indexed_sources(self.run.datasets):
             warn('Using indexed reads for the scVI training and validation split')
         # scVI's split; the validation loader reads its cells in order, as scVI's does
-        self.n_obs = len(self.run.dataset)
+        self.n_obs = sum(map(len, self.run.datasets))
         self.train_indices, self.validation_indices = scvi_split(
             self.n_obs, training.train_size, training.batch_size, data.drop_last, training.random_seed)
         train_loader, self._validation_loader = self.loaders(self.train_indices, self.validation_indices)

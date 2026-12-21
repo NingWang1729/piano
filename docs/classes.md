@@ -82,7 +82,7 @@ The PyTorch datasets in `piano.data` hold counts and encoded covariates. The mem
 - `SparseCPUAnnDataset`: sparse counts in CPU memory, for 'SparseCPU'. It is the only dataset that takes sparse
   continuous covariates.
 - `BackedAnnDataset`: counts read from a .h5ad file on disk, for 'backed'.
-- `ConcatAnnDataset`: several datasets as one, for several training AnnDatas.
+- Multiple sources remain separate. The sampler plans each batch across them.
 - `TensorBatchSampler`: draws minibatches of cell indices. It can limit each epoch to at most `samples_per_class`
   cells of each class.
 
@@ -125,7 +125,7 @@ flowchart TD
   M["piano.model.PIANO / piano.model.SCVI"] -->|"settings"| C["Config (internal):<br/>model, data, training and output settings"]
   M -->|"training data"| TD["TrainingData (internal)"]
   TD -->|"encode_covariates"| E["Encodings (internal):<br/>covariate encodings"]
-  TD --> D["datasets: AnnDataset, SparseGPUAnnDataset,<br/>SparseCPUAnnDataset, BackedAnnDataset, ConcatAnnDataset"]
+  TD --> D["datasets: AnnDataset, SparseGPUAnnDataset,<br/>SparseCPUAnnDataset, BackedAnnDataset"]
   C --> F["build_network (internal)"]
   E --> F
   F --> N["piano.nn.Etude implementations:<br/>EtudeKsiPsi, EtudeMuTheta,<br/>EtudeSCVI, ExactEtudeSCVI"]
