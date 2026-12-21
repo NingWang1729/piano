@@ -24,7 +24,7 @@ import torch
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 
 from piano._warnings import warn
-from piano.core.multi_source import MultiSourceLoader
+from piano.core.multi_source import MultiSourceLoader, source_rows
 from piano.core.training_data import has_indexed_sources
 from piano.utils.data import StoredBatch, TensorBatchSampler, loader_dataset, read_stored_counts
 
@@ -64,14 +64,11 @@ class _IndexedBatches:
 
         # Resolve all source boundaries together, without synchronizing the GPU for each source.
         positions = rows.cpu().numpy()
-        sources = np.searchsorted(self.starts[1:], positions, side='right')
-        if np.all(sources == sources[0]) and not self.mixed:
-            i = sources[0]
-            return self.readers[i][rows - int(self.starts[i])]
         batches, destinations = [], []
-        for i in np.unique(sources):
-            dest = np.flatnonzero(sources == i)
-            local = torch.from_numpy(positions[dest] - self.starts[i]).to(rows.device, non_blocking=True)
+        for i, dest, local in source_rows(positions, self.starts):
+            if len(dest) == len(positions) and not self.mixed:
+                return self.readers[i][rows - int(self.starts[i])]
+            local = torch.from_numpy(local).to(rows.device, non_blocking=True)
             batches.append(self.readers[i][local])
             destinations.append(dest)
         # Each source returns a contiguous group. For example, reading A, B, A as

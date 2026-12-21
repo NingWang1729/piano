@@ -24,6 +24,15 @@ import torch
 
 from piano.utils.data import batch_on_device, count_batches, sends_stored_counts
 
+def source_rows(positions, boundaries):
+    """Group global positions by source, keeping the destination of each requested occurrence."""
+    # Source ends are exclusive. Group by source while keeping each destination
+    # slot, including separate slots for repeated requests for the same cell.
+    sources = np.searchsorted(boundaries[1:], positions, side='right')
+    for i in np.unique(sources):
+        where = np.flatnonzero(sources == i)
+        yield i, where, positions[where] - boundaries[i]
+
 # The sampler defines one cell order across inputs without joining their count matrices.
 # The loader groups requests by source for I/O, then restores the sampled order within each batch.
 # A tile reader advances in block order of first use, even when a batch uses only part of a block.
@@ -175,17 +184,12 @@ class MultiSourceLoader:
                 readers[i] = epoch.enter_context(closing(blocks)), {}
             for start in range(0, limit, self.batch_size):
                 order = sampler.batch(start, min(start + self.batch_size, limit))
-                # Each boundary is an exclusive end. A row exactly at that end
-                # belongs to the next nonempty source.
-                sources = np.searchsorted(self.boundaries[1:], order, side='right')
-                yield self._batch(order, sources, readers)
+                yield self._batch(order, readers)
 
-    def _batch(self, order, sources, readers):
+    def _batch(self, order, readers):
         """Restore global positions after fetching each source's rows together."""
         result = None
-        for i in np.unique(sources):
-            where = np.flatnonzero(sources == i)
-            local = order[where] - self.boundaries[i]
+        for i, where, local in source_rows(order, self.boundaries):
             if i in readers:
                 reader, held = readers[i]
                 piece = _block_rows(reader, held, self.widths[i], local)
