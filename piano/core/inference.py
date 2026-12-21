@@ -158,7 +158,7 @@ def wrap_scalar_index(indices):
 
 def cell_positions(parts, indices):
     """Resolve positions, a mask, or exact observation names in input order."""
-    n_cells = sum(map(len, parts))
+    n_cells = sum(part.n_obs for part in parts)
     values = np.asarray(indices)
     if values.ndim != 1:
         raise ValueError("indices must be one-dimensional")

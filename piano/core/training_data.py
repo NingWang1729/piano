@@ -28,6 +28,7 @@ import pandas as pd
 import torch
 
 from piano.core.adata_checks import check_adata_memory_mode, class_sizes, is_indexed_source
+from piano.core.multi_source import source_rows
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import (
@@ -283,6 +284,32 @@ class TrainingData:
             return self.cached_datasets
         self.check_memory_mode(memory_mode)
         return self._build_datasets(memory_mode, config, encodings)
+
+    def selected_datasets(self, rows, memory_mode, config, encodings):
+        """Prepare requested cells only, returning their positions in the temporary datasets."""
+        if self.cached_datasets is not None and memory_mode == self.training_memory_mode:
+            return self.cached_datasets, rows
+        self.check_memory_mode(memory_mode)
+        boundaries = np.cumsum([0, *(a.n_obs for a in self.adatas)])
+        parts = []
+        # Each temporary dataset groups requests from one source. For sources A and B,
+        # a request [B0, A1, A1] builds [A1, A1, B0]. Reading slots [2, 0, 1] restores
+        # the request order and keeps both occurrences available for independent draws.
+        positions = np.empty_like(rows)
+        offset = 0
+        for i, where, local in source_rows(rows, boundaries):
+            source = self.adatas[i]
+            if is_indexed_source(source) or memory_mode == 'backed':
+                # These readers fetch counts by original row at batch time.
+                positions[where] = offset + local
+            else:
+                # Each occurrence gets its own row. Restore interleaved requests in the loader.
+                source = source[local, :]
+                positions[where] = offset + np.arange(len(local))
+            part = make_dataset(source, memory_mode, config, encodings, None)
+            parts.append(part)
+            offset += len(part)
+        return parts, positions
 
     def _build_datasets(self, memory_mode, config, encodings):
         """Prepare each source once, preserving input order for training and prediction."""

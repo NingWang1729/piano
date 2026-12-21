@@ -92,3 +92,26 @@ def test_multiple_indexed_sources(stores, monkeypatch):
 def test_default_drops_only_the_final_incomplete_batch(stores, monkeypatch):
     sources = [stores[0], IndexedSource(stores[1])]
     check_training(sources, stores, 'CPU', monkeypatch, use_default=True)
+
+def test_uncached_selection(stores, monkeypatch):
+    from piano.core import training_data
+
+    model = PIANO(stores, batch_key='batch', memory_mode='CPU', num_workers=0, compile_model=False)
+    expected = model.get_latent_representation(ad.concat(stores))
+    prepared = []
+    build = training_data.make_dataset
+
+    def record(source, *args, **kwargs):
+        prepared.append(source.n_obs)
+        return build(source, *args, **kwargs)
+
+    monkeypatch.setattr(training_data, 'make_dataset', record)
+    assert model.get_latent_representation(indices=[]).shape == expected[:0].shape
+    assert not prepared
+    rows = [20, 1, 20, 4]
+    actual = model.get_latent_representation(indices=rows)
+    np.testing.assert_allclose(actual, expected[rows], atol=1e-5)
+    assert sum(prepared) <= len(rows)
+    prepared.clear()
+    model.get_counterfactuals(indices=['2_1'], covariates=None)
+    assert prepared == [1]

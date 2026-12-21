@@ -618,17 +618,19 @@ class _BaseModel:
             batch_size = model_implementation(config.model).inference_batch_size
         encodings = self._model_state.encodings
         data = self._training_data
+        rows = None if indices is None else cell_positions(data.adatas if adata is None else [adata], indices)
+        if rows is not None and not len(rows):
+            return prediction_batches(None, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
         if adata is None:
-            datasets = data.inference_datasets(memory_mode, config, encodings)
-        elif indices is not None and memory_mode != "backed" and not is_indexed_source(adata):
-            rows = cell_positions([adata], indices)
-            if not len(rows):
-                return prediction_batches(None, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
-            datasets = [query_dataset(adata[rows, :], memory_mode, config, encodings)]
-            indices = None
+            if rows is None:
+                datasets = data.inference_datasets(memory_mode, config, encodings)
+            else:
+                datasets, rows = data.selected_datasets(rows, memory_mode, config, encodings)
         else:
+            if rows is not None and memory_mode != "backed" and not is_indexed_source(adata):
+                adata = adata[rows, :]
+                rows = None
             datasets = [query_dataset(adata, memory_mode, config, encodings)]
-        rows = None if indices is None else cell_positions(datasets, indices)
         return prediction_batches(datasets, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
 
     def load_weights(self, path, accelerator='auto', device='auto'):
