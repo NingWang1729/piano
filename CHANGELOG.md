@@ -5,6 +5,9 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ## Unreleased
 
+- Automatic latent inference groups selected rows across batches when a source can suggest a read order.
+  Use `traversal="logical"` for seeded draws in request order.
+
 ### Added
 
 - Latent representations and counterfactual predictions now fill one result array directly.

@@ -328,3 +328,38 @@ def test_auto_traversal_for_draws_and_mixed_sources(stores, monkeypatch):
             np.testing.assert_allclose(logical, method(batch_size=32, traversal='AUTO'), rtol=1e-5, atol=1e-6)
             with pytest.raises(ValueError, match='traversal.*unknown'):
                 method(traversal='unknown')
+
+def test_selected_batches_follow_store_preference(tmp_path, monkeypatch):
+    data = make_store(155, 5, ['a', 'b'])
+    anntile.write(data, tmp_path / 'query', cell_order='shuffle', seed=9)
+    source = anntile.open(tmp_path / 'query', mode='backed')
+    model = make_model(PIANO, data, memory_mode='CPU')
+    read = source.X.read
+    seen = []
+
+    def record(cells, genes):
+        seen.extend(cells)
+        return read(cells, genes)
+
+    monkeypatch.setattr(source.X, 'read', record)
+    rows = np.r_[np.arange(120)[::-1], 2, 2, 150]
+    for traversal in ('auto', 'logical'):
+        seen.clear()
+        y = model.get_latent_representation(source, rows, batch_size=32, traversal=traversal)
+        np.testing.assert_allclose(y, model.get_latent_representation(data, rows, batch_size=32), atol=1e-6)
+        np.testing.assert_array_equal(np.sort(seen), np.sort(rows))
+        if traversal == 'logical':
+            np.testing.assert_array_equal(seen, rows)
+        else:
+            assert not np.array_equal(seen, rows)
+            order = source.X.preferred_read_order(rows)
+            np.testing.assert_array_equal(seen, rows[order])
+            control = model.get_latent_representation(source, rows[order], batch_size=32, traversal="logical")
+            np.testing.assert_array_equal(y[order], control)
+
+    mask = np.arange(len(data)) % 2 == 0
+    actual = model.get_latent_representation(source, mask, batch_size=32)
+    np.testing.assert_allclose(actual, model.get_latent_representation(data, mask, batch_size=32), atol=1e-6)
+    monkeypatch.setattr(source.X, "preferred_read_order", lambda selected: np.zeros(len(selected), dtype=int))
+    with pytest.raises(ValueError, match="permutation"):
+        model.get_latent_representation(source, rows, batch_size=32)

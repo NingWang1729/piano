@@ -86,7 +86,7 @@ import anntile
 import piano
 
 adata = ad.read_h5ad("rna.h5ad")
-tiles = anntile.open("spatial.anntile")
+tiles = anntile.open("spatial.anntile", mode="backed")
 genes = adata.var_names.intersection(tiles.var_names, sort=False)
 sources = [adata[:, genes], tiles[:, genes]]
 model = piano.model.PIANO(sources, batch_key="batch")
@@ -101,6 +101,10 @@ view and shares its compressed counts. Training may cache data according to `mem
 The first rows of `latent` correspond to `adata`, followed by the cells in the original AnnData order or the requested view order.
 PIANO fits one batch vocabulary across sources and applies `drop_last` once per epoch. A final training
 batch of one cell is incompatible with batch normalization.
+
+For GPU training, open tiles with `mode="backed"` and set the model's `memory_mode="GPU"`.
+Opening tiles with `mode="gpu"` also keeps compressed frames for random access in GPU memory.
+For analysis alongside training, open with `mode="cpu"` to keep those frames in host RAM.
 
 Use one `memory_mode` for the model. For a backed H5AD with an AnnTile, pass `memory_mode="backed"`.
 Keep the sources open and unchanged. Save the model without embedding the data and pass the same
@@ -121,7 +125,7 @@ Gene-only views work directly. CPU and SparseCPU use AnnTile's compressed
 CPU mode, GPU and SparseGPU use GPU mode, and backed reads from disk.
 
 When shuffling, PIANO samples file-order and user-ordered stores by cell because their
-neighbors may be correlated. These stores and cell subsets use indexed reads from disk.
+neighbors may be correlated. These stores and cell subsets use indexed reads from the open tiles.
 Other eligible stores can still stream blocks in the same run. Stratified sampling, scVI
 splits, and explicit positive worker counts use indexed reads for all tiles. PIANO warns
 when training takes this path.
@@ -138,18 +142,18 @@ For example, store a latent representation in an AnnData object's observation ma
 adata.obsm["X_latent"] = model.get_latent_representation(adata)
 ```
 
-A single indexed source can provide `inference_loader(batch_size=..., genes=...,
-covariates=..., mode=..., device=...)`. Genes are column positions in the current
-view. Covariates are encoded rows in input order or `None`. Return a context
-manager for a loader of joined counts and covariates, or `None` to use indexed
-reads. The loader's `map_batches(predict)` can process independent batches in
-any order and must return a NumPy array in source order.
+To embed a subset, pass positions, unique observation names, or a boolean mask.
+Positions refer to the inputs in the order supplied. Only selected rows go through
+the model. Repeats get independent Monte Carlo draws.
 
-PIANO keeps the ordinary loader for Monte Carlo draws, exact scVI, multiple
-sources, and explicit positive worker counts. AnnTile also uses indexed reads
-for AnnTile views that subset cells and for batch sizes that do not fit whole
-blocks. Passing `indices` to `get_latent_representation` selects rows after
-predicting on the full input, preserving the requested order and duplicates.
+```python
+latent = model.get_latent_representation(indices=[8, 2, 8])
+```
+
+By default, PIANO can group reads across batches and restore the requested
+output order. This can change which cells receive which seeded draws. Pass
+`traversal="logical"` to either prediction method to process rows in request
+order. Exact scVI always uses logical traversal.
 
 On shuffled stores, the cells in the final short batch can change. GPU kernels
 may round differently for different batch sizes, especially with TF32. Use

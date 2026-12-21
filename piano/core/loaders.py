@@ -139,7 +139,7 @@ class PredictionBatches:
 
     map_batches: Callable
 
-def map_ordered(dataloader, predict, *, n_cells=None, out=None):
+def map_ordered(dataloader, predict, *, n_cells=None, out=None, order=None):
     """Copy each prediction before advancing. Grow only for iterators with unknown output size."""
     result = out
     used = 0
@@ -155,7 +155,11 @@ def map_ordered(dataloader, predict, *, n_cells=None, out=None):
             # An iterator of unknown length may outgrow the buffer. Doubling capacity
             # avoids copying all prior predictions on every batch.
             result.resize((max(end, 2 * len(result)), *result.shape[1:]))
-        result[used:end] = values
+        # A repeated observation still occupies a separate slot for each request.
+        # order maps read positions back to request slots. For example, reading
+        # the last request first means the first prediction goes to the last slot.
+        destination = slice(used, end) if order is None else order[used:end]
+        result[destination] = values
         used = end
     if result is None:
         raise ValueError("dataloader yielded 0 batches. Supply a dataloader that yields at least one batch.")

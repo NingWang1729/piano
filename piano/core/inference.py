@@ -190,8 +190,20 @@ def prediction_batches(dataset, batch_size, memory_mode, config, device, travers
         if not len(rows):
             yield PredictionBatches(lambda predict: np.empty((0, width), dtype=np.float32))
             return
+        order = None
+        source = getattr(dataset, 'source', None)
+        preferred = getattr(getattr(source, 'X', None), 'preferred_read_order', None)
+        if traversal == 'auto' and not config.model.exact and len(rows) > batch_size and callable(preferred):
+            order = np.asarray(preferred(rows))
+            # The reader can group nearby cells to reuse decoded blocks. Require a
+            # permutation of request slots so repeated cells still get separate outputs
+            # and no uninitialized slot survives the scatter back to request order.
+            if (order.shape != rows.shape or order.dtype.kind not in 'iu' or order.min() < 0
+                    or order.max() >= len(rows) or not np.all(np.bincount(order.astype(np.intp, copy=False)) == 1)):
+                raise ValueError("preferred_read_order must return a permutation of request positions")
+            rows = rows[order]
         loader = inference_loader(dataset, batch_size, memory_mode, workers, device, indices=rows)
-        yield PredictionBatches(partial(map_ordered, loader, n_cells=len(rows)))
+        yield PredictionBatches(partial(map_ordered, loader, n_cells=len(rows), order=order))
         return
     # Only a full traversal can hand the whole store to its own loader.
     # Keep the ordinary loader for exact batch boundaries or explicit workers.
