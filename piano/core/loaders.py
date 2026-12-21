@@ -197,12 +197,15 @@ class PredictionBatches:
 
 def map_ordered(dataloader, predict, *, n_cells=None, out=None, order=None):
     """Copy each prediction before advancing. Grow only for iterators with unknown output size."""
+    expected = len(out) if out is not None else n_cells
     result = out
     used = 0
     for batch in dataloader:
         values = predict(batch)
         end = used + len(values)
-        if out is not None and (end > len(out) or values.shape[1:] != out.shape[1:] or values.dtype != out.dtype):
+        if expected is not None and end > expected:
+            raise ValueError(f"Expected {expected} prediction rows, received at least {end}")
+        if out is not None and (values.shape[1:] != out.shape[1:] or values.dtype != out.dtype):
             raise ValueError("prediction does not fit its destination")
         if result is None:
             capacity = end if n_cells is None else n_cells
@@ -219,8 +222,9 @@ def map_ordered(dataloader, predict, *, n_cells=None, out=None, order=None):
         used = end
     if result is None:
         raise ValueError("dataloader yielded 0 batches. Supply a dataloader that yields at least one batch.")
-    if out is not None and used != len(out):
-        raise ValueError("loader did not fill its destination")
+    # A short reordered stream can leave gaps anywhere, including before the last write.
+    if expected is not None and used != expected:
+        raise ValueError(f"Expected {expected} prediction rows, received {used}")
     if used != len(result):
         result.resize((used, *result.shape[1:]))
     return result
