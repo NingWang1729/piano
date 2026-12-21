@@ -8,9 +8,12 @@ All notable changes to PIANO are listed here, newest first, in the style of
 ### Added
 
 - Latent representations and counterfactual predictions now fill one result array directly.
-  Compatible sources can supply a loader that restores cell order during deterministic inference.
+  By default, compatible stores may read blocks for both deterministic and Monte Carlo predictions.
+  Use `traversal="logical"` for input-order batches. Traversal can change which cell receives a seeded draw.
   Predictions over compatible AnnTile training stores use one loader and retain input order.
-  Direct Etude calls respect the supplied loader’s order and sample size.
+- Latent inference embeds only the selected positions, unique observation names, or masked rows.
+  Repeated positions get independent draws. A scalar selection returns a vector.
+- Direct Etude calls respect the supplied loader’s order and sample size.
 
 - Pass an open AnnTile or a compatible indexed count source to PIANO or SCVI for training and inference.
   Supply the source again when loading saved weights. AnnData users need no extra dependency.

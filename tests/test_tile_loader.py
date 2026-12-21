@@ -222,8 +222,18 @@ def test_inference_delegates_to_source_loader(tmp_path, monkeypatch):
         return original(loader, predict, **kwargs)
 
     monkeypatch.setattr(anntile.AnnTileLoader, 'map_batches', record)
+    read = source.X.read
+    selected = []
+
+    def record_read(cells, genes):
+        selected.extend(cells)
+        return read(cells, genes)
+
+    monkeypatch.setattr(source.X, 'read', record_read)
     rows = [76, 2, 76, 0]
     actual = model.get_latent_representation(source, rows, batch_size=32, memory_mode='backed')
+    assert selected == rows
+    model.get_latent_representation(source, batch_size=32, memory_mode='backed')
     reconstructed = model.get_counterfactuals(source, covariates=None, batch_size=32, memory_mode='backed')
     np.testing.assert_allclose(actual, expected[rows], rtol=1e-5, atol=1e-6)
     np.testing.assert_allclose(reconstructed, counts, rtol=1e-5, atol=1e-6)
@@ -241,7 +251,8 @@ def test_inference_delegates_to_source_loader(tmp_path, monkeypatch):
     monkeypatch.setattr(model.module, 'get_batch_latent_representation', record_batch)
     for size, draws in [(32, 2), (13, 0)]:
         observed.clear()
-        model.get_latent_representation(source, batch_size=size, mc_samples=draws, memory_mode='backed')
+        model.get_latent_representation(source, batch_size=size, mc_samples=draws, memory_mode='backed',
+                                        traversal='logical' if draws else 'auto')
         assert [len(batch) for batch in observed] == [size] * (len(data) // size) + [len(data) % size]
         np.testing.assert_array_equal(np.vstack(observed), data.X.toarray())
     assert len(mapped) == 2
@@ -269,11 +280,13 @@ def test_map_training_stores(tmp_path, monkeypatch):
     calls = []
     original = anntile.AnnTileLoader.map_batches
 
-    def record(loader, predict):
+    def record(loader, predict, **kwargs):
         calls.append(loader)
-        return original(loader, predict)
+        return original(loader, predict, **kwargs)
 
     monkeypatch.setattr(anntile.AnnTileLoader, 'map_batches', record)
+    np.testing.assert_allclose(model.get_latent_representation(batch_size=32),
+                               reference.get_latent_representation(batch_size=32), rtol=1e-5, atol=1e-6)
     rows = [73, 38, 39, 0, 39]
     actual = model.get_latent_representation(indices=rows, batch_size=32)
     expected = reference.get_latent_representation(indices=rows, batch_size=32)
@@ -286,4 +299,32 @@ def test_map_training_stores(tmp_path, monkeypatch):
                                reference.get_latent_representation(batch_size=13), rtol=1e-5, atol=1e-6)
     mixed = make_model(PIANO, [tiles[0], originals[1]], memory_mode='CPU')
     mixed.get_latent_representation(batch_size=32)
-    assert len(calls) == 2
+    assert len(calls) == 4
+
+def test_auto_traversal_for_draws_and_mixed_sources(stores, monkeypatch):
+    import torch
+
+    originals, tiles = stores
+    calls = []
+    original = anntile.AnnTileLoader.map_batches
+
+    def record(loader, predict, **kwargs):
+        calls.append(loader)
+        return original(loader, predict, **kwargs)
+
+    monkeypatch.setattr(anntile.AnnTileLoader, 'map_batches', record)
+    for sources in (tiles, [originals[0], tiles[1]], [tiles[0], originals[1]]):
+        model = make_model(PIANO, sources, memory_mode='CPU')
+        for method in (model.get_latent_representation, model.get_counterfactuals):
+            calls.clear()
+            torch.manual_seed(11)
+            first = method(batch_size=32, mc_samples=2)
+            torch.manual_seed(11)
+            np.testing.assert_array_equal(first, method(batch_size=32, mc_samples=2))
+            torch.manual_seed(12)
+            assert not np.array_equal(first, method(batch_size=32, mc_samples=2))
+            logical = method(batch_size=32, traversal='Logical')
+            assert len(calls) == 3
+            np.testing.assert_allclose(logical, method(batch_size=32, traversal='AUTO'), rtol=1e-5, atol=1e-6)
+            with pytest.raises(ValueError, match='traversal.*unknown'):
+                method(traversal='unknown')

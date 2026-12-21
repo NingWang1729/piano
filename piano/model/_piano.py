@@ -199,7 +199,8 @@ class PIANO(_BaseModel):
         """Return the training plan's name (LOSS_KEYS) of the loss early_stopping_monitor names."""
         return EARLY_STOPPING_MONITORS[early_stopping_monitor]
 
-    def get_counterfactuals(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0, memory_mode=None):
+    def get_counterfactuals(self, adata=None, covariates='marginal', batch_size=4096, mc_samples=0, memory_mode=None,
+                            *, traversal='auto'):
         """
         Return each cell's expected counts, decoded with other covariate values.
 
@@ -226,6 +227,8 @@ class PIANO(_BaseModel):
             get_latent_representation.
         :param mc_samples: 0: decode each cell's posterior mean; a positive number averages that many draws from each
             cell's posterior (from torch's global generator, so they differ from call to call).
+        :param traversal: 'auto' allows physical block reads. Use 'logical' to draw samples in input order.
+            Results always follow input order, but changing traversal can change seeded samples.
         :param memory_mode: Where this call reads its cells from, as in get_latent_representation; None (default): the
             model's memory mode.
         """
@@ -249,6 +252,6 @@ class PIANO(_BaseModel):
         mask, values = None, None
         if covariates is not None:
             mask, values = counterfactual_mask_and_values(covariates, encodings)
-        batches = self._inference_loader(adata, batch_size, memory_mode, config, mc_samples)
+        batches = self._inference_loader(adata, batch_size, memory_mode, config, traversal, len(encodings.var_names))
         with batches as loader, inference_settings(config):
             return self.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)

@@ -93,3 +93,43 @@ def test_bad_mc_samples_raise_in_counterfactuals(model, mc_samples):
 def test_numpy_integers_are_numbers_of_draws(model):
     np.testing.assert_array_equal(seeded_latent(model, mc_samples=np.int64(3)),
                                   seeded_latent(model, mc_samples=3))
+
+def test_latent_selection_reads_only_requested_rows(model, monkeypatch):
+    expected = model.get_latent_representation()
+    predict = model.module.get_batch_latent_representation
+    sizes = []
+
+    def record(x, **kwargs):
+        sizes.append(len(x))
+        return predict(x, **kwargs)
+
+    monkeypatch.setattr(model.module, 'get_batch_latent_representation', record)
+    for indices in ([8, 2, -1], ['8', '2', '63'], np.isin(np.arange(64), [2, 8, 63])):
+        rows = [2, 8, 63] if isinstance(indices, np.ndarray) else [8, 2, 63]
+        actual = model.get_latent_representation(indices=indices)
+        np.testing.assert_allclose(actual, expected[rows], atol=1e-6)
+    repeat = seeded_latent(model, indices=[8, 8], mc_samples=1)
+    assert not np.array_equal(repeat[0], repeat[1])
+    assert model.get_latent_representation(indices=[]).shape == (0, expected.shape[1])
+    assert sizes == [3, 3, 3, 2]
+    np.testing.assert_allclose(model.get_latent_representation(indices=3), expected[3], atol=1e-6)
+    with pytest.raises(TypeError):
+        model.get_latent_representation(indices=[True, 2])
+    with pytest.raises(ValueError, match='mask'):
+        model.get_latent_representation(indices=[True])
+    with pytest.raises(KeyError):
+        model.get_latent_representation(indices=['missing'])
+
+def test_observation_names_across_sources():
+    first, second = make_adata(), make_adata(2)
+    second.obs_names = ['new', *second.obs_names[1:]]
+    model = piano.model.PIANO([first, second], **SMALL)
+    with pytest.raises(ValueError, match='ambiguous'):
+        model.get_latent_representation(indices=['1'])
+    by_name = model.get_latent_representation(indices=['new', '0', 'new'])
+    np.testing.assert_array_equal(by_name, model.get_latent_representation(indices=[64, 0, 64]))
+
+@pytest.mark.parametrize('value', [False, np.bool_(True), np.array(False)])
+def test_scalar_boolean_is_not_a_mask(model, value):
+    with pytest.raises(TypeError, match='boolean'):
+        model.get_latent_representation(make_adata()[:1].copy(), indices=value)

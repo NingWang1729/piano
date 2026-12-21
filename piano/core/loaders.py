@@ -139,13 +139,15 @@ class PredictionBatches:
 
     map_batches: Callable
 
-def map_ordered(dataloader, predict, *, n_cells=None):
+def map_ordered(dataloader, predict, *, n_cells=None, out=None):
     """Copy each prediction before advancing. Grow only for iterators with unknown output size."""
-    result = None
+    result = out
     used = 0
     for batch in dataloader:
         values = predict(batch)
         end = used + len(values)
+        if out is not None and (end > len(out) or values.shape[1:] != out.shape[1:] or values.dtype != out.dtype):
+            raise ValueError("prediction does not fit its destination")
         if result is None:
             capacity = end if n_cells is None else n_cells
             result = np.empty((capacity, *values.shape[1:]), dtype=values.dtype)
@@ -157,6 +159,8 @@ def map_ordered(dataloader, predict, *, n_cells=None):
         used = end
     if result is None:
         raise ValueError("dataloader yielded 0 batches. Supply a dataloader that yields at least one batch.")
+    if out is not None and used != len(out):
+        raise ValueError("loader did not fill its destination")
     if used != len(result):
         result.resize((used, *result.shape[1:]))
     return result
