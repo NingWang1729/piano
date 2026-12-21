@@ -429,27 +429,6 @@ def _replaced_columns(covariates, marginal_columns):
 # ---------------------------------------------------------------------------
 # Checks of a query AnnData, before its dataset is built
 # ---------------------------------------------------------------------------
-def validate_latent_query(adata, memory_mode, config, encodings):
-    """
-    Raise if query adata cannot be embedded in memory_mode, then warn about its new covariate values.
-
-    The checks cover the type, the genes and the covariate columns. All of them run before any warning, so a query that
-    raises does not also warn. The latent representation does not use covariates, so new values are fine. For example,
-    the batch of a new dataset can be mapped onto a trained reference. Each column warns once.
-    """
-    check_query_adata(adata, config, pd.Index(encodings.var_names), memory_mode)
-    warn_unseen_sparse_categories(
-        unseen_sparse_categories(adata, config, encodings),
-        "their cells are encoded as zeros in every column of this covariate, i.e. as untreated; the latent "
-        "representation does not use covariates, so it is not affected",
-    )
-    warn_unseen_categorical_values(
-        unseen_categorical_values(query_obs(adata, memory_mode), config, encodings), config,
-        f"their cells are encoded as unlabeled ('{UNLABELED}': zeros in every column of this covariate); "
-        "the latent representation does not use covariates, so it is not affected",
-    )
-
-
 def validate_counterfactual_query(adata, covariates, memory_mode, config, encodings):
     """
     Raise if query adata cannot be decoded in memory_mode with covariates, then warn about values covariates replaces.

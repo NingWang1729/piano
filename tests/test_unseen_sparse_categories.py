@@ -117,12 +117,6 @@ def assert_names_unseen(message, column, counts):
     assert positions == sorted(positions)
 
 
-def assert_latent_wording(message):
-    # Latents do not use covariates, but reconstructions of these cells would treat them as untreated
-    assert 'latent representation does not use covariates' in message
-    assert 'untreated' in message
-
-
 def assert_replaced_wording(message):
     # The counterfactual replaces the cells' original category, so the latent wording does not apply (design review)
     assert 'replaced' in message
@@ -168,36 +162,34 @@ def test_get_unseen_values_matches_dataset_encoding():
 
 
 # ---------------------------------------------------------------------------
-# get_latent_representation warns, once per call and column, and returns the latents (only SparseCPU mode reads
-# sparse continuous covariates, so the model classes take no other memory mode for these models)
-# ---------------------------------------------------------------------------
-def test_latent_representation_warns_for_unseen_category(model):
-    latent, messages = unseen_warnings(model.get_latent_representation, make_query())
-    assert len(messages) == 1
-    assert_names_unseen(messages[0], 'drug', [("'C'", 30)])
-    assert_latent_wording(messages[0])
-    assert latent.shape[0] == N_CELLS
+# The encoder ignores sparse annotations.
+def test_latents_without_annotations(model):
+    query = make_query()
+    expected, messages = unseen_warnings(model.get_latent_representation, query)
+    assert not messages
+    query.obs = query.obs.iloc[:, :0].copy()
+    np.testing.assert_array_equal(model.get_latent_representation(query), expected)
 
 
-def test_latent_representation_names_every_unseen_value(model):
-    _, messages = unseen_warnings(model.get_latent_representation, make_query(unseen=(('D', 20), ('C', 30))))
+def test_counterfactual_names_every_unseen_value(model):
+    _, messages = unseen_warnings(model.get_counterfactuals, covariates={"drug": None}, adata=make_query(unseen=(('D', 20), ('C', 30))))
     assert len(messages) == 1
     assert_names_unseen(messages[0], 'drug', [("'C'", 30), ("'D'", 20)])
 
 
 @pytest.mark.parametrize('missing', [np.nan, None], ids=['nan', 'none'])
-def test_latent_representation_reports_missing_category(model, missing):
+def test_counterfactual_reports_missing_category(model, missing):
     # Missing categories are zeroed like any unseen value, so they are reported too
-    _, messages = unseen_warnings(model.get_latent_representation, make_query(unseen=((missing, 20),)))
+    _, messages = unseen_warnings(model.get_counterfactuals, covariates={"drug": None}, adata=make_query(unseen=((missing, 20),)))
     assert len(messages) == 1
     assert_names_unseen(messages[0], 'drug', [('NaN (missing)', 20)])
 
 
-def test_latent_representation_warns_once_per_column(model_two_sparse):
+def test_counterfactual_warns_once_per_column(model_two_sparse):
     query = make_query(unseen=(('C', 30),), perturbed_genes=('X', 'Y'))
     query.obs['gene'] = query.obs['gene'].astype(object)
     query.obs.iloc[:40, query.obs.columns.get_loc('gene')] = 'Z'
-    _, messages = unseen_warnings(model_two_sparse.get_latent_representation, query)
+    _, messages = unseen_warnings(model_two_sparse.get_counterfactuals, covariates={"drug": None, "gene": None}, adata=query)
     assert len(messages) == 2
     drug_message, = [message for message in messages if "'drug'" in message]
     gene_message, = [message for message in messages if "'gene'" in message]
@@ -205,11 +197,11 @@ def test_latent_representation_warns_once_per_column(model_two_sparse):
     assert_names_unseen(gene_message, 'gene', [("'Z'", 40)])
 
 
-def test_latent_representation_warns_on_every_call(model):
+def test_counterfactual_warns_on_every_call(model):
     # Each query may differ, so the warning is not deduplicated
     query = make_query()
     for _ in range(2):
-        _, messages = unseen_warnings(model.get_latent_representation, query)
+        _, messages = unseen_warnings(model.get_counterfactuals, covariates={"drug": None}, adata=query)
         assert len(messages) == 1
 
 
@@ -220,7 +212,7 @@ def test_str_query_category_of_int_training_category_is_unseen():
     query = make_adata(seed=1, drugs=(1, 2))
     n_ones = int((query.obs['drug'] == 1).sum())
     query.obs['drug'] = query.obs['drug'].astype(str)
-    _, messages = unseen_warnings(model.get_latent_representation, query)
+    _, messages = unseen_warnings(model.get_counterfactuals, covariates={"drug": None}, adata=query)
     assert len(messages) == 1
     assert_names_unseen(messages[0], 'drug', [("'1'", n_ones), ("'2'", N_CELLS - n_ones)])
 
@@ -247,18 +239,6 @@ def test_query_with_int_categories_as_floats_does_not_warn():
     query.obs['drug'] = query.obs['drug'].astype(float)
     _, messages = unseen_warnings(model.get_latent_representation, query)
     assert messages == []
-
-
-def test_latent_representation_query_without_category_column_raises(model):
-    # A query without the category column gets the missing-column error of the sparse continuous covariate checks,
-    # with no unseen-category warning first
-    query = make_adata(seed=1)
-    del query.obs['drug']
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter('always')
-        with pytest.raises(ValueError, match=r"adata query\.obs has no column 'drug'"):
-            model.get_latent_representation(query)
-    assert not [warning for warning in caught if UNSEEN in str(warning.message)]
 
 
 # ---------------------------------------------------------------------------

@@ -67,10 +67,6 @@ MIXED_TYPES_ERROR = r"adata {}\.obs\['{}'\] mixes value types"
 MIXED_INT_FLOAT_WARNING = r"adata {}\.obs\['cov'\] .*int and float"
 
 
-QUERY_METHODS = {
-    'latent': lambda model, query: model.get_latent_representation(adata=query),
-    'counterfactual': lambda model, query: model.get_counterfactuals(adata=query, covariates='marginal'),
-}
 
 
 # ---------------------------------------------------------------------------
@@ -90,13 +86,12 @@ def trained_model():
     return train(make_model(make_adata(), ['batch', 'donor'], 'SparseCPU'))
 
 
-@pytest.mark.parametrize('method', QUERY_METHODS.values(), ids=QUERY_METHODS.keys())
-def test_missing_query_categorical_covariate_column_raises(trained_model, method):
+def test_missing_query_categorical_covariate_column_raises(trained_model):
     # Previously a bare KeyError from building the query dataset
     query = make_adata(seed=2)
     del query.obs['donor']
     with pytest.raises(ValueError, match=r"adata query\.obs has no column 'donor', which categorical_covariate_keys names"):
-        method(trained_model, query)
+        trained_model.get_counterfactuals(adata=query, covariates="marginal")
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +189,7 @@ def test_non_whole_float_query_categorical_covariate_warns():
         model = make_cov_model(make_covariate_adata(columns, seed=0))
     train(model)
     with pytest.warns(UserWarning, match=NON_WHOLE_FLOAT_WARNING.format('query')):
-        model.get_latent_representation(make_covariate_adata(columns, seed=1))
+        model.get_counterfactuals(make_covariate_adata(columns, seed=1))
 
 
 @pytest.mark.parametrize('values', [
@@ -261,14 +256,13 @@ def test_mixed_type_categorical_covariate_raises_in_every_memory_mode(memory_mod
         make_cov_model(adata, memory_mode)
 
 
-@pytest.mark.parametrize('method', QUERY_METHODS.values(), ids=QUERY_METHODS.keys())
-def test_mixed_type_query_categorical_covariate_raises(trained_model, method):
+def test_mixed_type_query_categorical_covariate_raises(trained_model):
     # Previously a bare KeyError '1': the cells with 1 got the label '1', which the encoding of 'donor' does not have
     query = make_covariate_adata({
         'batch': pd.Categorical(['a', 'b']), 'donor': np.array(['d1', 1], dtype=object),
     }, seed=2)
     with pytest.raises(ValueError, match=MIXED_TYPES_ERROR.format('query', 'donor')):
-        method(trained_model, query)
+        trained_model.get_counterfactuals(adata=query, covariates="marginal")
 
 
 @pytest.mark.parametrize('values', [
@@ -312,5 +306,5 @@ def test_mixed_int_float_query_categorical_covariate_warns():
     model = train(make_cov_model(make_covariate_adata({'cov': np.array([1, 2])}, seed=0)))
     query = make_covariate_adata({'cov': np.array([1, 2, 1.0], dtype=object)}, seed=1)
     with pytest.warns(UserWarning, match=MIXED_INT_FLOAT_WARNING.format('query')):
-        latent = model.get_latent_representation(query)
-    assert np.isfinite(latent).all()
+        counts = model.get_counterfactuals(query)
+    assert np.isfinite(counts).all()

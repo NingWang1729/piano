@@ -143,6 +143,9 @@ For example, store a latent representation in an AnnData object's observation ma
 adata.obsm["X_latent"] = model.get_latent_representation(adata)
 ```
 
+Latent queries need the training genes and count layer. They ignore batch labels and all other covariates.
+Counterfactual queries still need the model’s covariate columns.
+
 Both methods predict all cells by default. To select a subset, pass positions, unique observation names, or a boolean mask.
 Positions refer to the inputs in the order supplied. Only selected rows go through
 the model. Repeats get independent Monte Carlo draws.

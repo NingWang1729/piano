@@ -34,7 +34,7 @@ from piano._settings import _prints_notes, settings
 from piano._warnings import warn
 from piano.model import _arguments, _files
 from piano.core.adata_checks import (
-    check_adatas_for_trained_model, check_same_genes_as_model, check_settings_fit_cells,
+    check_adatas_for_trained_model, check_query_adata, check_same_genes_as_model, check_settings_fit_cells,
     check_training_adatas, check_training_labels, checked_adata_list, is_indexed_source,
 )
 from piano.core.config import (
@@ -49,7 +49,7 @@ from piano.core.devices import (
 )
 from piano.core.inference import (
     check_mc_samples, prediction_batches, inference_memory_mode, inference_settings,
-    wrap_scalar_index, query_dataset, validate_latent_query,
+    wrap_scalar_index, query_dataset,
 )
 from piano.core.model_factory import build_network, model_implementation
 from piano.core.model_state import ModelState, validate_saved_state
@@ -555,9 +555,9 @@ class _BaseModel:
         """
         Return a float32 array with one row per selected cell. A scalar position or name returns a vector.
 
-        adata=None gives the training cells, several AnnDatas concatenated in the order given. A query adata needs the
-        model's genes and covariate columns. This works before training too, from the initial weights, without a warning
-        (scvi-tools refuses an untrained model).
+        With adata=None, training cells follow input order across sources. A query needs the training genes
+        and count layer. The encoder ignores batch labels and other covariates. Before training it uses the
+        initial weights.
 
         :param traversal: 'auto' lets compatible stores read physical blocks. 'logical' processes input rows in
             order. Both restore input order. Changing traversal can reassign seeded draws. Exact SCVI stays logical.
@@ -571,8 +571,7 @@ class _BaseModel:
         :param memory_mode: Where this call reads its cells from (see piano.core.devices), case-insensitive; None
             (default): the model's memory mode. Without a CUDA GPU, 'GPU' and 'SparseGPU' fall back to 'CPU' and
             'SparseCPU' with a warning, as at construction. 'backed' needs a backed adata (or backed training AnnDatas
-            for adata=None), and a model with sparse continuous covariates reads only in 'SparseCPU'. A PIANO
-            extension.
+            for adata=None). Training cells with sparse continuous covariates require SparseCPU.
         """
         validate_integer('batch_size', batch_size, 1, allow_none=True)
         check_mc_samples(mc_samples)
@@ -581,9 +580,13 @@ class _BaseModel:
                                   'pass adata, or load the model with load(dir_path, adata=...)')
         config, encodings = self._call_config(), self._model_state.encodings
         memory_mode = inference_memory_mode(memory_mode, config)
-        self._check_memory_mode_reads_sparse_covariates(memory_mode)
-        if adata is not None:
-            validate_latent_query(adata, memory_mode, config, encodings)
+        if adata is None:
+            self._check_memory_mode_reads_sparse_covariates(memory_mode)
+        else:
+            # The encoder only reads counts. Skip both validation and encoding of decoder inputs.
+            config = config.replace_quietly(batch_key=None, categorical_covariate_keys=(),
+                                            continuous_covariate_keys=(), sparse_continuous_covariate_keys=())
+            check_query_adata(adata, config, pd.Index(encodings.var_names), memory_mode)
         indices, scalar = wrap_scalar_index(indices)
         batches = self._inference_loader(adata, batch_size, memory_mode, config, traversal,
                                          config.model.latent_size, indices)

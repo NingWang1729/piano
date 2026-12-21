@@ -187,18 +187,18 @@ def test_train_unsaved_checkpoint_epochs_point_at_the_call(tmp_path, model_class
 # Model class latents of a query
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('model_class', MODEL_CLASSES, ids=MODEL_CLASS_IDS)
-def test_latents_unseen_labels_point_at_the_call(model_class):
+def test_latents_unseen_labels_are_ignored(model_class):
     model = make_model(model_class)
     query = make_adata(seed=1)
     query.obs['batch'] = pd.Categorical(np.where(np.arange(N_CELLS) % 2, 'a', 'c'))
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         model.get_latent_representation(query)
-    assert warning_files(record, 'values not seen in training') == [__file__]
+    assert warning_files(record, 'values not seen in training') == []
 
 
 @pytest.mark.parametrize('model_class', MODEL_CLASSES, ids=MODEL_CLASS_IDS)
-def test_latents_missing_covariate_values_point_at_the_call(model_class):
+def test_latents_missing_covariate_values_are_ignored(model_class):
     model = make_model(model_class)
     query = make_adata(seed=1)
     query.obs['batch'] = query.obs['batch'].astype(object)
@@ -206,7 +206,7 @@ def test_latents_missing_covariate_values_point_at_the_call(model_class):
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         model.get_latent_representation(query)
-    assert warning_files(record, "missing values, encoded as 'Unknown' (no label)") == [__file__]
+    assert warning_files(record, "missing values, encoded as 'Unknown' (no label)") == []
 
 
 @pytest.mark.parametrize('model_class', MODEL_CLASSES, ids=MODEL_CLASS_IDS)
@@ -230,14 +230,14 @@ def test_piano_counterfactual_reordered_genes_point_at_the_call():
     assert warning_files(record, "adata has other genes than the model's") == [__file__]
 
 
-def test_piano_latents_unseen_sparse_categories_point_at_the_call():
+def test_piano_latents_unseen_sparse_categories_are_ignored():
     model = make_model(piano.model.PIANO, memory_mode='SparseCPU', sparse_continuous_covariate_keys=[('drug', 'dose')])
     query = make_adata(seed=1)
     query.obs['drug'] = np.where(np.arange(N_CELLS) % 2, 'A', 'C')
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter('always')
         model.get_latent_representation(query)
-    assert warning_files(record, 'zeros in every column of this covariate') == [__file__]
+    assert warning_files(record, 'zeros in every column of this covariate') == []
 
 
 # ---------------------------------------------------------------------------
