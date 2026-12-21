@@ -17,27 +17,28 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 import numpy as np
+import pytest
 
 from piano.core.multi_source import MultiSourceSampler
 
 def test_every_cell_can_land_in_the_remainder():
     # Three cells, two blocks of four plus a tail, then one short block.
-    sampler = MultiSourceSampler([3, 10, 2], [1, 4, 8])
     omitted = np.zeros(15, dtype=int)
     for start in range(15):
-        order = sampler.order(np.random.default_rng(0), start)
+        sampler = MultiSourceSampler([3, 10, 2], [1, 4, 8], np.random.default_rng(0), start, 15)
+        order = sampler.batch(0, 15)
         np.testing.assert_array_equal(np.sort(order), np.arange(15))
         omitted[order[12:]] += 1
 
     np.testing.assert_array_equal(omitted, np.full(15, 3))
 
 def test_shuffle_mixes_individual_cells_with_whole_blocks():
-    sampler = MultiSourceSampler([3, 10, 2], [1, 4, 8])
     rng = np.random.default_rng(1)
     first_cells = set()
     interleaved = False
     for _ in range(12):
-        order = sampler.order(rng, 0)
+        sampler = MultiSourceSampler([3, 10, 2], [1, 4, 8], rng, 0, 15)
+        order = sampler.batch(0, 15)
         first_cells.add(order[0])
         positions = np.argsort(order)
         for block in ([3, 4, 5, 6], [7, 8, 9, 10], [11, 12], [13, 14]):
@@ -46,3 +47,21 @@ def test_shuffle_mixes_individual_cells_with_whole_blocks():
 
     assert interleaved
     assert len(first_cells) > 1
+
+@pytest.mark.parametrize('limit', [5, 12, 19])
+def test_batches_match_expanded_reference(limit):
+    # A cell source between two tile stores, including a tail and a block bigger than the minibatch.
+    sizes, widths = [10, 5, 4], [4, 1, 8]
+    units = [range(4), range(4, 8), range(8, 10), *[[i] for i in range(10, 15)], range(15, 19)]
+    rng, reference = np.random.default_rng(8), np.random.default_rng(8)
+    for start in range(19):
+        order = reference.permutation(len(units))
+        rows = np.concatenate([units[i] for i in order])
+        expected = np.roll(rows, -start)[:limit]
+        sampler = MultiSourceSampler(sizes, widths, rng, start, limit)
+        actual = np.concatenate([sampler.batch(i, min(i + 3, limit)) for i in range(0, limit, 3)])
+        np.testing.assert_array_equal(actual, expected)
+        # Only the retained blocks, once each, in first-use order.
+        ids = list(dict.fromkeys(expected[expected < 10] // 4))
+        np.testing.assert_array_equal(sampler.blocks(0), ids)
+        np.testing.assert_array_equal(sampler.blocks(2), [0] if np.any(expected >= 15) else [])
