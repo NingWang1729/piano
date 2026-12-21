@@ -42,11 +42,11 @@ from torch.cuda import nvtx
 from piano._warnings import warn
 from piano.core.config import LOSS_KEYS, check_early_stopping_metric
 from piano.core.devices import loader_num_workers
-from piano.core.loaders import make_loader
+from piano.core.loaders import make_loader, tile_loader
 from piano.core.random_state import exact_random_state
 from piano.core.scvi_mode import SCVI_ADAM_EPS, ScviEarlyStopping, ScviEpochMetrics, scvi_kl_weight, scvi_split
 from piano.core.torch_settings import scvi_tools_backend_settings
-from piano.core.training_data import indexed_datasets, tile_loader
+from piano.core.training_data import parts_with_indexed_sources
 from piano.core.training_output import epoch_number, format_piano_losses, format_scvi_losses, note
 from piano.utils.data import batch_on_device
 
@@ -233,7 +233,7 @@ class PianoTrainingPlan(TrainingPlan):
         # A user permutation can split any block. Read those rows by index so
         # the order repeats exactly each epoch without another shuffle.
         if self.run.cell_order is not None:
-            if indexed_datasets(self.run.dataset):
+            if parts_with_indexed_sources(self.run.dataset):
                 warn('Using indexed reads to follow cell_order')
             return self._loader(indices=self.run.cell_order, drop_last=data.drop_last,
                                 worker_init_fn=worker_init_fn, generator=generator)
@@ -391,7 +391,7 @@ class ScviTrainingPlan(TrainingPlan):
         note the training settings.
         """
         data, training, output = self.run.config.data, self.run.config.training, self.run.config.output
-        if indexed_datasets(self.run.dataset):
+        if parts_with_indexed_sources(self.run.dataset):
             warn('Using indexed reads for the scVI training and validation split')
         # scVI's split; the validation loader reads its cells in order, as scVI's does
         self.n_obs = len(self.run.dataset)

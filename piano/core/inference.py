@@ -38,7 +38,7 @@ from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mo
 from piano.core.model_factory import model_implementation
 from piano.core.torch_settings import matmul_precision
 from piano.core.loaders import PredictionBatches, make_loader, map_ordered
-from piano.core.training_data import indexed_datasets, make_dataset
+from piano.core.training_data import parts_with_indexed_sources, make_dataset
 from piano.utils.covariates import UNLABELED
 from piano.utils.preprocessing import _get_counts_matrix
 
@@ -119,7 +119,7 @@ def inference_loader(dataset, batch_size, memory_mode, num_workers, device):
 
 def _source_loader(dataset, batch_size, memory_mode, device):
     """Use a shared loader only when every source supports the same traversal."""
-    parts = indexed_datasets(dataset)
+    parts = parts_with_indexed_sources(dataset)
     if not parts:
         return None
     first = parts[0]
