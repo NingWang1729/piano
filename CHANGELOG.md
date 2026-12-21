@@ -5,6 +5,7 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ## Unreleased
 
+- Compatible shuffled AnnTile stores share one training loader. Seeded training order changes for these inputs.
 - `get_counterfactuals` accepts the same optional `indices` as latent inference. Pass options after
   `adata` and `covariates` by keyword. Omitting `indices` still returns predictions for all cells.
 

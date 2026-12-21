@@ -111,10 +111,9 @@ def tile_loader(run, resources):
     if data.shuffle and seed is None:
         seed = torch.randint(_SHUFFLE_SEED_LIMIT, ()).item()
 
-    # A single native loader needs a common block width that divides the batch.
-    # For shuffled multi-store runs, let PIANO interleave blocks across stores.
-    if (len(stores) == len(parts) and len(widths) == 1 and not training.batch_size % next(iter(widths))
-            and (len(parts) == 1 or not data.shuffle)):
+    # With the same block width in every store, a whole number of blocks fits
+    # each full batch. AnnTile can then shuffle the pooled stores itself.
+    if len(stores) == len(parts) and len(widths) == 1 and not training.batch_size % next(iter(widths)):
         covariates = [part.aug_data for part in parts] if parts[0].aug_data.shape[1] else None
         loader = AnnTileLoader(
             list(stores.values()), batch_size=training.batch_size, mode=mode, device=run.device,
