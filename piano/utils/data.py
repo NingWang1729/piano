@@ -756,7 +756,7 @@ class ConcatAnnDataset():
         Return the parts of a batch of global indices idx, one per dataset holding some of the cells, as read(dataset,
         local indices) gives them, and the order that puts the concatenated parts' rows back in the order of idx.
         """
-        idx = torch.tensor(idx, device=self.device)
+        idx = torch.as_tensor(idx, device=self.device)
 
         # -------- Map global -> dataset --------
         dataset_indices = torch.searchsorted(self.cumulative_sizes_tensor, idx, right=True)

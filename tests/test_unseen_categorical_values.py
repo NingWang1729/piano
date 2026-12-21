@@ -313,3 +313,11 @@ def test_counterfactual_raises_before_building_the_query_dataset(piano_model, mo
 def test_backed_latents_without_donor(model, tmp_path):
     query = write_backed_query(tmp_path / "query.h5ad", drop_columns=["donor"])
     assert np.isfinite(model.get_latent_representation(query, memory_mode="backed")).all()
+
+
+def test_selected_counterfactuals_keep_covariates_aligned(piano_model):
+    query = make_adata(seed=2)
+    expected = piano_model.get_counterfactuals(query, covariates=None)
+    rows = [7, 2, 7, 0]
+    selected = piano_model.get_counterfactuals(query, covariates=None, indices=rows)
+    np.testing.assert_allclose(selected, expected[rows], rtol=1e-5, atol=1e-6)

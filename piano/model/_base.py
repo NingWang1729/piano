@@ -49,7 +49,7 @@ from piano.core.devices import (
 )
 from piano.core.inference import (
     check_mc_samples, prediction_batches, inference_memory_mode, inference_settings,
-    wrap_scalar_index, query_dataset,
+    cell_positions, wrap_scalar_index, query_dataset,
 )
 from piano.core.model_factory import build_network, model_implementation
 from piano.core.model_state import ModelState, validate_saved_state
@@ -620,9 +620,18 @@ class _BaseModel:
         data = self._training_data
         if adata is None:
             dataset = data.inference_dataset(memory_mode, config, encodings)
+        elif indices is not None and memory_mode != "backed" and not is_indexed_source(adata):
+            rows = cell_positions(adata, indices)
+            if not len(rows):
+                return prediction_batches(None, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
+            # Slice before preparing counts. Clear the original indices because the
+            # view already contains exactly the requested occurrences, in order.
+            dataset = query_dataset(adata[rows, :], memory_mode, config, encodings)
+            indices = None
         else:
             dataset = query_dataset(adata, memory_mode, config, encodings)
-        return prediction_batches(dataset, int(batch_size), memory_mode, config, self.device, traversal, width, indices)
+        rows = None if indices is None else cell_positions(dataset, indices)
+        return prediction_batches(dataset, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
 
     def load_weights(self, path, accelerator='auto', device='auto'):
         """

@@ -121,7 +121,7 @@ def _source_loader(parts, batch_size, memory_mode, device):
     """Ask a compatible group of stores for one joined prediction loader."""
     sources = [getattr(part, 'source', None) for part in parts]
     factory = getattr(sources[0], 'inference_loader_for_stores', None)
-    if not callable(factory) or any(type(source) is not type(sources[0]) for source in sources):
+    if not callable(factory) or any(source is None for source in sources):
         return None
     # Column numbers are local to each view. Pass the ordered gene names
     # so every store can resolve the same model inputs in its own coordinates.
@@ -163,7 +163,7 @@ def wrap_scalar_index(indices):
         raise TypeError("pass a boolean mask with one entry per observation")
     return rows, True
 
-def _cell_positions(dataset, indices):
+def cell_positions(dataset, indices):
     """Resolve positions, a mask, or exact observation names in input order."""
     values = np.asarray(indices)
     if values.ndim != 1:
@@ -197,11 +197,10 @@ def _cell_positions(dataset, indices):
     return np.flatnonzero(unique)[positions]
 
 @contextmanager
-def prediction_batches(dataset, batch_size, memory_mode, config, device, traversal, width, indices=None):
+def prediction_batches(dataset, batch_size, memory_mode, config, device, traversal, width, rows=None):
     """Prefer one shared reader, then per-source readers. Exact calls keep their batch boundaries."""
     workers = config.data.num_workers
-    if indices is not None:
-        rows = _cell_positions(dataset, indices)
+    if rows is not None:
         if not len(rows):
             yield PredictionBatches(lambda predict: np.empty((0, width), dtype=np.float32))
             return
