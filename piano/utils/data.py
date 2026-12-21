@@ -492,7 +492,8 @@ class BackedAnnDataset(AnnDataset):
     every cell in order (its file is read; a view that drops, reorders or renames cells raises a ValueError).
     Only obs, var and the encoded covariates are held in memory; each mini-batch reads only its own cells' counts
     from disk. All genes of the file are read until set_var_subset() selects the genes to use (also for a view of
-    some genes, whose obs is read from the file).
+    some genes, whose obs is read from the file). During inference, source_rows maps each
+    requested position to its file row. Counts and metadata follow the same order, including repeats.
 
     Values above 65535 (the largest uint16) are clipped to 65535 as they are read, with a warning the first time, so
     integer counts reach the model as in the in-memory modes, which store them as uint16 (to_stored_csr). Only the
@@ -511,7 +512,7 @@ class BackedAnnDataset(AnnDataset):
         self, adata, memory_mode: Literal['backed'] = 'backed',
         categorical_covariate_keys=(), continuous_covariate_keys=(),
         obs_encoding_dict=None, obs_decoding_dict=None,
-        stratify_column=None,
+        stratify_column=None, *, source_rows=None,
     ):
         assert memory_mode == 'backed', "ERROR: BackedAnnDataset only supports backed memory mode"
         self.filename = backed_h5ad_path(adata)
@@ -525,7 +526,13 @@ class BackedAnnDataset(AnnDataset):
         self._warned_about_clipping = False  # Clipped counts are reported once per dataset (and per DataLoader worker)
 
         # Only the covariates are held in memory, as the rest of each training row
-        self._initialize_cells(self.adata.obs, memory_mode, stratify_column, categorical_covariate_keys,
+        if source_rows is not None:
+            source_rows = np.asarray(source_rows)
+            if source_rows.ndim != 1 or source_rows.dtype.kind not in 'iu':
+                raise ValueError("source_rows must be a one-dimensional array of integer positions")
+        self.source_rows = source_rows
+        obs = self.adata.obs if source_rows is None else self.adata.obs.iloc[source_rows]
+        self._initialize_cells(obs, memory_mode, stratify_column, categorical_covariate_keys,
                                continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict)
 
     @property
@@ -553,7 +560,10 @@ class BackedAnnDataset(AnnDataset):
         nvtx.range_push("BackedAnnDataset.__getitem__")
         rows = torch.atleast_1d(torch.as_tensor(index).cpu()).numpy()  # A batch of cell indices; a single index gives a batch of one
 
-        X = _read_backed_counts(self.adata.X, rows, self.var_indices)
+        # Covariates already follow the selection. Only counts still need the
+        # original file positions, which may repeat or arrive out of order.
+        file_rows = rows if self.source_rows is None else self.source_rows[rows]
+        X = _read_backed_counts(self.adata.X, file_rows, self.var_indices)
 
         # Clip counts above 65535, as the in-memory modes store them (a new array: the file is not changed)
         counts, n_clipped = _clip_to_uint16_max(X.toarray() if issparse(X) else np.asarray(X))

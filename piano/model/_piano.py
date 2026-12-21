@@ -225,6 +225,8 @@ class PIANO(_BaseModel):
             categories to 0; an empty dict or None sets all of them to 0. Query cells whose category was not seen in
             training must have that covariate replaced this way.
         :param indices: All cells by default. Select positions, unique observation names, or a boolean mask.
+            The query must contain the required columns. Only selected cells are checked for invalid
+            covariate values. Omit indices to check all cells.
             Repeated cells receive independent draws. A scalar position or name returns one vector.
         :param batch_size: Cells per minibatch, an integer of at least 1; None: the mode's default (4096), as in
             get_latent_representation.
@@ -248,16 +250,17 @@ class PIANO(_BaseModel):
         check_mc_samples(mc_samples)
         memory_mode = inference_memory_mode(memory_mode, config)
         self._check_memory_mode_reads_sparse_covariates(memory_mode)
+        indices, scalar = wrap_scalar_index(indices)
+        rows = self._prediction_rows(adata, indices, memory_mode)
         if adata is not None:
-            validate_counterfactual_query(adata, covariates, memory_mode, config, encodings)
+            validate_counterfactual_query(adata, covariates, memory_mode, config, encodings, rows)
 
         # covariates=None decodes the cells' own covariates (a reconstruction): no mask and values
         mask, values = None, None
         if covariates is not None:
             mask, values = counterfactual_mask_and_values(covariates, encodings)
-        indices, scalar = wrap_scalar_index(indices)
         batches = self._inference_loader(adata, batch_size, memory_mode, config, traversal,
-                                         len(encodings.var_names), indices)
+                                         len(encodings.var_names), rows)
         with batches as loader, inference_settings(config):
             counts = self.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)
         return counts[0] if scalar else counts

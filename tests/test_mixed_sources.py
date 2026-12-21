@@ -20,6 +20,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 from scipy.sparse import csr_matrix
 from test_cpu_mode_batches import record_training_batches
 from test_source_model import BATCH_SIZE, IndexedSource
@@ -93,10 +94,13 @@ def test_default_drops_only_the_final_incomplete_batch(stores, monkeypatch):
     sources = [stores[0], IndexedSource(stores[1])]
     check_training(sources, stores, 'CPU', monkeypatch, use_default=True)
 
-def test_uncached_selection(stores, monkeypatch):
+@pytest.mark.parametrize('mode', ['CPU', 'SparseCPU', 'GPU', 'SparseGPU'])
+def test_uncached_selection(stores, monkeypatch, mode):
+    if 'GPU' in mode and not torch.cuda.is_available():
+        pytest.skip('requires CUDA')
     from piano.core import training_data
 
-    model = PIANO(stores, batch_key='batch', memory_mode='CPU', num_workers=0, compile_model=False)
+    model = PIANO(stores, batch_key='batch', memory_mode=mode, num_workers=0, compile_model=False)
     expected = model.get_latent_representation(ad.concat(stores))
     prepared = []
     build = training_data.make_dataset
@@ -115,3 +119,62 @@ def test_uncached_selection(stores, monkeypatch):
     prepared.clear()
     model.get_counterfactuals(indices=['2_1'], covariates=None)
     assert prepared == [1]
+
+@pytest.fixture(params=['memory', 'indexed', 'backed'])
+def counterfactual_query(stores, tmp_path, request):
+    query = stores[0].copy()
+    query.obs['batch'] = query.obs.batch.astype(object)
+    query.obs.iloc[0, 0] = 'unknown'
+    query.obs.iloc[2, 1] = np.nan
+    if request.param == 'indexed':
+        yield IndexedSource(query), 'CPU'
+    elif request.param == 'backed':
+        path = tmp_path / 'query.h5ad'
+        query.write_h5ad(path)
+        backed = ad.read_h5ad(path, backed='r')
+        try:
+            # The reader uses file metadata. An in-memory edit must neither hide nor introduce an error.
+            backed.obs['dose'] = np.nan
+            yield backed, 'backed'
+        finally:
+            backed.file.close()
+    else:
+        yield query, 'CPU'
+
+def test_selected_counterfactual_values(stores, counterfactual_query):
+    model = PIANO(stores, batch_key='batch', continuous_covariate_keys=['dose'], memory_mode='CPU',
+                  num_workers=0, compile_model=False)
+    query, mode = counterfactual_query
+    rows = [4, 1, 4]
+    expected = model.get_counterfactuals(stores[0], covariates=None)[rows]
+    actual = model.get_counterfactuals(query, indices=rows, covariates=None, memory_mode=mode)
+    np.testing.assert_allclose(actual, expected, atol=1e-5)
+    for invalid, message in [(0, 'unknown'), (2, 'finite')]:
+        with pytest.raises(ValueError, match=message):
+            model.get_counterfactuals(query, indices=[invalid], covariates=None, memory_mode=mode)
+
+def test_empty_counterfactual_checks_columns(stores, counterfactual_query):
+    for store in stores:
+        store.obs['missing'] = 0.0
+    model = PIANO(stores, batch_key='batch', continuous_covariate_keys=['missing'],
+                  memory_mode='CPU', num_workers=0, compile_model=False)
+    query, mode = counterfactual_query
+    with pytest.raises(ValueError, match='missing'):
+        model.get_counterfactuals(query, indices=[], memory_mode=mode)
+
+@pytest.mark.parametrize('explicit', [True, False])
+def test_backed_names_follow_file(stores, tmp_path, explicit):
+    path = tmp_path / 'names.h5ad'
+    stores[0].write_h5ad(path)
+    data = ad.read_h5ad(path, backed='r')
+    try:
+        model = PIANO(data, batch_key='batch', memory_mode='backed', num_workers=0,
+                      compile_model=False, random_seed=1)
+        rows = [1, 0, 1]
+        names = data.obs_names[rows].tolist()
+        expected = model.get_counterfactuals(covariates=None)[rows]
+        data.obs_names = data.obs_names[::-1]
+        actual = model.get_counterfactuals(data if explicit else None, indices=names, covariates=None)
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
+    finally:
+        data.file.close()

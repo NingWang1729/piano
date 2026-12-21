@@ -169,7 +169,7 @@ class _IndexedDataset(AnnDataset):
 
     stored_counts_dtype = torch.int16  # counts_to_tensor preserves the bits of uint16 counts
 
-    def __init__(self, source, genes, **settings):
+    def __init__(self, source, genes, rows=None, **settings):
         self.source = source
         # Map model genes to positions in this view once. A missing label maps to -1,
         # which a reader could otherwise interpret as the last gene.
@@ -177,13 +177,19 @@ class _IndexedDataset(AnnDataset):
         if (self.columns < 0).any():
             missing = np.asarray(genes)[self.columns < 0]
             raise ValueError(f"Source is missing {len(missing)} training genes, e.g. {list(missing[:5])}")
-        self._initialize_cells(source.obs, **settings)
+        self.source_rows = rows
+        self._initialize_cells(source.obs if rows is None else source.obs.iloc[rows], **settings)
 
     def stored_batch(self, index):
         # The reader takes a vector of CPU positions, even for one cell. Keep a
         # one-row matrix through conversion and remove that axis only for a scalar index.
         rows = torch.as_tensor(index).cpu()
-        counts = self.source.X.read(np.atleast_1d(rows.numpy()), self.columns).toarray()
+        cells = np.atleast_1d(rows.numpy())
+        if self.source_rows is not None:
+            # Covariates were selected at construction. Translate only the count
+            # lookup back to the source view, leaving the covariate index local.
+            cells = self.source_rows[cells]
+        counts = self.source.X.read(cells, self.columns).toarray()
         if counts.dtype != np.uint16:
             raise TypeError(f"X.read returned {counts.dtype} counts, expected uint16")
         tensor = counts_to_tensor(counts).to(self.aug_data.device)
@@ -193,7 +199,7 @@ def has_indexed_sources(parts):
     """Whether any source provides indexed count reads."""
     return any(isinstance(part, _IndexedDataset) for part in parts)
 
-def make_dataset(adata, memory_mode, config, encodings, stratify_column):
+def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=None):
     """
     Return the dataset over adata in memory_mode, encoded with encodings.
 
@@ -213,7 +219,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
         stratify_column=stratify_column,
     )
     if is_indexed_source(adata):
-        return _IndexedDataset(adata, encodings.var_names, **dataset_kwargs)
+        return _IndexedDataset(adata, encodings.var_names, rows, **dataset_kwargs)
     match memory_mode:
         case 'GPU' | 'CPU':
             return AnnDataset(adata, notes=notes, **dataset_kwargs)
@@ -225,7 +231,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
                 sparse_continuous_covariates_dict=encodings.sparse, notes=notes, **dataset_kwargs,
             )
         case 'backed':
-            dataset = BackedAnnDataset(adata, **dataset_kwargs)
+            dataset = BackedAnnDataset(adata, source_rows=rows, **dataset_kwargs)
             dataset.set_var_subset(pd.Index(encodings.var_names))
             return dataset
     raise NotImplementedError('Only GPU, SparseGPU, SparseCPU, CPU, and backed modes are supported')
@@ -298,15 +304,13 @@ class TrainingData:
         positions = np.empty_like(rows)
         offset = 0
         for i, where, local in source_rows(rows, boundaries):
+            # Each occurrence gets its own slot. The loader restores interleaved requests.
+            positions[where] = offset + np.arange(len(local))
             source = self.adatas[i]
-            if is_indexed_source(source) or memory_mode == 'backed':
-                # These readers fetch counts by original row at batch time.
-                positions[where] = offset + local
-            else:
-                # Each occurrence gets its own row. Restore interleaved requests in the loader.
+            if memory_mode != 'backed' and not is_indexed_source(source):
                 source = source[local, :]
-                positions[where] = offset + np.arange(len(local))
-            part = make_dataset(source, memory_mode, config, encodings, None)
+                local = None
+            part = make_dataset(source, memory_mode, config, encodings, None, local)
             parts.append(part)
             offset += len(part)
         return parts, positions

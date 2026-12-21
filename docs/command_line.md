@@ -178,7 +178,7 @@ flags, which are a usage error in scVI mode when given away from their defaults.
 | `--mode` | 'piano' or 'scvi' | both |
 | `--exact` | train bit-identically to scvi-tools (`True`/`False`) | scVI |
 | `--random_seed` | the random seed | both |
-| `--memory_mode` | where the training data are held: 'GPU', 'SparseGPU', 'CPU' or 'SparseCPU' | both |
+| `--memory_mode` | where the training data are held: 'GPU', 'SparseGPU', 'CPU', 'SparseCPU', or 'backed' (AnnTile inputs only) | both |
 | `--num_workers` | DataLoader worker processes: 'auto' (the default) or a number; see [DataLoader workers](usage.md#dataloader-workers) | both |
 | `--deterministic` | use torch's deterministic algorithms (`True`/`False`) | both |
 | `--compile_model` | compile the training step with torch.compile (`True`/`False`) | both |
