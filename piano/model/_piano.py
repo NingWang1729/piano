@@ -77,7 +77,8 @@ class PIANO(_BaseModel):
     no label for that covariate: the covariate is all zeros for it. A missing value (NaN, None, pd.NA) is encoded the
     same way, with a warning. At inference, labels not seen in training are encoded as zeros too, with a warning.
 
-    :param adata: An AnnData with raw counts, or a list of AnnDatas with the same genes.
+    :param adata: An AnnData or an open AnnTile with raw counts, or a list with the same genes in the same order.
+        Indexed sources use X directly. Leave layer and sparse_continuous_covariate_keys unset.
     :param layer: The layer holding the raw counts; None: X.
     :param batch_key: Accepted for scripts written for scVI: the batch column of obs, which becomes the first
         categorical covariate; None: none. Also listed in categorical_covariate_keys, it is used once, first, with a
@@ -111,10 +112,10 @@ class PIANO(_BaseModel):
         It needs train(shuffle=True): with shuffle=False train() raises a ValueError.
     :param dispersion: scVI's inverse dispersion setting, which PIANO's model does not have: any value but None raises a
         ValueError (use piano.model.SCVI).
-    :param copy_adata: As in piano.model.SCVI: False (default) shares the counts of adata, True copies them; with
-        memory_mode='backed' it has no effect, with a warning.
-    :param memory_mode: Where the training data are held ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'); None picks
-        'GPU' when training on a GPU and 'CPU' on the CPU.
+    :param copy_adata: True copies in-memory AnnData counts. False (default) shares them. Backed and
+        indexed counts stay shared in either case. Keep shared data unchanged while using the model.
+    :param memory_mode: Where AnnData counts are held ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'); None picks
+        'GPU' when training on a GPU and 'CPU' on the CPU. Indexed reads fetch counts lazily in every mode.
     :param num_workers: DataLoader worker processes; 'auto' (default) picks them for each run, as in piano.model.SCVI.
         A number is used as given, in the CPU memory modes only.
     :param compile_model: Compile the training step with torch.compile; None: compiles.

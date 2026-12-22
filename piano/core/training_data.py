@@ -25,11 +25,17 @@ from dataclasses import asdict, dataclass
 import anndata as ad
 import numpy as np
 import pandas as pd
+import torch
 
-from piano.core.adata_checks import check_adata_memory_mode, class_sizes
+from piano._warnings import warn
+from piano.core.adata_checks import check_adata_memory_mode, class_sizes, is_indexed_source
+from piano.core.multi_source import MultiSourceLoader
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
-from piano.utils.data import AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset
+from piano.utils.data import (
+    AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset, StoredBatch,
+    counts_to_tensor,
+)
 from piano.utils.preprocessing import _get_counts_matrix
 
 
@@ -149,6 +155,8 @@ def _training_adata(adata, layer, copy_adata):
     The AnnData training reads for in-memory AnnData adata, with only X, obs and var. X holds adata's counts (adata.X,
     or adata.layers[layer] if layer is not None), copied on request or for a view, otherwise shared.
     """
+    if is_indexed_source(adata):
+        return adata
     # Each dataset stores its own copy of the counts (to_stored_dense, to_stored_csr), so training never changes them
     counts = _get_counts_matrix(adata, layer)
     # Materialize views so reads do not re-slice the parent or follow edits to it.
@@ -156,6 +164,111 @@ def _training_adata(adata, layer, copy_adata):
     # obs and var are always its own: SparseCPU datasets read obs on every batch, so caller edits must not reach them
     return ad.AnnData(X=X, obs=adata.obs.copy(), var=adata.var.copy())
 
+
+class _IndexedDataset(AnnDataset):
+    """Read uint16 counts in view coordinates, keeping only covariates and the model's column order in memory."""
+
+    stored_counts_dtype = torch.int16  # counts_to_tensor preserves the bits of uint16 counts
+
+    def __init__(self, source, genes, **settings):
+        self.source = source
+        # Map model genes to positions in this view once. A missing label maps to -1,
+        # which a reader could otherwise interpret as the last gene.
+        self.columns = source.var_names.get_indexer(genes)
+        if (self.columns < 0).any():
+            missing = np.asarray(genes)[self.columns < 0]
+            raise ValueError(f"Source is missing {len(missing)} training genes, e.g. {list(missing[:5])}")
+        self._initialize_cells(source.obs, **settings)
+
+    def stored_batch(self, index):
+        # The reader takes a vector of CPU positions, even for one cell. Keep a
+        # one-row matrix through conversion and remove that axis only for a scalar index.
+        rows = torch.as_tensor(index).cpu()
+        counts = self.source.X.read(np.atleast_1d(rows.numpy()), self.columns).toarray()
+        if counts.dtype != np.uint16:
+            raise TypeError(f"X.read returned {counts.dtype} counts, expected uint16")
+        tensor = counts_to_tensor(counts).to(self.aug_data.device)
+        return StoredBatch(tensor[0] if rows.ndim == 0 else tensor, self.aug_data[index])
+
+def indexed_datasets(dataset):
+    """Return the component datasets when at least one reads indexed counts."""
+    parts = dataset.datasets if isinstance(dataset, ConcatAnnDataset) else [dataset]
+    return parts if any(isinstance(part, _IndexedDataset) for part in parts) else []
+
+def _tile_sources(parts, shuffle, tile_type):
+    """Ask AnnTile which inputs can be read as blocks in the requested order."""
+    stores, widths = {}, set()
+    for i, part in enumerate(parts):
+        if not isinstance(part, _IndexedDataset):
+            continue
+        source = part.source
+        if not isinstance(source, tile_type) or not hasattr(source, 'block_size'):
+            warn(f'Using indexed reads for source {i} because it does not provide AnnTile block reads')
+            continue
+        # A block preserves adjacency. Ask the store whether that adjacency is
+        # compatible with shuffled sampling or with the requested public row order.
+        width = source.block_size(shuffle=shuffle)
+        if width is None:
+            order = 'random cell sampling' if shuffle else 'source order'
+            warn(f'Using indexed reads for source {i} because its blocks cannot preserve {order}')
+            continue
+        if not np.array_equal(part.columns, np.arange(source.n_vars)):
+            # The block reader bypasses the indexed column lookup. Give it the same
+            # gene order through a view so both readers feed identical model columns.
+            source = source[:, part.columns]
+        stores[i] = source
+        widths.add(width)
+    return stores, widths
+
+# Draw a nonnegative signed 32-bit seed when the user leaves the shuffle order unseeded.
+_SHUFFLE_SEED_LIMIT = 2**31
+
+def tile_loader(run, resources):
+    """Build the joined loader for compatible whole stores, or leave sampling to PIANO."""
+    parts = indexed_datasets(run.dataset)
+    if not parts:
+        return None
+    try:
+        from anntile import AnnTile, AnnTileDataset, AnnTileLoader
+    except ModuleNotFoundError as error:
+        if error.name != 'anntile':
+            raise
+        warn('Using indexed reads because AnnTileLoader is unavailable')
+        return None
+
+    data, training = run.config.data, run.config.training
+    if data.samples_per_class is not None or data.num_workers not in (0, 'auto'):
+        warn('Using indexed reads because stratified sampling or explicit workers require individual cells')
+        return None
+    stores, widths = _tile_sources(parts, data.shuffle, AnnTile)
+    if not stores:
+        return None
+    mode = data.memory_mode.removeprefix('Sparse').lower()
+    seed = training.random_seed if data.shuffle else None
+    if data.shuffle and seed is None:
+        seed = torch.randint(_SHUFFLE_SEED_LIMIT, ()).item()
+
+    # A single native loader needs a common block width that divides the batch.
+    # For shuffled multi-store runs, let PIANO interleave blocks across stores.
+    if (len(stores) == len(parts) and len(widths) == 1 and not training.batch_size % next(iter(widths))
+            and (len(parts) == 1 or not data.shuffle)):
+        covariates = [part.aug_data for part in parts] if parts[0].aug_data.shape[1] else None
+        loader = AnnTileLoader(
+            list(stores.values()), batch_size=training.batch_size, mode=mode, device=run.device,
+            covariates=covariates, output='joined', shuffle=data.shuffle, drop_last=data.drop_last, seed=seed,
+        )
+        return resources.enter_context(loader)
+
+    tiles = {}
+    for i, store in stores.items():
+        cov = parts[i].aug_data
+        dataset = AnnTileDataset(store, mode=mode, device=run.device, covariates=cov if cov.shape[1] else None)
+        tiles[i] = resources.enter_context(dataset)
+    loader = MultiSourceLoader(parts, tiles, run, seed)
+    # ExitStack unwinds in reverse order. Stop outstanding reads before closing
+    # the datasets that own their buffers.
+    resources.callback(loader.close)
+    return loader
 
 def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     """
@@ -176,6 +289,8 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
         obs_decoding_dict=encodings.decoding,
         stratify_column=stratify_column,
     )
+    if is_indexed_source(adata):
+        return _IndexedDataset(adata, encodings.var_names, **dataset_kwargs)
     match memory_mode:
         case 'GPU' | 'CPU':
             return AnnDataset(adata, notes=notes, **dataset_kwargs)
@@ -194,7 +309,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
 
 
 class TrainingData:
-    """Prepare validated AnnDatas for one model and cache its training dataset on first use."""
+    """Prepare validated count sources for one model and cache its training dataset on first use."""
 
     def __init__(self, adatas, layer, copy_adata, memory_mode):
         if memory_mode == 'backed':

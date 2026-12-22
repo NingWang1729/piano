@@ -74,6 +74,71 @@ A `piano.model.PIANO` model also provides batch-corrected expected counts throug
 `piano.model.SCVI(..., exact=True)` reproduces scvi-tools 1.4.2's SCVI bit for bit. The conditions for this are listed
 under [Exact mode](https://github.com/NingWang1729/piano/blob/master/docs/scvi_tools_migration.md#exact-mode).
 
+## Training across AnnData and AnnTile
+
+Pass open objects to the Python model API. Each input needs the same genes in the same order and
+the covariate columns used by the model. Select a shared panel before training. Both inputs here
+contain raw counts in `X` and batch labels in `obs["batch"]`.
+
+```python
+import anndata as ad
+import anntile
+import piano
+
+adata = ad.read_h5ad("rna.h5ad")
+tiles = anntile.open("spatial.anntile")
+genes = adata.var_names.intersection(tiles.var_names, sort=False)
+sources = [adata[:, genes], tiles[:, genes]]
+model = piano.model.PIANO(sources, batch_key="batch")
+model.train(batch_size=512, drop_last=False)
+latent = model.get_latent_representation()
+```
+
+Both gene slices create views. When you construct the model, PIANO copies the selected
+counts from the in-memory AnnData view, even with `copy_adata=False`. It keeps the AnnTile
+view and shares its compressed counts. Training may cache data according to `memory_mode`.
+
+The first rows of `latent` correspond to `adata`, followed by the cells in the original AnnData order or the requested view order.
+PIANO fits one batch vocabulary across sources and applies `drop_last` once per epoch. A final training
+batch of one cell is incompatible with batch normalization.
+
+Use one `memory_mode` for the model. For a backed H5AD with an AnnTile, pass `memory_mode="backed"`.
+Keep the sources open and unchanged. Save the model without embedding the data and pass the same
+sources to `piano.model.PIANO.load(path, adata=sources)` to train again from the saved weights.
+
+### How PIANO chooses the loader
+
+AnnData alone uses the usual PyTorch loader. With a mixture of sources, PIANO shuffles
+individual AnnData cells and blocks from randomized AnnTile stores in one pool each epoch.
+Each store uses its own block size. A short final block stays in the pool. The proportions
+of the sources can vary across minibatches. PIANO chooses a random starting cell so that
+every cell has the same chance of falling in a dropped final batch.
+
+A single randomized store with an aligned batch size uses `AnnTileLoader` directly.
+With `shuffle=False`, PIANO keeps input order. It uses indexed reads for stores whose
+blocks would reorder the cells. AnnTile reports eligibility through `block_size(shuffle=...)`.
+Gene-only views work directly. CPU and SparseCPU use AnnTile's compressed
+CPU mode, GPU and SparseGPU use GPU mode, and backed reads from disk.
+
+When shuffling, PIANO samples file-order and user-ordered stores by cell because their
+neighbors may be correlated. These stores and cell subsets use indexed reads from disk.
+Other eligible stores can still stream blocks in the same run. Stratified sampling, scVI
+splits, and explicit positive worker counts use indexed reads for all tiles. PIANO warns
+when training takes this path. Inference always uses indexed reads for AnnTile.
+
+PIANO applies `drop_last=True` once across all sources. Pass `drop_last=False` to include
+a partial batch. Compiled block training can cache separate graphs for the two sizes.
+
+### Fixed training order
+
+Pass `model.train(cell_order=order, drop_last=False)` to repeat an exact sequence each epoch.
+Use each zero-based row position once, numbering all inputs consecutively in their current
+order. For example, with two cells in each of two inputs, `[0, 2, 1, 3]` alternates sources.
+This overrides shuffling for one training call. The usual `drop_last=True` omits the same
+remainder every epoch. Supply the order again when resuming. AnnTile uses indexed reads.
+This option requires PIANO without stratified sampling. For the CLI, save the integer
+array with `np.save("order.npy", order)` and pass `--cell_order order.npy`.
+
 ## Command line
 ```bash
 python -m piano --adata_train_list adata.h5ad --outdir results \

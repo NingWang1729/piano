@@ -59,8 +59,9 @@ class SCVI(_BaseModel):
     same way, with a warning. At inference, labels not seen in training are encoded as zeros too, with a warning.
     exact=True refuses both 'Unknown' and missing values: scvi-tools treats them differently.
 
-    :param adata: An AnnData with raw counts, or a list of AnnDatas with the same genes (PIANO extension; exact=True
-        needs one).
+    :param adata: An AnnData or an open AnnTile with raw counts, or a list with the same genes in the same order.
+        Indexed sources use X directly. Leave layer and sparse_continuous_covariate_keys unset. exact=True needs
+        a single source.
     :param layer: The layer holding the raw counts; None: X.
     :param batch_key: The batch column of obs; None: all cells in one batch.
     :param categorical_covariate_keys: Other categorical covariates, a list (or list-like) of obs columns, each listed
@@ -86,11 +87,10 @@ class SCVI(_BaseModel):
         'poisson' and 'normal' raise NotImplementedError.
     :param exact: Train bit-identically to scvi-tools 1.4.2 (slower: uncompiled, FP32); see
         docs/scvi_tools_migration.md, "Exact mode".
-    :param copy_adata: False (default): training shares the counts of adata in memory, so they must not change while
-        the model trains; True: the model copies them (more memory). With memory_mode='backed' it has no effect, with a
-        warning.
-    :param memory_mode: Where the training data are held ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'); None picks
-        'GPU' when training on a GPU and 'CPU' on the CPU.
+    :param copy_adata: True copies in-memory AnnData counts. False (default) shares them. Backed and
+        indexed counts stay shared in either case. Keep shared data unchanged while using the model.
+    :param memory_mode: Where AnnData counts are held ('GPU', 'SparseGPU', 'CPU', 'SparseCPU', 'backed'); None picks
+        'GPU' when training on a GPU and 'CPU' on the CPU. Indexed reads fetch counts lazily in every mode.
     :param num_workers: DataLoader worker processes. 'auto' (default) picks them for each run from the training device,
         the memory mode, and the CPUs the process may use: none on the CPU, and on a GPU some only in 'SparseCPU' with
         many CPUs and in 'backed' (see docs/usage.md). A number is used as given, in the CPU memory modes only: with
