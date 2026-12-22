@@ -172,25 +172,20 @@ def make_dose_nan(adata):
     adata.obs.loc['0', 'dose'] = np.nan
 
 
-QUERY_METHODS = {
-    'latent': lambda model, query: model.get_latent_representation(adata=query),
-    'counterfactual': lambda model, query: model.get_counterfactuals(adata=query, covariates='marginal'),
-}
 
 
-@pytest.mark.parametrize('method', QUERY_METHODS.values(), ids=QUERY_METHODS.keys())
 @pytest.mark.parametrize('make_invalid, message', [
     (drop_drug, r"adata query\.obs has no column 'drug', which sparse_continuous_covariate_keys names"),
     (drop_dose, r"adata query\.obs has no column 'dose', which sparse_continuous_covariate_keys names"),
     (make_dose_non_numeric, r"adata query\.obs\['dose'\] has dtype .*, but continuous covariates must be numbers \(float or int\)"),
     (make_dose_nan, r"adata query\.obs\['dose'\] has 1 NaN and 0 infinite values, but continuous covariates must be finite"),
 ], ids=['missing_category', 'missing_value', 'non_numeric', 'nan'])
-def test_invalid_query_sparse_continuous_covariate_raises(trained_model, method, make_invalid, message):
+def test_invalid_query_sparse_continuous_covariate_raises(trained_model, make_invalid, message):
     # Previously a bare KeyError or numpy error from building the query dataset, or, for NaN, non-finite counterfactuals
     query = make_adata(seed=2)
     make_invalid(query)
     with pytest.raises(ValueError, match=message):
-        method(trained_model, query)
+        trained_model.get_counterfactuals(adata=query, covariates="marginal")
 
 
 def test_nan_value_of_unseen_category_in_query_raises(trained_model):
@@ -201,7 +196,7 @@ def test_nan_value_of_unseen_category_in_query_raises(trained_model):
     query.obs.loc['0', 'drug'] = 'C'
     query.obs.loc['0', 'dose'] = np.nan
     with pytest.raises(ValueError, match=r"adata query\.obs\['dose'\] has 1 NaN and 0 infinite values"):
-        trained_model.get_latent_representation(adata=query)
+        trained_model.get_counterfactuals(adata=query)
 
 
 def read_backed(adata, tmp_path):
@@ -212,16 +207,12 @@ def read_backed(adata, tmp_path):
 @pytest.mark.parametrize('memory_mode', [
     'CPU', 'backed', pytest.param('GPU', marks=GPU), pytest.param('SparseGPU', marks=GPU),
 ])
-def test_invalid_query_sparse_continuous_value_is_refused_in_every_memory_mode(trained_model, memory_mode, tmp_path):
-    # No memory mode gives latents of a query with a NaN dose (the encoder reads only genes, so they would be finite):
-    # a model with sparse continuous covariates reads queries only in SparseCPU, where the values are checked (above),
-    # and refuses the other memory modes before reading the query
+def test_latents_ignore_invalid_sparse_covariates(trained_model, memory_mode, tmp_path):
     query = make_adata(seed=2)
     query.obs.loc['0', 'dose'] = np.nan
     if memory_mode == 'backed':
         query = read_backed(query, tmp_path)
-    with pytest.raises(ValueError, match="only memory_mode='SparseCPU' reads"):
-        trained_model.get_latent_representation(adata=query, memory_mode=memory_mode)
+    assert np.isfinite(trained_model.get_latent_representation(query, memory_mode=memory_mode)).all()
 
 
 def test_valid_query_gives_finite_results(trained_model):
@@ -236,7 +227,6 @@ def test_valid_query_with_unseen_category_passes_the_checks(trained_model):
     # unseen category itself only warns where its covariate is not used (test_unseen_sparse_categories.py)
     query = make_adata(seed=2)
     query.obs.loc['0', 'drug'] = 'C'
-    with pytest.warns(UserWarning, match='not seen in training'):
-        assert np.isfinite(trained_model.get_latent_representation(adata=query)).all()
+    assert np.isfinite(trained_model.get_latent_representation(adata=query)).all()
     with pytest.warns(UserWarning, match='not seen in training'):
         assert np.isfinite(trained_model.get_counterfactuals(adata=query, covariates={'drug': {}})).all()

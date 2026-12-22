@@ -16,10 +16,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-import bisect
 import os
 import warnings
-from typing import Iterable, Literal, NamedTuple
+from typing import Literal, NamedTuple
 
 import anndata as ad
 import h5py
@@ -634,170 +633,6 @@ def _read_stored_obs(path) -> pd.DataFrame:
     with h5py.File(path, 'r') as stored:
         return read_elem(stored['obs'])
 
-def is_bool_scalar(idx):
-    """True if idx is a single boolean: a Python or numpy bool, or a 0-d bool tensor."""
-    if isinstance(idx, (bool, np.bool_)):
-        return True
-    return isinstance(idx, torch.Tensor) and idx.ndim == 0 and idx.dtype == torch.bool
-
-def is_integer_scalar(idx):
-    """
-    True if idx is a single integer index: a Python or numpy integer, or a 0-d integer tensor. Bools are not integer
-    indices (Python's bool is a subclass of int), so they give False; lists, arrays and tensors with dimensions are
-    batches of indices, so they give False too.
-    """
-    if is_bool_scalar(idx):
-        return False
-    if isinstance(idx, (int, np.integer)):
-        return True
-    return isinstance(idx, torch.Tensor) and idx.ndim == 0 and not idx.is_floating_point() and not idx.is_complex()
-
-class ConcatAnnDataset():
-    """Dataset as a concatenation of multiple datasets.
-    This class is useful to assemble different existing datasets.
-
-    This class is a modification of the PyTorch ConcatDataset:
-    - Uses AnnDataset instead of non-IterableDataset (PyTorch)
-    - idx checks are removed to support splicing for custom batching
-
-    Args:
-        anndatasets (sequence): List of anndatasets to be concatenated
-    """
-    datasets: list[AnnDataset]
-    cumulative_sizes: list[int]
-
-    @staticmethod
-    def cumsum(sequence):
-        r, s = [], 0
-        for e in sequence:
-            l = len(e)
-            r.append(l + s)
-            s += l
-        return r
-
-    def __init__(self, datasets: Iterable[AnnDataset]) -> None:
-        super().__init__()
-        self.datasets = list(datasets)
-        assert len(self.datasets) > 0, "datasets should not be an empty iterable"  # type: ignore[arg-type]
-        self.cumulative_sizes = self.cumsum(self.datasets)
-
-        memory_modes = set()
-        for dataset in self.datasets:
-            memory_modes.add(dataset.memory_mode)
-        memory_modes = list(memory_modes)
-        assert len(memory_modes) == 1, f"Error: ConcatAnnDataset does not support multiple memory modes at once: {memory_modes}"
-        self.memory_mode = memory_modes[0]
-        match self.memory_mode:
-            case 'GPU' | 'SparseGPU':
-                self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
-            case _:
-                self.device = 'cpu'
-        self.cumulative_sizes_tensor = torch.tensor(self.cumulative_sizes, device=self.device, dtype=torch.long)
-        self._initialize_stratification()
-
-        # If the datasets store counts in different dtypes (some AnnDatas non-integer), stored batches carry float32
-        # counts. Decided once here, so all batches of one loader have one dtype; only in-memory datasets store counts
-        stored_dtypes = {getattr(dataset, 'stored_counts_dtype', None) for dataset in self.datasets}
-        self._stores_mixed_count_dtypes = len(stored_dtypes) > 1
-
-    def _initialize_stratification(self):
-        # Without a stratify_column, the datasets have no class labels to combine
-        self.classes = None
-        self.class_indices = None
-        self.class_sizes = None
-        if any(dataset.class_indices is None for dataset in self.datasets):
-            return
-
-        # Each dataset numbers its own classes, so the same number can mean different classes across datasets.
-        # Match classes by name, shifting each dataset's local indices by where that dataset starts in the concatenation.
-        dataset_starts = [0] + self.cumulative_sizes[:-1]
-        indices_by_class = {}
-        for dataset, start in zip(self.datasets, dataset_starts):
-            for class_name, local_indices in zip(dataset.classes, dataset.class_indices):
-                indices_by_class.setdefault(class_name, []).append(local_indices.to(self.device) + start)
-        self.classes = np.array(sorted(indices_by_class))
-        self.class_indices = [torch.cat(indices_by_class[class_name]) for class_name in self.classes]
-        self.class_sizes = [len(idx) for idx in self.class_indices]
-
-    def __len__(self):
-        return self.cumulative_sizes[-1]
-
-    def __getitem__(self, idx):
-        # A bool would otherwise index row 0 or 1 (Python's bool is a subclass of int), which is almost surely a mistake
-        if is_bool_scalar(idx):
-            raise TypeError(f"ConcatAnnDataset index must be an integer, not a bool ({idx!r}): pass a row number")
-
-        # -------- Scalar fast path --------
-        if is_integer_scalar(idx):
-            # numpy integers and 0-d tensors take this path too, so they give a 1-D row as a Python int does
-            idx = int(idx)
-            dataset_idx = bisect.bisect_right(self.cumulative_sizes, idx)
-            offset = 0 if dataset_idx == 0 else self.cumulative_sizes[dataset_idx - 1]
-            return self.datasets[dataset_idx][idx - offset]
-
-        dataset_batches, order = self._read_parts(idx, lambda dataset, local: dataset[local])
-        return torch.cat(dataset_batches, dim=0)[order]
-
-    def stored_batch(self, idx):
-        """
-        Return the cells' counts as stored and their covariates, as a StoredBatch, for a batch of indices. If the
-        datasets store counts in different dtypes, the counts are widened to float32 (on the host) instead.
-        """
-        parts, order = self._read_parts(idx, lambda dataset, local: dataset.stored_batch(local))
-        if self._stores_mixed_count_dtypes:
-            # A cat of int16 bits and float32 would read uint16 counts above 32767 as negative values
-            parts = [StoredBatch(read_stored_counts(part.counts), part.covariates) for part in parts]
-        counts = torch.cat([part.counts for part in parts], dim=0)[order]
-        covariates = torch.cat([part.covariates for part in parts], dim=0)[order]
-        return StoredBatch(counts, covariates)
-
-    def _read_parts(self, idx, read):
-        """
-        Return the parts of a batch of global indices idx, one per dataset holding some of the cells, as read(dataset,
-        local indices) gives them, and the order that puts the concatenated parts' rows back in the order of idx.
-        """
-        idx = torch.tensor(idx, device=self.device)
-
-        # -------- Map global -> dataset --------
-        dataset_indices = torch.searchsorted(self.cumulative_sizes_tensor, idx, right=True)
-        offsets = torch.where(dataset_indices > 0, self.cumulative_sizes_tensor[dataset_indices - 1], torch.zeros_like(dataset_indices))
-        local_indices = idx - offsets
-
-        # -------- Grouping + fetch --------
-        dataset_batches = []
-        mini_batch_positions_list = []
-        for dataset_index in torch.unique(dataset_indices).tolist():
-            mini_batch_positions = torch.nonzero(dataset_indices == dataset_index, as_tuple=True)[0]
-            dataset_batch = read(self.datasets[dataset_index], local_indices[mini_batch_positions])
-            dataset_batches.append(dataset_batch)
-            mini_batch_positions_list.append(mini_batch_positions)
-
-        return dataset_batches, torch.argsort(torch.cat(mini_batch_positions_list, dim=0))
-
-class SubsetAnnDataset():
-    """
-    Some cells of a dataset, in a given order: position i reads cell indices[i] of the dataset. Used to train on one
-    part of the cells and validate on another (scVI mode). indices are kept on device, the device of the sampler's
-    indices (the GPU in the GPU memory modes).
-    """
-
-    def __init__(self, dataset, indices, device='cpu'):
-        self.dataset = dataset
-        self.indices = torch.as_tensor(indices, dtype=torch.long, device=device)
-        self.memory_mode = dataset.memory_mode
-        self.class_indices = None  # No stratified sampling of subsets
-
-    def __len__(self):
-        return len(self.indices)
-
-    def __getitem__(self, index):
-        return self.dataset[self.indices[index]]
-
-    def stored_batch(self, index):
-        """Return the StoredBatch of the dataset's cells at these positions of the subset."""
-        return self.dataset.stored_batch(self.indices[index])
-
-
 def count_cells_per_epoch(n_cells, class_sizes=None, samples_per_class=None):
     """
     Number of cells an epoch draws: all n_cells, or with stratified sampling (samples_per_class set) at most
@@ -816,6 +651,7 @@ def count_batches(n_cells_per_epoch, batch_size, drop_last):
     return (n_cells_per_epoch + batch_size - 1) // batch_size  # Rounds up
 
 class TensorBatchSampler(Sampler):
+    """Sample global cell positions from one dataset or a list of prepared AnnDatasets."""
     def __init__(
         self,
         data_source,
@@ -826,26 +662,36 @@ class TensorBatchSampler(Sampler):
         samples_per_class: int | None = None,
     ):
         self.data_source = data_source
+        multiple = isinstance(data_source, list) and data_source and isinstance(data_source[0], AnnDataset)
+        parts = data_source if multiple else [data_source]
+        self.n_cells = sum(map(len, parts))
         self.batch_size = batch_size
         self.device = torch.device(device)
         self.shuffle = shuffle
         self.drop_last = drop_last
         self.samples_per_class = samples_per_class
 
-        # Stratified sampling needs class labels, which the dataset only builds when given a stratify_column
-        if samples_per_class is not None and getattr(data_source, 'class_indices', None) is None:
-            raise ValueError("samples_per_class requires a dataset built with a stratify_column; set stratify_column or leave samples_per_class as None")
-
-        # Toggle stratified sampling
-        if samples_per_class is None:
-            self._get_indices = self._get_all_indices
-            class_sizes = None
-        else:
-            self._get_indices = self._get_stratified_indices
-            class_sizes = [len(idx) for idx in data_source.class_indices]
-        self.total_samples = count_cells_per_epoch(len(data_source), class_sizes, samples_per_class)  # Total number of cells per epoch, not number of batches
+        class_sizes = None
+        if samples_per_class is not None:
+            if any(getattr(part, 'class_indices', None) is None for part in parts):
+                raise ValueError("samples_per_class requires a dataset built with a stratify_column")
+            self.class_indices = parts[0].class_indices if len(parts) == 1 else self._global_classes(parts)
+            class_sizes = list(map(len, self.class_indices))
+        self.total_samples = count_cells_per_epoch(self.n_cells, class_sizes, samples_per_class)
         self.num_batches = count_batches(self.total_samples, batch_size, drop_last)
         self.n_cells_per_epoch = self.num_batches * batch_size
+
+    def _global_classes(self, parts):
+        """Match local class codes by label before applying the cap across sources."""
+        groups = {}
+        start = 0
+        for part in parts:
+            # Two sources may encode the same class with different integers.
+            # Shift local rows into global coordinates and pool by the original label.
+            for name, rows in zip(part.classes, part.class_indices):
+                groups.setdefault(name, []).append(rows.to(self.device) + start)
+            start += len(part)
+        return [torch.cat(groups[name]) for name in sorted(groups)]
 
     def __len__(self):
         return self.num_batches
@@ -854,19 +700,19 @@ class TensorBatchSampler(Sampler):
         # split() of no indices still gives one empty batch, so an epoch without batches yields nothing
         if self.num_batches == 0:
             return
-        indices = self._get_indices()
+        indices = self._get_all_indices() if self.samples_per_class is None else self._get_stratified_indices()
         if self.drop_last:
             indices = indices[:self.n_cells_per_epoch]
         yield from indices.split(self.batch_size)
 
     def _get_all_indices(self):
         if self.shuffle:
-            return torch.randperm(len(self.data_source), device=self.device)
-        return torch.arange(len(self.data_source), device=self.device)
+            return torch.randperm(self.n_cells, device=self.device)
+        return torch.arange(self.n_cells, device=self.device)
 
     def _get_stratified_indices(self):
         sampled = []
-        for class_indices in self.data_source.class_indices:
+        for class_indices in self.class_indices:
             idx = class_indices
             if self.shuffle:
                 idx = idx[torch.randperm(len(idx), device=self.device)]

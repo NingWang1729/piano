@@ -393,7 +393,7 @@ def test_continuous_covariates_reach_the_decoder():
     adata = adata_with_genes_expressed()
     model = make_model(adata=adata, continuous_covariate_keys=['gene.counts'])
     run = training_run(model, **TRAINING, accelerator='cpu')
-    x_aug = run.dataset[np.arange(8)]
+    x_aug = run.datasets[0][np.arange(8)]
     assert torch.equal(x_aug[:, -1].cpu(), torch.from_numpy(adata.obs['gene.counts'].to_numpy()[:8]))
 
     network = model.module

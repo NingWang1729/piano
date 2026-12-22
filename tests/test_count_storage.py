@@ -69,7 +69,7 @@ def training_dataset(adatas, memory_mode, **changes):
     """
     config = training_config(adatas, memory_mode, **changes)
     data = TrainingData(adatas, config.data.layer, config.data.copy_adata, memory_mode)
-    return data.dataset(config, encode_covariates(adatas, config, encode_categorical_covariates))
+    return data.datasets(config, encode_covariates(adatas, config, encode_categorical_covariates))[0]
 
 
 def accelerator(memory_mode):

@@ -183,7 +183,7 @@ def test_column_with_labels_in_another_training_adata_is_encoded():
     make_model_quietly([first, second])
     assert set(encode([first, second]).categorical['batch']) == {'Unknown', 'a', 'b'}
 
-    aug_data = training_dataset([first, second], 'CPU').datasets[0].aug_data.cpu().numpy()
+    aug_data = training_dataset([first, second], 'CPU').aug_data.cpu().numpy()
     assert (aug_data == 0).all()
 
 
@@ -234,7 +234,7 @@ def test_literal_missing_value_strings_stay_categories():
 
 # ---------------------------------------------------------------------------
 # Missing values warn once per column, with the number of cells: training data at model creation, query data in
-# get_latent_representation and get_counterfactuals. The warnings read only obs, so one memory mode is enough
+# get_counterfactuals. The warnings read only obs, so one memory mode is enough
 # ---------------------------------------------------------------------------
 def assert_warns_once(caught, column, index, n_missing):
     # One warning for the column, with its number of missing cells and the fix, pointing at the user's call (this file)
@@ -303,7 +303,10 @@ def test_missing_query_values_warn_once_per_column_per_call(trained_model, metho
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             method(trained_model, query)
-        assert_warns_once(caught, 'batch', 'query', 10)
+        if method is QUERY_METHODS["latent"]:
+            assert not missing_value_warnings(caught, "batch")
+        else:
+            assert_warns_once(caught, "batch", "query", 10)
         assert not missing_value_warnings(caught, 'donor')
 
 

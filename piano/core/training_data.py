@@ -31,7 +31,7 @@ from piano.core.adata_checks import check_adata_memory_mode, class_sizes, is_ind
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import (
-    AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset, StoredBatch,
+    AnnDataset, BackedAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset, StoredBatch,
     counts_to_tensor,
 )
 from piano.utils.preprocessing import _get_counts_matrix
@@ -188,10 +188,9 @@ class _IndexedDataset(AnnDataset):
         tensor = counts_to_tensor(counts).to(self.aug_data.device)
         return StoredBatch(tensor[0] if rows.ndim == 0 else tensor, self.aug_data[index])
 
-def parts_with_indexed_sources(dataset):
-    """Return the component datasets when at least one reads indexed counts."""
-    parts = dataset.datasets if isinstance(dataset, ConcatAnnDataset) else [dataset]
-    return parts if any(isinstance(part, _IndexedDataset) for part in parts) else []
+def has_indexed_sources(parts):
+    """Whether any source provides indexed count reads."""
+    return any(isinstance(part, _IndexedDataset) for part in parts)
 
 def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     """
@@ -240,7 +239,7 @@ class TrainingData:
         else:
             self.adatas = [_training_adata(a, layer, copy_adata) for a in adatas]
         self.training_memory_mode = memory_mode
-        self.cached_dataset = None
+        self.cached_datasets = None
 
     @property
     def n_cells(self):
@@ -256,7 +255,7 @@ class TrainingData:
         Make memory_mode the training memory mode (piano.core.devices). Raises RuntimeError if a training dataset of
         another training memory mode is kept.
         """
-        if self.cached_dataset is not None and memory_mode != self.training_memory_mode:
+        if self.cached_datasets is not None and memory_mode != self.training_memory_mode:
             raise RuntimeError(
                 f"The training dataset was built in memory_mode='{self.training_memory_mode}', so the training memory "
                 f"mode cannot change to '{memory_mode}'"
@@ -272,27 +271,20 @@ class TrainingData:
         for index, adata in enumerate(self.adatas):
             check_adata_memory_mode(adata, index, memory_mode)
 
-    def dataset(self, config, encodings):
-        """Build the training dataset once. Only training populates this cache."""
-        if self.cached_dataset is None:
-            self.cached_dataset = self._build_dataset(self.training_memory_mode, config, encodings)
-        return self.cached_dataset
+    def datasets(self, config, encodings):
+        """Prepare each source once. Only training populates this cache."""
+        if self.cached_datasets is None:
+            self.cached_datasets = self._build_datasets(self.training_memory_mode, config, encodings)
+        return self.cached_datasets
 
-    def inference_dataset(self, memory_mode, config, encodings):
-        """Reuse a matching training dataset or read a temporary one for this prediction."""
-        if self.cached_dataset is not None and memory_mode == self.training_memory_mode:
-            return self.cached_dataset
+    def inference_datasets(self, memory_mode, config, encodings):
+        """Reuse cached sources in the same memory mode or prepare temporary ones."""
+        if self.cached_datasets is not None and memory_mode == self.training_memory_mode:
+            return self.cached_datasets
         self.check_memory_mode(memory_mode)
-        return self._build_dataset(memory_mode, config, encodings)
+        return self._build_datasets(memory_mode, config, encodings)
 
-    def _build_dataset(self, memory_mode, config, encodings):
-        """
-        A new dataset over all training AnnDatas, in their order, in memory_mode, with the class labels of config's
-        stratify_column; the caller decides whether to keep it (dataset) or not (inference_dataset).
-        """
-        stratify_column = config.data.stratify_column
-        datasets = [make_dataset(adata, memory_mode, config, encodings, stratify_column)
-                    for adata in self.adatas]
-        if len(datasets) > 1:
-            return ConcatAnnDataset(datasets)
-        return datasets[0]
+    def _build_datasets(self, memory_mode, config, encodings):
+        """Prepare each source once, preserving input order for training and prediction."""
+        return [make_dataset(adata, memory_mode, config, encodings, config.data.stratify_column)
+                for adata in self.adatas]

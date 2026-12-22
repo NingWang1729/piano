@@ -36,14 +36,15 @@ def is_piano_frame(frame):
 def warn(message, category=UserWarning):
     """
     warnings.warn(message, category), pointing at the line of the user's code that led to the warning: the first frame
-    outside the piano package, however deep in piano the warning is raised (the command-line script counts as outside).
+    outside PIANO and contextlib (the command-line script counts as outside).
     On Python 3.12 and later, warnings.warn(..., skip_file_prefixes=...) would do this; piano supports Python 3.11.
     """
     # Walk out from warn's caller (stacklevel 2 of warnings.warn) to the first frame outside piano, counting the
     # stacklevel; stop at the outermost frame, so the stacklevel never runs past the stack
     frame = sys._getframe(1)
     stacklevel = 2
-    while is_piano_frame(frame) and frame.f_back is not None:
+    # A generator-based context manager inserts contextlib between PIANO and its caller.
+    while frame.f_back is not None and (is_piano_frame(frame) or frame.f_globals.get("__name__") == "contextlib"):
         frame = frame.f_back
         stacklevel += 1
     warnings.warn(message, category, stacklevel=stacklevel)

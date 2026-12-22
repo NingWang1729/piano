@@ -118,7 +118,8 @@ Each store uses its own block size. A short final block stays in the pool. The p
 of the sources can vary across minibatches. PIANO chooses a random starting cell so that
 every cell has the same chance of falling in a dropped final batch.
 
-A single randomized store with an aligned batch size uses `AnnTileLoader` directly.
+Randomized stores with a common block size that divides the batch size use one shared `AnnTileLoader`.
+Pooling blocks changes the seeded training order compared with sampling each store separately.
 With `shuffle=False`, PIANO keeps input order. It uses indexed reads for stores whose
 blocks would reorder the cells. AnnTile reports eligibility through `block_size(shuffle=...)`.
 Gene-only views work directly. CPU and SparseCPU use AnnTile's compressed
@@ -141,6 +142,9 @@ For example, store a latent representation in an AnnData object's observation ma
 ```python
 adata.obsm["X_latent"] = model.get_latent_representation(adata)
 ```
+
+Latent queries need the training genes and count layer. They ignore batch labels and all other covariates.
+Counterfactual queries still need the model’s covariate columns.
 
 Both methods predict all cells by default. To select a subset, pass positions, unique observation names, or a boolean mask.
 Positions refer to the inputs in the order supplied. Only selected rows go through

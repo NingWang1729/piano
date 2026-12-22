@@ -48,3 +48,29 @@ def test_exact_subset_matches_torch_batch_order_across_epochs(shuffle):
         assert n_cells == len(indices)
         assert [batch.tolist() for _ in range(2) for batch in loader] == expected
         assert torch.equal(torch.get_rng_state(), state)
+
+@pytest.mark.parametrize('workers', [0, 1])
+def test_multi_source_shuffle_matches_one_dataset(workers):
+    from piano.utils.data import AnnDataset
+    import anndata as ad
+    import numpy as np
+
+    counts = np.arange(51, dtype=np.float32).reshape(17, 3)
+    parts = [AnnDataset(ad.AnnData(X=x), memory_mode='CPU') for x in (counts[:6], counts[6:])]
+    reference = torch.from_numpy(counts)
+
+    def sample(data):
+        torch.manual_seed(10)
+        loader, n = make_loader(data, batch_size=4, memory_mode='CPU', device='cpu', num_workers=workers,
+                                shuffle=True, drop_last=False)
+        batches = [batch.tolist() for _ in range(2) for batch in loader]
+        return n, batches, torch.get_rng_state().tolist()
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(10)
+        expected = []
+        for _ in range(2):
+            torch.empty((), dtype=torch.int64).random_()  # DataLoader iterator seed
+            expected.extend(batch.tolist() for batch in reference[torch.randperm(17)].split(4))
+        state = torch.get_rng_state().tolist()
+        assert sample(parts) == (17, expected, state)

@@ -82,7 +82,7 @@ def test_public_exports():
 
     assert set(piano.__all__) == {'settings', 'model', 'nn', 'data', 'pp', 'tl', 'pl', 'utils'}
     datasets = {'AnnDataset', 'SparseGPUAnnDataset', 'SparseCPUAnnDataset', 'BackedAnnDataset',
-                'ConcatAnnDataset', 'TensorBatchSampler'}
+                'TensorBatchSampler'}
     assert set(piano.data.__all__) == {'DataSource', *datasets}
     assert isinstance(piano.data.DataSource, type)
     for name in datasets:

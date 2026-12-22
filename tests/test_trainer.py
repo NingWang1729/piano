@@ -108,8 +108,8 @@ def recording_plan_class(stop_after=None, checkpoint_before_epoch_end=False):
 
         def setup(self):
             self.calls.append('setup')
-            sampler = TensorBatchSampler(self.run.dataset, batch_size=BATCH_SIZE, shuffle=False)
-            self.loader = DataLoader(self.run.dataset, batch_size=None, sampler=sampler)
+            sampler = TensorBatchSampler(self.run.datasets[0], batch_size=BATCH_SIZE, shuffle=False)
+            self.loader = DataLoader(self.run.datasets[0], batch_size=None, sampler=sampler)
             return TrainingSetup(self.loader, torch.optim.SGD(self.run.network.parameters(), lr=0.0))
 
         def start_epoch(self, epoch_idx):

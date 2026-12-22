@@ -690,7 +690,6 @@ def check_query_adata(adata, config, var_names, memory_mode):
     # The query must have every training gene, checked here so the message is the same in every memory mode
     # (backed's BackedAnnDataset.set_var_subset stays as a fallback for the dataset used on its own)
     _check_query_has_model_genes(adata, var_names)
-    # Also for get_latent_representation, which does not use covariates: the user is responsible for valid data
     _check_categorical_covariates(adata, 'query', config)
     _check_continuous_covariates(adata, 'query', config.data.continuous_covariate_keys)
     # Every cell, also those whose category was not seen in training, so one rule covers training and query data

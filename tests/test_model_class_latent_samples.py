@@ -133,3 +133,21 @@ def test_observation_names_across_sources():
 def test_scalar_boolean_is_not_a_mask(model, value):
     with pytest.raises(TypeError, match='boolean'):
         model.get_latent_representation(make_adata()[:1].copy(), indices=value)
+
+def test_explicit_query_prepares_only_selected_rows(model, monkeypatch):
+    from piano.core import inference
+
+    query = make_adata(seed=2)
+    expected = model.get_latent_representation(query)
+    prepare = inference.make_dataset
+    sizes = []
+
+    def record(data, *args):
+        sizes.append(len(data))
+        return prepare(data, *args)
+
+    monkeypatch.setattr(inference, 'make_dataset', record)
+    actual = model.get_latent_representation(query, indices=['8', '2', '8'])
+    np.testing.assert_allclose(actual, expected[[8, 2, 8]], atol=1e-6)
+    assert model.get_latent_representation(query, indices=[]).shape == (0, expected.shape[1])
+    assert sizes == [3]

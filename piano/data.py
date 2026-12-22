@@ -23,11 +23,11 @@ from typing import Protocol
 import pandas as pd
 
 from piano.utils.data import (
-    AnnDataset, BackedAnnDataset, ConcatAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset, TensorBatchSampler,
+    AnnDataset, BackedAnnDataset, SparseCPUAnnDataset, SparseGPUAnnDataset, TensorBatchSampler,
 )
 
 __all__ = [
-    'DataSource', 'AnnDataset', 'BackedAnnDataset', 'ConcatAnnDataset', 'SparseCPUAnnDataset',
+    'DataSource', 'AnnDataset', 'BackedAnnDataset', 'SparseCPUAnnDataset',
     'SparseGPUAnnDataset', 'TensorBatchSampler',
 ]
 

@@ -28,6 +28,7 @@ import torch
 from scipy.sparse import csr_matrix
 
 import piano.model
+from piano.core import counterfactuals
 from piano.core.config import build_config
 from piano.core.model_factory import model_implementation
 from piano.core.training_data import encode_covariates
@@ -155,9 +156,9 @@ def cpu_query_dataset(inference, memory_mode='CPU'):
     return inference.query_dataset(make_adata(), memory_mode, config, make_encodings(config))
 
 
-def encoded(inference, covariates):
+def encoded(covariates):
     """The (mask, values) of covariates (a dict) for ALL_COVARIATES' encodings."""
-    return inference.counterfactual_mask_and_values(covariates, make_encodings(make_config(**ALL_COVARIATES)))
+    return counterfactuals.counterfactual_mask_and_values(covariates, make_encodings(make_config(**ALL_COVARIATES)))
 
 
 def raised_message(call):
@@ -196,37 +197,37 @@ def caller_settings():
     ({'drug': {}}, [1, 1, 1, 1, 1, 1, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0]),
 ], ids=['nothing', 'one-label-and-continuous', 'two-labels', 'unlabeled', 'label-and-unlabeled', 'sparse',
         'sparse-none', 'sparse-empty'])
-def test_counterfactual_mask_and_values_of_a_dict(covariates, expected_mask, expected_values, inference):
-    mask, values = encoded(inference, covariates)
+def test_counterfactual_mask_and_values_of_a_dict(covariates, expected_mask, expected_values):
+    mask, values = encoded(covariates)
     assert mask.dtype == np.float32 and values.dtype == np.float32
     np.testing.assert_array_equal(mask, np.float32(expected_mask))
     np.testing.assert_array_equal(values, np.float32(expected_values))
 
 
-def test_marginal_categorical_values_equal_the_marginal_covariates(inference):
+def test_marginal_categorical_values_equal_the_marginal_covariates():
     # covariates='marginal' (the encodings' marginal mask and values) is 'marginal' for every categorical key
     encodings = make_encodings(make_config(**ALL_COVARIATES))
-    mask, values = inference.counterfactual_mask_and_values({'cls': 'marginal', 'tissue': 'marginal'}, encodings)
+    mask, values = counterfactuals.counterfactual_mask_and_values({'cls': 'marginal', 'tissue': 'marginal'}, encodings)
     np.testing.assert_array_equal(mask, encodings.marginal_counterfactual_mask)
     np.testing.assert_array_equal(values, encodings.marginal_counterfactual_values)
     np.testing.assert_array_equal(values[:3], np.full(3, 1 / 3, dtype=np.float32))
 
 
-def test_counterfactual_mask_and_values_without_covariates(inference):
+def test_counterfactual_mask_and_values_without_covariates():
     # No covariate columns: an empty mask and values, for a dict as for 'marginal'
     encodings = make_encodings(make_config())
-    mask, values = inference.counterfactual_mask_and_values({}, encodings)
+    mask, values = counterfactuals.counterfactual_mask_and_values({}, encodings)
     assert mask.shape == values.shape == (0,)
     assert mask.dtype == values.dtype == np.float32
-    mask, values = inference.counterfactual_mask_and_values('marginal', encodings)
+    mask, values = counterfactuals.counterfactual_mask_and_values('marginal', encodings)
     assert mask.shape == values.shape == (0,)
     assert mask.dtype == values.dtype == np.float32
 
 
-def test_marginal_mask_and_values_are_the_encodings(inference):
+def test_marginal_mask_and_values_are_the_encodings():
     # 'marginal' averages every categorical covariate over its categories and keeps the other covariates
     encodings = make_encodings(make_config(**ALL_COVARIATES))
-    mask, values = inference.counterfactual_mask_and_values('marginal', encodings)
+    mask, values = counterfactuals.counterfactual_mask_and_values('marginal', encodings)
     assert mask.dtype == np.float32 and values.dtype == np.float32
     np.testing.assert_array_equal(mask, encodings.marginal_counterfactual_mask)
     np.testing.assert_array_equal(values, encodings.marginal_counterfactual_values)
@@ -234,18 +235,18 @@ def test_marginal_mask_and_values_are_the_encodings(inference):
 
 @pytest.mark.parametrize('labels', [np.array(['x', 'y']), pd.Series(['x', 'y']), pd.Categorical(['x', 'y'])],
                          ids=['numpy', 'series', 'categorical'])
-def test_counterfactual_labels_as_an_array_get_1_over_k_each(labels, inference):
+def test_counterfactual_labels_as_an_array_get_1_over_k_each(labels):
     # Behavior change: an array of several labels used to raise numpy's 'truth value of an array is ambiguous' error
-    mask, values = encoded(inference, {'tissue': labels})
+    mask, values = encoded({'tissue': labels})
     np.testing.assert_array_equal(mask, np.float32([1, 1, 1, 0, 0, 1, 1, 1, 1]))
     np.testing.assert_array_equal(values, np.float32([0, 0, 0, 0.5, 0.5, 0, 0, 0, 0]))
 
 
-def test_one_element_array_holding_marginal_is_the_label_marginal(inference):
+def test_one_element_array_holding_marginal_is_the_label_marginal():
     # Behavior change: np.array(['marginal']) used to be the marginal; now it is the label, as ['marginal'] already was
-    expected = raised_message(lambda: encoded(inference, {'tissue': ['marginal']}))
+    expected = raised_message(lambda: encoded({'tissue': ['marginal']}))
     assert expected.startswith("Invalid value 'marginal' for covariate 'tissue'")
-    assert raised_message(lambda: encoded(inference, {'tissue': np.array(['marginal'])})) == expected
+    assert raised_message(lambda: encoded({'tissue': np.array(['marginal'])})) == expected
 
 
 def test_counterfactual_takes_labels_as_a_numpy_array():
@@ -255,16 +256,16 @@ def test_counterfactual_takes_labels_as_a_numpy_array():
                                   model.get_counterfactuals(covariates={'tissue': ['x', 'y']}))
 
 
-def test_canonical_counterfactual_covariates_list_the_categorical_labels(inference):
+def test_canonical_counterfactual_covariates_list_the_categorical_labels():
     # Each categorical covariate's labels become a list, read once; 'marginal' and the other covariates stay as given
     config = make_config(**ALL_COVARIATES)
     covariates = {'cls': (label for label in ['1', '2']), 'tissue': 'x', 'age': 1.5, 'drug': {3: 0.5}}
-    assert inference.canonical_counterfactual_covariates(covariates, config) == {
+    assert counterfactuals.canonical_counterfactual_covariates(covariates, config) == {
         'cls': ['1', '2'], 'tissue': ['x'], 'age': 1.5, 'drug': {3: 0.5},
     }
-    assert inference.canonical_counterfactual_covariates({'cls': 'marginal'}, config) == {'cls': 'marginal'}
+    assert counterfactuals.canonical_counterfactual_covariates({'cls': 'marginal'}, config) == {'cls': 'marginal'}
     for covariates in ['marginal', None]:
-        assert inference.canonical_counterfactual_covariates(covariates, config) == covariates
+        assert counterfactuals.canonical_counterfactual_covariates(covariates, config) == covariates
 
 
 def test_counterfactual_with_a_0d_array_label_raises_a_value_error():
@@ -277,21 +278,21 @@ def test_counterfactual_with_a_0d_array_label_raises_a_value_error():
     )
 
 
-def test_counterfactual_label_that_is_not_a_training_label_raises(inference):
-    message = raised_message(lambda: encoded(inference, {'cls': [1, 7]}))
+def test_counterfactual_label_that_is_not_a_training_label_raises():
+    message = raised_message(lambda: encoded({'cls': [1, 7]}))
     assert message == (
         "Invalid value '7' for covariate 'cls': use one of the training labels ['1', '10', '2'], a list of them, or "
         "'marginal'"
     )
 
 
-def test_unknown_sparse_category_raises(inference):
-    message = raised_message(lambda: encoded(inference, {'drug': {9: 0.5}}))
+def test_unknown_sparse_category_raises():
+    message = raised_message(lambda: encoded({'drug': {9: 0.5}}))
     assert message == "Unknown category '9' for sparse continuous covariate 'drug': use a category seen in training"
 
 
-def test_non_numeric_sparse_value_raises(inference):
-    message = raised_message(lambda: encoded(inference, {'drug': {3: 'high'}}))
+def test_non_numeric_sparse_value_raises():
+    message = raised_message(lambda: encoded({'drug': {3: 'high'}}))
     assert message == "Value for category '3' in 'drug' must be numeric, got high"
 
 
@@ -299,8 +300,8 @@ def test_non_numeric_sparse_value_raises(inference):
 # check_counterfactual_covariates, check_mc_samples, check_unseen_values_not_used: raise before any data is read
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('covariates', ['marginal', None, {}, {'cls': '1', 'age': 0.0, 'drug': {3: 1.0}}])
-def test_check_counterfactual_covariates_passes(covariates, inference):
-    assert inference.check_counterfactual_covariates(covariates, make_config(**ALL_COVARIATES)) is None
+def test_check_counterfactual_covariates_passes(covariates):
+    assert counterfactuals.check_counterfactual_covariates(covariates, make_config(**ALL_COVARIATES)) is None
 
 
 @pytest.mark.parametrize('covariates, expected', [
@@ -319,9 +320,9 @@ def test_check_counterfactual_covariates_passes(covariates, inference):
                                       "missing values are not labels; pass the unlabeled value 'Unknown' to mean "
                                       "'no label'"),
 ])
-def test_check_counterfactual_covariates_raises(covariates, expected, inference):
+def test_check_counterfactual_covariates_raises(covariates, expected):
     config = make_config(**ALL_COVARIATES)
-    assert raised_message(lambda: inference.check_counterfactual_covariates(covariates, config)) == expected
+    assert raised_message(lambda: counterfactuals.check_counterfactual_covariates(covariates, config)) == expected
 
 
 def empty_values_error(got):
@@ -335,11 +336,11 @@ def empty_values_error(got):
 @pytest.mark.parametrize('values, got', [
     ([], '[]'), ((), '()'), (np.array([], dtype=object), 'array([], dtype=object)'),
 ], ids=['list', 'tuple', 'array'])
-def test_empty_categorical_values_raise_a_value_error(values, got, inference):
+def test_empty_categorical_values_raise_a_value_error(values, got):
     # Behavior change: no values (an empty list, tuple or array) used to fail an assert (AssertionError) after the data
     # were loaded
     config = make_config(**ALL_COVARIATES)
-    message = raised_message(lambda: inference.check_counterfactual_covariates({'cls': values}, config))
+    message = raised_message(lambda: counterfactuals.check_counterfactual_covariates({'cls': values}, config))
     assert message == empty_values_error(got)
 
 
@@ -400,9 +401,9 @@ DRUG_UNSEEN_ERROR = (
     (UNSEEN_CLS, {}, {'cls': '1'}),
     (UNSEEN_CLS, UNSEEN_DRUG, {'cls': 'marginal', 'drug': {}}),
 ])
-def test_check_unseen_values_not_used_passes(unseen_categorical, unseen_sparse, covariates, inference):
+def test_check_unseen_values_not_used_passes(unseen_categorical, unseen_sparse, covariates):
     config = make_config(**ALL_COVARIATES)
-    assert inference.check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, config) is None
+    assert counterfactuals.check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, config) is None
 
 
 @pytest.mark.parametrize('unseen_categorical, unseen_sparse, covariates, expected', [
@@ -411,10 +412,10 @@ def test_check_unseen_values_not_used_passes(unseen_categorical, unseen_sparse, 
     ({}, UNSEEN_DRUG, 'marginal', DRUG_UNSEEN_ERROR),  # 'marginal' keeps every sparse continuous covariate
     (UNSEEN_CLS, UNSEEN_DRUG, None, DRUG_UNSEEN_ERROR),  # The sparse continuous covariates are checked first
 ])
-def test_check_unseen_values_not_used_raises(unseen_categorical, unseen_sparse, covariates, expected, inference):
+def test_check_unseen_values_not_used_raises(unseen_categorical, unseen_sparse, covariates, expected):
     config = make_config(**ALL_COVARIATES)
     message = raised_message(
-        lambda: inference.check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, config)
+        lambda: counterfactuals.check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, config)
     )
     assert message == expected
 
@@ -549,7 +550,7 @@ def test_counterfactual_counts_equal_the_model_classes(settings, covariates, mc_
     expected = model.get_counterfactuals(make_adata(), covariates=covariates, batch_size=3, mc_samples=mc_samples)
     mask, values = None, None  # A reconstruction decodes the cells' own covariates
     if covariates is not None:
-        mask, values = inference.counterfactual_mask_and_values(covariates, model_encodings(config))
+        mask, values = counterfactuals.counterfactual_mask_and_values(covariates, model_encodings(config))
     torch.manual_seed(0)
     loader = loader_over(inference, config, model.module.device)
     counts = model.module.get_counterfactuals(loader, mask=mask, counterfactuals=values, mc_samples=mc_samples)

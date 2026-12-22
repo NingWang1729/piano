@@ -73,15 +73,15 @@ def model():
 
 def encode(covariates):
     """
-    Return the (mask, values) get_counterfactuals uses in place of the cells' covariates (piano.core.inference).
+    Return the (mask, values) get_counterfactuals uses in place of the cells' covariates (piano.core.counterfactuals).
 
     The encodings are the core encoder's of make_adata(), as training builds them.
     """
-    # Imported here, so that before piano.core.inference only the tests that use it fail
-    inference = importlib.import_module('piano.core.inference')
+    # Imported here, so that before piano.core.counterfactuals only the tests that use it fail
+    counterfactuals = importlib.import_module("piano.core.counterfactuals")
     config, _ = build_config(N_CELLS, **config_arguments(memory_mode='SparseCPU', **COVARIATES))
     encodings = encode_covariates([make_adata()], config, encode_categorical_covariates)
-    return inference.counterfactual_mask_and_values(covariates, encodings)
+    return counterfactuals.counterfactual_mask_and_values(covariates, encodings)
 
 
 def batch_block(covariates):

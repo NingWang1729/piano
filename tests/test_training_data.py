@@ -349,44 +349,44 @@ def test_prepare_adatas_keep_a_backed_adata(tmp_path):
 def test_dataset_is_built_once_for_the_training_memory_mode():
     data, config = prepared_training_data([make_adata()], **PIANO)
     encodings = encode([make_adata()], **PIANO)
-    assert data.cached_dataset is None
-    dataset = data.dataset(config, encodings)
-    assert type(dataset) is AnnDataset and data.cached_dataset is not None
-    np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
-    assert data.dataset(config, encodings) is dataset
+    assert data.cached_datasets is None
+    dataset = data.datasets(config, encodings)
+    assert type(dataset[0]) is AnnDataset and data.cached_datasets is not None
+    np.testing.assert_array_equal(all_rows(dataset[0]), PIANO_ROWS)
+    assert data.datasets(config, encodings) is dataset
 
 
 def test_inference_dataset_in_the_training_memory_mode_is_the_kept_one():
     data, config = prepared_training_data([make_adata()], **PIANO)
     encodings = encode([make_adata()], **PIANO)
-    kept = data.dataset(config, encodings)
-    assert data.inference_dataset('CPU', config, encodings) is kept
+    kept = data.datasets(config, encodings)
+    assert data.inference_datasets('CPU', config, encodings) is kept
 
 
 def test_inference_dataset_in_another_memory_mode_is_new_and_not_kept():
     data, config = prepared_training_data([make_adata()], **PIANO)
     encodings = encode([make_adata()], **PIANO)
-    kept = data.dataset(config, encodings)
-    other = data.inference_dataset('SparseCPU', config, encodings)
-    assert type(other) is SparseCPUAnnDataset
-    np.testing.assert_array_equal(all_rows(other), PIANO_ROWS)
+    kept = data.datasets(config, encodings)
+    other = data.inference_datasets('SparseCPU', config, encodings)
+    assert type(other[0]) is SparseCPUAnnDataset
+    np.testing.assert_array_equal(all_rows(other[0]), PIANO_ROWS)
     # A dataset in a memory mode other than the training one's is never kept: each call builds it again
-    assert data.inference_dataset('SparseCPU', config, encodings) is not other
-    assert data.cached_dataset is kept
+    assert data.inference_datasets('SparseCPU', config, encodings) is not other
+    assert data.cached_datasets is kept
 
 
 def test_inference_dataset_before_any_dataset_keeps_none():
     # E.g. latents before any training: a dataset for this call only
     data, config = prepared_training_data([make_adata()], **PIANO)
-    dataset = data.inference_dataset('CPU', config, encode([make_adata()], **PIANO))
-    assert type(dataset) is AnnDataset and data.cached_dataset is None
-    np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
+    dataset = data.inference_datasets('CPU', config, encode([make_adata()], **PIANO))
+    assert type(dataset[0]) is AnnDataset and data.cached_datasets is None
+    np.testing.assert_array_equal(all_rows(dataset[0]), PIANO_ROWS)
 
 
 def test_inference_dataset_in_a_memory_mode_the_adatas_cannot_use_raises():
     data, config = prepared_training_data([make_adata()], **PIANO)
     with pytest.raises(ValueError, match="adata 0 is in memory, but backed mode keeps counts on disk"):
-        data.inference_dataset('backed', config, encode([make_adata()], **PIANO))
+        data.inference_datasets('backed', config, encode([make_adata()], **PIANO))
 
 
 def test_check_memory_mode_names_the_first_adata_it_cannot_read(tmp_path):
@@ -427,9 +427,9 @@ def test_make_dataset_prints_its_count_notes_only_with_print_notes(memory_mode, 
 def test_backed_dataset_gives_the_training_rows(tmp_path):
     adata = write_backed(make_adata(), tmp_path)  # The .h5ad file goes to tmp_path
     data, config = prepared_training_data([adata], memory_mode='backed', **PIANO)
-    dataset = data.dataset(config, encode([make_adata()], **PIANO))
-    assert type(dataset) is BackedAnnDataset
-    np.testing.assert_array_equal(all_rows(dataset), PIANO_ROWS)
+    dataset = data.datasets(config, encode([make_adata()], **PIANO))
+    assert type(dataset[0]) is BackedAnnDataset
+    np.testing.assert_array_equal(all_rows(dataset[0]), PIANO_ROWS)
 
 
 # ---------------------------------------------------------------------------
@@ -518,6 +518,6 @@ def test_models_sharing_inputs_keep_independent_caches(tmp_path):
     adata.obs['tissue'] = adata.obs['tissue'].replace({'x': 'z'})
     second = make_model(adata)
     second.train(**MODEL_TRAINING)
-    assert second._training_data.cached_dataset is not first._training_data.cached_dataset
+    assert second._training_data.cached_datasets is not first._training_data.cached_datasets
     np.testing.assert_array_equal(second.get_latent_representation(), second.get_latent_representation(adata))
     np.testing.assert_array_equal(first.get_latent_representation(), expected)

@@ -16,9 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
-# Query cells whose categorical covariate (or scVI mode's batch) has a value not seen in training: latents
-# warn and encode them as unlabeled, since the encoder does not use covariates; counterfactuals that keep that
-# covariate raise, and those that replace it warn.
+# Only counterfactuals use query covariates.
 
 import warnings
 
@@ -127,18 +125,15 @@ def relabelled(query, column, value):
 
 
 # ---------------------------------------------------------------------------
-# get_latent_representation: unseen values warn, are encoded as unlabeled, and leave the latents unchanged
+# Latent inference ignores metadata.
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU', pytest.param('GPU', marks=GPU)])
-def test_latent_representation_of_an_unseen_batch_warns_and_is_returned(model, memory_mode):
+def test_latent_representation_ignores_unseen_batches(model, memory_mode):
     # E.g. a new dataset mapped onto a trained reference; this used to raise a bare KeyError
     query = make_query()
     latent, messages = unseen_warnings(model.get_latent_representation, query, memory_mode=memory_mode)
     assert latent.shape[0] == N_CELLS and np.isfinite(latent).all()
-    assert len(messages) == 1
-    argument = 'batch_key' if isinstance(model, piano.model.SCVI) else 'categorical_covariate_keys'
-    assert f"column 'batch' of {argument}" in messages[0] and "'multiome': 30 cells" in messages[0]
-    assert 'latent representation does not use covariates' in messages[0]
+    assert messages == []
 
 
 def test_latents_do_not_depend_on_the_batch_label(model):
@@ -149,19 +144,19 @@ def test_latents_do_not_depend_on_the_batch_label(model):
         np.testing.assert_array_equal(latents(model, relabelled(query, 'batch', value)), expected)
 
 
-def test_unseen_values_are_named_with_their_cell_counts(model):
+def test_unseen_values_are_named_with_their_cell_counts(piano_model):
     # So a typo stands out among real new batches; values sorted by str()
     query = make_query(unseen=(('multiome', 20), ('sc10xv3', 5)))
-    _, messages = unseen_warnings(model.get_latent_representation, query)
+    _, messages = unseen_warnings(piano_model.get_counterfactuals, query, covariates="marginal")
     assert len(messages) == 1
     assert messages[0].index("'multiome': 20 cells") < messages[0].index("'sc10xv3': 5 cells")
 
 
-def test_one_warning_per_column_with_unseen_values(model):
+def test_one_warning_per_column_with_unseen_values(piano_model):
     query = make_query()
     query.obs['donor'] = query.obs['donor'].astype(object)
     query.obs.iloc[:7, query.obs.columns.get_loc('donor')] = 'd3'
-    _, messages = unseen_warnings(model.get_latent_representation, query)
+    _, messages = unseen_warnings(piano_model.get_counterfactuals, query, covariates="marginal")
     assert sorted(message.split("'")[1] for message in messages) == ['batch', 'donor']
     assert any("'d3': 7 cells" in message for message in messages)
 
@@ -175,14 +170,14 @@ def test_seen_values_do_not_warn(model, query):
 
 @pytest.mark.parametrize('missing', [np.nan, None], ids=['nan', 'none'])
 def test_missing_values_are_not_reported_as_unseen(model, missing):
-    # They are unlabeled, which training knows; their own warning (missing values) is unchanged
+    # The encoder ignores missing labels too.
     query = make_query(unseen=((missing, 10),))
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         model.get_latent_representation(query)
     messages = [str(warning.message) for warning in caught]
     assert not [message for message in messages if UNSEEN in message]
-    assert any('missing values' in message for message in messages)
+    assert not any('missing values' in message for message in messages)
 
 
 @pytest.mark.parametrize('mode', ['piano', 'scvi'])
@@ -205,11 +200,11 @@ def test_unseen_cells_are_exactly_those_encoded_as_unlabeled(mode):
     assert all_zero[:12].all() and not all_zero[12:].any()
 
 
-def test_query_without_the_batch_column_still_raises(model):
+def test_latent_query_without_covariates(model):
     query = make_adata(seed=1)
-    del query.obs['batch']
-    with pytest.raises(ValueError, match="'batch'"):
-        model.get_latent_representation(query)
+    expected = model.get_latent_representation(query)
+    query.obs = query.obs.iloc[:, :0].copy()
+    np.testing.assert_array_equal(model.get_latent_representation(query), expected)
 
 
 # ---------------------------------------------------------------------------
@@ -252,11 +247,11 @@ def test_reconstruction_of_seen_values_does_not_warn(piano_model):
 # ---------------------------------------------------------------------------
 # The checks use what the dataset encodes, after the query's own checks
 # ---------------------------------------------------------------------------
-def test_unseen_categories_of_a_categorical_dtype_are_counted_only_if_used(model):
+def test_unseen_categories_of_a_categorical_dtype_are_counted_only_if_used(piano_model):
     # h5ad files load string columns as categoricals; an unused category is no cell's value
     query = make_query(unseen=(('multiome', 30),))
     query.obs['batch'] = pd.Categorical(query.obs['batch'], categories=['sc10Xv2', 'sc10Xv3', 'multiome', 'unused'])
-    _, messages = unseen_warnings(model.get_latent_representation, query)
+    _, messages = unseen_warnings(piano_model.get_counterfactuals, query, covariates="marginal")
     assert len(messages) == 1 and "'multiome': 30 cells" in messages[0] and 'unused' not in messages[0]
 
 
@@ -295,10 +290,10 @@ def test_backed_query_is_checked_on_the_obs_in_its_file(piano_model, tmp_path):
     assert "'multiome': 30 cells" in message
 
 
-def test_backed_query_latents_warn_and_match_in_memory(model, tmp_path):
+def test_backed_query_latents_match_in_memory(model, tmp_path):
     query = write_backed_query(tmp_path / 'query.h5ad')
     latent, messages = unseen_warnings(model.get_latent_representation, query, memory_mode='backed')
-    assert len(messages) == 1 and "'multiome': 30 cells" in messages[0]
+    assert messages == []
     np.testing.assert_allclose(latent, latents(model, make_query()), rtol=1e-5, atol=1e-6)
 
 
@@ -315,10 +310,14 @@ def test_counterfactual_raises_before_building_the_query_dataset(piano_model, mo
     assert built == []
 
 
-def test_backed_query_column_only_in_memory_raises(model, tmp_path):
-    # Backed mode encodes the file's obs, so a column added only in memory cannot be used (it passes the query checks,
-    # which read the in-memory obs)
-    query = write_backed_query(tmp_path / 'query.h5ad', drop_columns=['donor'])
-    query.obs['donor'] = 'd1'
-    with pytest.raises(ValueError, match="backed mode reads obs from the file"):
-        model.get_latent_representation(query, memory_mode='backed')
+def test_backed_latents_without_donor(model, tmp_path):
+    query = write_backed_query(tmp_path / "query.h5ad", drop_columns=["donor"])
+    assert np.isfinite(model.get_latent_representation(query, memory_mode="backed")).all()
+
+
+def test_selected_counterfactuals_keep_covariates_aligned(piano_model):
+    query = make_adata(seed=2)
+    expected = piano_model.get_counterfactuals(query, covariates=None)
+    rows = [7, 2, 7, 0]
+    selected = piano_model.get_counterfactuals(query, covariates=None, indices=rows)
+    np.testing.assert_allclose(selected, expected[rows], rtol=1e-5, atol=1e-6)
