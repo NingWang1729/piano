@@ -21,6 +21,7 @@ covariates, and supply the torch settings used by the model classes when they ca
 
 from collections.abc import Iterable
 from contextlib import contextmanager
+from functools import partial
 
 import anndata as ad
 import numpy as np
@@ -36,8 +37,8 @@ from piano.core.config import canonical_memory_mode, is_integer
 from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, is_auto, loader_num_workers
 from piano.core.model_factory import model_implementation
 from piano.core.torch_settings import matmul_precision
-from piano.core.loaders import make_loader
-from piano.core.training_data import make_dataset
+from piano.core.loaders import PredictionBatches, make_loader, map_ordered
+from piano.core.training_data import parts_with_indexed_sources, make_dataset
 from piano.utils.covariates import UNLABELED
 from piano.utils.preprocessing import _get_counts_matrix
 
@@ -109,12 +110,133 @@ def _inference_num_workers(num_workers, memory_mode, device):
     return loader_num_workers(num_workers, memory_mode, device)
 
 
-def inference_loader(dataset, batch_size, memory_mode, num_workers, device):
-    """Read all cells in order, retaining the final partial batch."""
+def inference_loader(dataset, batch_size, memory_mode, num_workers, device, *, indices=None):
+    """Read selected cells in order, retaining the final partial batch."""
     workers = _inference_num_workers(num_workers, memory_mode, device)
     loader, _ = make_loader(dataset, batch_size=batch_size, memory_mode=memory_mode, device=device,
-                            num_workers=workers)
+                            num_workers=workers, indices=indices)
     return loader
+
+def _source_loader(parts, batch_size, memory_mode, device):
+    """Ask a compatible group of stores for one joined prediction loader."""
+    sources = [getattr(part, 'source', None) for part in parts]
+    factory = getattr(sources[0], 'inference_loader_for_stores', None)
+    if not callable(factory) or any(type(source) is not type(sources[0]) for source in sources):
+        return None
+    # Column numbers are local to each view. Pass the ordered gene names
+    # so every store can resolve the same model inputs in its own coordinates.
+    genes = sources[0].var_names[parts[0].columns]
+    covariates = [part.aug_data for part in parts] if parts[0].aug_data.shape[1] else None
+    return factory(sources, genes=genes, covariates=covariates, batch_size=batch_size, device=device,
+                   mode=memory_mode.removeprefix('Sparse').lower())
+
+def _map_sources(predict, *, parts, batch_size, memory_mode, device, width):
+    """Write each source into its own slice. Keep only one reader open at a time."""
+    result = np.empty((sum(map(len, parts)), width), dtype=np.float32)
+    start = 0
+    for part in parts:
+        # Each reader writes positions relative to its own source. A view of the
+        # final array supplies the global offset without a second copy or concatenation.
+        dest = result[start:start + len(part)]
+        loader = _source_loader([part], batch_size, memory_mode, device)
+        if loader is None:
+            batches = inference_loader(part, batch_size, memory_mode, 0, device)
+            map_ordered(batches, predict, out=dest)
+        else:
+            with loader as active:
+                active.map_batches(predict, out=dest)
+        start += len(part)
+    return result
+
+def wrap_scalar_index(indices):
+    """Return batchable observation indices and whether the caller should remove the row axis.
+
+    Wrap a single position or name so the loader can process it as a one-row batch.
+    For indices=8 the caller returns a vector. For indices=[8] it keeps a one-row
+    matrix. Pass through None and non-scalar selections with a false flag.
+    A boolean mask needs one entry per observation, so reject a lone boolean.
+    """
+    if indices is None or np.ndim(indices) != 0:
+        return indices, False
+    rows = np.atleast_1d(indices)
+    if rows.dtype.kind == 'b':
+        raise TypeError("pass a boolean mask with one entry per observation")
+    return rows, True
+
+def _cell_positions(dataset, indices):
+    """Resolve positions, a mask, or exact observation names in input order."""
+    values = np.asarray(indices)
+    if values.ndim != 1:
+        raise ValueError("indices must be one-dimensional")
+    if values.dtype.kind == 'b':
+        if len(values) != len(dataset):
+            raise ValueError("boolean mask must have one entry per observation")
+        return np.flatnonzero(values)
+    if not len(values):
+        return np.empty(0, dtype=np.int64)
+    if values.dtype.kind in 'iu':
+        if isinstance(indices, (list, tuple)) and any(isinstance(i, (bool, np.bool_)) for i in indices):
+            raise TypeError("indices cannot mix positions and booleans")
+        if np.any(values >= len(dataset)) or (values.dtype.kind == 'i' and np.any(values < -len(dataset))):
+            raise IndexError("observation position out of range")
+        return values.astype(np.int64) % len(dataset)
+
+    names = np.asarray(indices, dtype=object)
+    if not all(isinstance(name, str) for name in names):
+        raise TypeError("indices must contain positions, observation names, or a boolean mask")
+    parts = getattr(dataset, 'datasets', [dataset])
+    index = parts[0].obs.index.append([part.obs.index for part in parts[1:]])
+    unique = ~index.duplicated(keep=False)
+    if index[~unique].isin(names).any():
+        raise ValueError("ambiguous observation name, use positions or a boolean mask")
+    # The lookup skips ambiguous names, so its positions refer to the filtered
+    # index. Map them back to original rows only after rejecting missing names (-1).
+    positions = index[unique].get_indexer(names)
+    if (positions < 0).any():
+        raise KeyError(names[positions < 0][0])
+    return np.flatnonzero(unique)[positions]
+
+@contextmanager
+def prediction_batches(dataset, batch_size, memory_mode, config, device, traversal, width, indices=None):
+    """Prefer one shared reader, then per-source readers. Exact calls keep their batch boundaries."""
+    workers = config.data.num_workers
+    if indices is not None:
+        rows = _cell_positions(dataset, indices)
+        if not len(rows):
+            yield PredictionBatches(lambda predict: np.empty((0, width), dtype=np.float32))
+            return
+        order = None
+        source = getattr(dataset, 'source', None)
+        preferred = getattr(getattr(source, 'X', None), 'preferred_read_order', None)
+        if traversal == 'auto' and not config.model.exact and len(rows) > batch_size and callable(preferred):
+            order = np.asarray(preferred(rows))
+            # The reader can group nearby cells to reuse decoded blocks. Require a
+            # permutation of request slots so repeated cells still get separate outputs
+            # and no uninitialized slot survives the scatter back to request order.
+            if (order.shape != rows.shape or order.dtype.kind not in 'iu' or order.min() < 0
+                    or order.max() >= len(rows) or not np.all(np.bincount(order.astype(np.intp, copy=False)) == 1)):
+                raise ValueError("preferred_read_order must return a permutation of request positions")
+            rows = rows[order]
+        loader = inference_loader(dataset, batch_size, memory_mode, workers, device, indices=rows)
+        yield PredictionBatches(partial(map_ordered, loader, n_cells=len(rows), order=order))
+        return
+    # Only a full traversal can hand the whole store to its own loader.
+    # Keep the ordinary loader for exact batch boundaries or explicit workers.
+    if traversal == 'auto' and not config.model.exact and workers in (0, 'auto'):
+        parts = parts_with_indexed_sources(dataset)
+        if parts:
+            loader = _source_loader(parts, batch_size, memory_mode, device)
+            if loader is not None:
+                with loader as active:
+                    yield PredictionBatches(active.map_batches)
+                return
+            if len(parts) > 1:
+                yield PredictionBatches(partial(_map_sources, parts=parts, batch_size=batch_size,
+                                                memory_mode=memory_mode, device=device, width=width))
+                return
+
+    loader = inference_loader(dataset, batch_size, memory_mode, workers, device)
+    yield PredictionBatches(partial(map_ordered, loader, n_cells=len(dataset)))
 
 # ---------------------------------------------------------------------------
 # Checks of a call's arguments, before any data are read

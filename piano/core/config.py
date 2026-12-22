@@ -100,6 +100,11 @@ def canonical_mode(mode):
         raise ValueError(f"mode must be 'piano' or 'scvi' (in any case), not {mode!r}")
     return mode.lower()
 
+def canonical_traversal(traversal):
+    """Normalize the inference traversal shared by latent and counterfactual predictions."""
+    if not isinstance(traversal, str) or traversal.lower() not in ('auto', 'logical'):
+        raise ValueError(f"traversal must be 'auto' or 'logical' (in any case), got {traversal!r}")
+    return traversal.lower()
 
 def canonical_memory_mode(memory_mode):
     """

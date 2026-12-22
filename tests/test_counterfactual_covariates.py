@@ -158,3 +158,18 @@ def test_valid_covariates_still_work(model):
     covariates = {'batch': ['a', 'b'], 'age': 0.0, 'drug': {'A': 0.5}}
     for option in ['marginal', None, {}, covariates]:
         assert model.get_counterfactuals(covariates=option).shape == (N_CELLS, N_GENES)
+
+@pytest.mark.parametrize('covariates', [None, 'marginal', {'age': 0.0, 'drug': {'B': 1.2}}])
+def test_counterfactual_selection(model, covariates):
+    expected = model.get_counterfactuals(covariates=covariates)
+    rows = [7, 2, 7]
+    for indices in (rows, ['7', '2', '7']):
+        actual = model.get_counterfactuals(covariates=covariates, indices=indices)
+        np.testing.assert_allclose(actual, expected[rows], rtol=1e-5, atol=1e-6)
+    scalar = model.get_counterfactuals(covariates=covariates, indices=-1)
+    np.testing.assert_allclose(scalar, expected[-1], rtol=1e-5, atol=1e-6)
+    assert model.get_counterfactuals(covariates=covariates, indices=[]).shape == (0, N_GENES)
+
+def test_counterfactual_arguments_after_covariates_are_keyword_only(model):
+    with pytest.raises(TypeError):
+        model.get_counterfactuals(None, None, 32)

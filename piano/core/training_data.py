@@ -27,9 +27,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from piano._warnings import warn
 from piano.core.adata_checks import check_adata_memory_mode, class_sizes, is_indexed_source
-from piano.core.multi_source import MultiSourceLoader
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import (
@@ -190,85 +188,10 @@ class _IndexedDataset(AnnDataset):
         tensor = counts_to_tensor(counts).to(self.aug_data.device)
         return StoredBatch(tensor[0] if rows.ndim == 0 else tensor, self.aug_data[index])
 
-def indexed_datasets(dataset):
+def parts_with_indexed_sources(dataset):
     """Return the component datasets when at least one reads indexed counts."""
     parts = dataset.datasets if isinstance(dataset, ConcatAnnDataset) else [dataset]
     return parts if any(isinstance(part, _IndexedDataset) for part in parts) else []
-
-def _tile_sources(parts, shuffle, tile_type):
-    """Ask AnnTile which inputs can be read as blocks in the requested order."""
-    stores, widths = {}, set()
-    for i, part in enumerate(parts):
-        if not isinstance(part, _IndexedDataset):
-            continue
-        source = part.source
-        if not isinstance(source, tile_type) or not hasattr(source, 'block_size'):
-            warn(f'Using indexed reads for source {i} because it does not provide AnnTile block reads')
-            continue
-        # A block preserves adjacency. Ask the store whether that adjacency is
-        # compatible with shuffled sampling or with the requested public row order.
-        width = source.block_size(shuffle=shuffle)
-        if width is None:
-            order = 'random cell sampling' if shuffle else 'source order'
-            warn(f'Using indexed reads for source {i} because its blocks cannot preserve {order}')
-            continue
-        if not np.array_equal(part.columns, np.arange(source.n_vars)):
-            # The block reader bypasses the indexed column lookup. Give it the same
-            # gene order through a view so both readers feed identical model columns.
-            source = source[:, part.columns]
-        stores[i] = source
-        widths.add(width)
-    return stores, widths
-
-# Draw a nonnegative signed 32-bit seed when the user leaves the shuffle order unseeded.
-_SHUFFLE_SEED_LIMIT = 2**31
-
-def tile_loader(run, resources):
-    """Build the joined loader for compatible whole stores, or leave sampling to PIANO."""
-    parts = indexed_datasets(run.dataset)
-    if not parts:
-        return None
-    try:
-        from anntile import AnnTile, AnnTileDataset, AnnTileLoader
-    except ModuleNotFoundError as error:
-        if error.name != 'anntile':
-            raise
-        warn('Using indexed reads because AnnTileLoader is unavailable')
-        return None
-
-    data, training = run.config.data, run.config.training
-    if data.samples_per_class is not None or data.num_workers not in (0, 'auto'):
-        warn('Using indexed reads because stratified sampling or explicit workers require individual cells')
-        return None
-    stores, widths = _tile_sources(parts, data.shuffle, AnnTile)
-    if not stores:
-        return None
-    mode = data.memory_mode.removeprefix('Sparse').lower()
-    seed = training.random_seed if data.shuffle else None
-    if data.shuffle and seed is None:
-        seed = torch.randint(_SHUFFLE_SEED_LIMIT, ()).item()
-
-    # A single native loader needs a common block width that divides the batch.
-    # For shuffled multi-store runs, let PIANO interleave blocks across stores.
-    if (len(stores) == len(parts) and len(widths) == 1 and not training.batch_size % next(iter(widths))
-            and (len(parts) == 1 or not data.shuffle)):
-        covariates = [part.aug_data for part in parts] if parts[0].aug_data.shape[1] else None
-        loader = AnnTileLoader(
-            list(stores.values()), batch_size=training.batch_size, mode=mode, device=run.device,
-            covariates=covariates, output='joined', shuffle=data.shuffle, drop_last=data.drop_last, seed=seed,
-        )
-        return resources.enter_context(loader)
-
-    tiles = {}
-    for i, store in stores.items():
-        cov = parts[i].aug_data
-        dataset = AnnTileDataset(store, mode=mode, device=run.device, covariates=cov if cov.shape[1] else None)
-        tiles[i] = resources.enter_context(dataset)
-    loader = MultiSourceLoader(parts, tiles, run, seed)
-    # ExitStack unwinds in reverse order. Stop outstanding reads before closing
-    # the datasets that own their buffers.
-    resources.callback(loader.close)
-    return loader
 
 def make_dataset(adata, memory_mode, config, encodings, stratify_column):
     """

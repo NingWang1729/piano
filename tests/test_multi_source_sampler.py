@@ -65,3 +65,18 @@ def test_batches_match_expanded_reference(limit):
         ids = list(dict.fromkeys(expected[expected < 10] // 4))
         np.testing.assert_array_equal(sampler.blocks(0), ids)
         np.testing.assert_array_equal(sampler.blocks(2), [0] if np.any(expected >= 15) else [])
+
+@pytest.mark.parametrize('size', [2**31 - 1, 2**31, 2**31 + 1])
+def test_large_row_offsets_with_few_units(size):
+    # Exercise the signed 32-bit boundary without allocating billions of rows.
+    sampler = MultiSourceSampler([size], [2**30], np.random.default_rng(7), size - 1, size)
+    assert sampler.edges[-1] == size
+    assert sampler.edges.itemsize == (4 if size < 2**31 else 8)
+    last = int(sampler.units[-1])
+    expected = min(size, (last + 1) * 2**30) - 1
+    assert sampler.batch(0, 1)[0] == expected
+    np.testing.assert_array_equal(sampler.blocks(0), np.roll(sampler.units, 1))
+
+def test_single_short_block_with_large_width():
+    sampler = MultiSourceSampler([3], [2**31], np.random.default_rng(1), 0, 3)
+    np.testing.assert_array_equal(sampler.batch(0, 3), [0, 1, 2])

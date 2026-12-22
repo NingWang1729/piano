@@ -206,3 +206,181 @@ def test_mixed_drop_last(mixed_sources, scheduled_blocks, batches):
     for rows in epochs:
         assert len(np.unique(rows[:, -1])) == 96
         np.testing.assert_array_equal(rows, np.vstack([by_dose[dose] for dose in rows[:, -1]]))
+
+def test_inference_delegates_to_source_loader(tmp_path, monkeypatch):
+    data = make_store(77, 1, ['a', 'b'])
+    anntile.write(data[:, ::-1].copy(), tmp_path / 'query', cell_order='shuffle')
+    source = anntile.open(tmp_path / 'query', mode='backed')
+    model = make_model(PIANO, data, memory_mode='CPU')
+    expected = model.get_latent_representation(data, batch_size=32)
+    counts = model.get_counterfactuals(data, covariates=None, batch_size=32)
+    mapped = []
+    original = anntile.AnnTileLoader.map_batches
+
+    def record(loader, predict, **kwargs):
+        mapped.append(loader)
+        return original(loader, predict, **kwargs)
+
+    monkeypatch.setattr(anntile.AnnTileLoader, 'map_batches', record)
+    read = source.X.read
+    selected = []
+
+    def record_read(cells, genes):
+        selected.extend(cells)
+        return read(cells, genes)
+
+    monkeypatch.setattr(source.X, 'read', record_read)
+    rows = [76, 2, 76, 0]
+    actual = model.get_latent_representation(source, rows, batch_size=32, memory_mode='backed')
+    assert selected == rows
+    model.get_latent_representation(source, batch_size=32, memory_mode='backed')
+    reconstructed = model.get_counterfactuals(source, covariates=None, batch_size=32, memory_mode='backed')
+    np.testing.assert_allclose(actual, expected[rows], rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(reconstructed, counts, rtol=1e-5, atol=1e-6)
+    assert len(mapped) == 2
+    for loader in mapped:
+        with pytest.raises(RuntimeError, match='closed'):
+            iter(loader)
+    observed = []
+    predict = model.module.get_batch_latent_representation
+
+    def record_batch(batch, **kwargs):
+        observed.append(batch[:, :data.n_vars].cpu().numpy().copy())
+        return predict(batch, **kwargs)
+
+    monkeypatch.setattr(model.module, 'get_batch_latent_representation', record_batch)
+    for size, draws in [(32, 2), (13, 0)]:
+        observed.clear()
+        model.get_latent_representation(source, batch_size=size, mc_samples=draws, memory_mode='backed',
+                                        traversal='logical' if draws else 'auto')
+        assert [len(batch) for batch in observed] == [size] * (len(data) // size) + [len(data) % size]
+        np.testing.assert_array_equal(np.vstack(observed), data.X.toarray())
+    assert len(mapped) == 2
+
+@pytest.mark.parametrize('options', [dict(shuffle=True, seed=42), dict(drop_last=True)])
+def test_etude_respects_external_loader(tmp_path, options):
+    data = make_store(77, 1, ['a', 'b'])
+    anntile.write(data, tmp_path / 'query')
+    module = make_model(PIANO, data, memory_mode='CPU').module
+    with anntile.AnnTileLoader(tmp_path / 'query', batch_size=32, device='cpu', mode='backed',
+                               output='joined', **options) as loader:
+        expected = module.get_latent_representation(iter(loader))
+        loader.set_epoch(0)
+        np.testing.assert_array_equal(module.get_latent_representation(loader), expected)
+
+def test_map_training_stores(tmp_path, monkeypatch):
+    originals = [make_store(39, 1, ['a', 'b']), make_store(35, 2, ['b', 'c'])]
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    anntile.write(originals[0], first, cell_order='shuffle')
+    anntile.write(originals[1][:, ::-1].copy(), second, cell_order='shuffle')
+    tiles = [anntile.open(first), anntile.open(second)[:, ::-1]]
+    model = make_model(PIANO, tiles, memory_mode='CPU')
+    reference = make_model(PIANO, originals, memory_mode='CPU')
+    reference.module.load_state_dict(model.module.state_dict())
+    calls = []
+    original = anntile.AnnTileLoader.map_batches
+
+    def record(loader, predict, **kwargs):
+        calls.append(loader)
+        return original(loader, predict, **kwargs)
+
+    monkeypatch.setattr(anntile.AnnTileLoader, 'map_batches', record)
+    np.testing.assert_allclose(model.get_latent_representation(batch_size=32),
+                               reference.get_latent_representation(batch_size=32), rtol=1e-5, atol=1e-6)
+    rows = [73, 38, 39, 0, 39]
+    actual = model.get_latent_representation(indices=rows, batch_size=32)
+    expected = reference.get_latent_representation(indices=rows, batch_size=32)
+    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(model.get_counterfactuals(batch_size=32), reference.get_counterfactuals(batch_size=32),
+                               rtol=1e-5, atol=1e-6)
+    assert len(calls) == 2
+    model.get_latent_representation(batch_size=32, mc_samples=2)
+    np.testing.assert_allclose(model.get_latent_representation(batch_size=13),
+                               reference.get_latent_representation(batch_size=13), rtol=1e-5, atol=1e-6)
+    mixed = make_model(PIANO, [tiles[0], originals[1]], memory_mode='CPU')
+    mixed.get_latent_representation(batch_size=32)
+    assert len(calls) == 4
+
+def test_auto_traversal_for_draws_and_mixed_sources(stores, monkeypatch):
+    import torch
+
+    originals, tiles = stores
+    calls = []
+    original = anntile.AnnTileLoader.map_batches
+
+    def record(loader, predict, **kwargs):
+        calls.append(loader)
+        return original(loader, predict, **kwargs)
+
+    monkeypatch.setattr(anntile.AnnTileLoader, 'map_batches', record)
+    for sources in (tiles, [originals[0], tiles[1]], [tiles[0], originals[1]]):
+        model = make_model(PIANO, sources, memory_mode='CPU')
+        for method in (model.get_latent_representation, model.get_counterfactuals):
+            calls.clear()
+            torch.manual_seed(11)
+            first = method(batch_size=32, mc_samples=2)
+            torch.manual_seed(11)
+            np.testing.assert_array_equal(first, method(batch_size=32, mc_samples=2))
+            torch.manual_seed(12)
+            assert not np.array_equal(first, method(batch_size=32, mc_samples=2))
+            logical = method(batch_size=32, traversal='Logical')
+            assert len(calls) == 3
+            np.testing.assert_allclose(logical, method(batch_size=32, traversal='AUTO'), rtol=1e-5, atol=1e-6)
+            with pytest.raises(ValueError, match='traversal.*unknown'):
+                method(traversal='unknown')
+
+def test_selected_batches_follow_store_preference(tmp_path, monkeypatch):
+    data = make_store(155, 5, ['a', 'b'])
+    anntile.write(data, tmp_path / 'query', cell_order='shuffle', seed=9)
+    source = anntile.open(tmp_path / 'query', mode='backed')
+    model = make_model(PIANO, data, memory_mode='CPU')
+    read = source.X.read
+    seen = []
+
+    def record(cells, genes):
+        seen.extend(cells)
+        return read(cells, genes)
+
+    monkeypatch.setattr(source.X, 'read', record)
+    rows = np.r_[np.arange(120)[::-1], 2, 2, 150]
+    for traversal in ('auto', 'logical'):
+        seen.clear()
+        y = model.get_latent_representation(source, rows, batch_size=32, traversal=traversal)
+        np.testing.assert_allclose(y, model.get_latent_representation(data, rows, batch_size=32), atol=1e-6)
+        np.testing.assert_array_equal(np.sort(seen), np.sort(rows))
+        if traversal == 'logical':
+            np.testing.assert_array_equal(seen, rows)
+        else:
+            assert not np.array_equal(seen, rows)
+            order = source.X.preferred_read_order(rows)
+            np.testing.assert_array_equal(seen, rows[order])
+            control = model.get_latent_representation(source, rows[order], batch_size=32, traversal="logical")
+            np.testing.assert_array_equal(y[order], control)
+
+    mask = np.arange(len(data)) % 2 == 0
+    actual = model.get_latent_representation(source, mask, batch_size=32)
+    np.testing.assert_allclose(actual, model.get_latent_representation(data, mask, batch_size=32), atol=1e-6)
+    monkeypatch.setattr(source.X, "preferred_read_order", lambda selected: np.zeros(len(selected), dtype=int))
+    with pytest.raises(ValueError, match="permutation"):
+        model.get_latent_representation(source, rows, batch_size=32)
+
+def test_counterfactual_selected_reads(tmp_path, monkeypatch):
+    data = make_store(155, 5, ['a', 'b'])
+    anntile.write(data, tmp_path / 'query', cell_order='shuffle', seed=9)
+    source = anntile.open(tmp_path / 'query', mode='backed')
+    model = make_model(PIANO, data, memory_mode='CPU')
+    mask = np.arange(len(data)) % 2 == 0
+    read = source.X.read
+    seen = []
+
+    def record(cells, genes):
+        seen.extend(cells)
+        return read(cells, genes)
+
+    monkeypatch.setattr(source.X, 'read', record)
+    actual = model.get_counterfactuals(source, indices=mask, batch_size=32)
+    np.testing.assert_array_equal(np.sort(seen), np.flatnonzero(mask))
+    expected = model.get_counterfactuals(data)[mask]
+    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+    draws = model.get_counterfactuals(source, indices=[3, 3], mc_samples=1)
+    assert not np.array_equal(draws[0], draws[1])

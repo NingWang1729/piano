@@ -38,7 +38,8 @@ from piano.core.adata_checks import (
     check_training_adatas, check_training_labels, checked_adata_list, is_indexed_source,
 )
 from piano.core.config import (
-    GROUPS, build_config, canonical_memory_mode, validate_bool, validate_integer, warn_creation_notes,
+    GROUPS, build_config, canonical_memory_mode, canonical_traversal, validate_bool, validate_integer,
+    warn_creation_notes,
 )
 from piano.core.defaults import SCVI_DEFAULTS, SHUFFLE
 from piano.core.devices import (
@@ -47,8 +48,8 @@ from piano.core.devices import (
     memory_mode_for_device, train_device, warn_cpu_without_gpu,
 )
 from piano.core.inference import (
-    check_mc_samples, inference_loader, inference_memory_mode, inference_settings,
-    query_dataset, validate_latent_query,
+    check_mc_samples, prediction_batches, inference_memory_mode, inference_settings,
+    wrap_scalar_index, query_dataset, validate_latent_query,
 )
 from piano.core.model_factory import build_network, model_implementation
 from piano.core.model_state import ModelState, validate_saved_state
@@ -550,15 +551,18 @@ class _BaseModel:
                                       f"stopping monitors {self._early_stopping_monitor!r}")
 
     def get_latent_representation(self, adata=None, indices=None, *, mc_samples=0, batch_size=None,
-                                  memory_mode=None):
+                                  memory_mode=None, traversal='auto'):
         """
-        Return the latent representation of the training cells or of adata, a float32 array with one row per cell.
+        Return a float32 array with one row per selected cell. A scalar position or name returns a vector.
 
         adata=None gives the training cells, several AnnDatas concatenated in the order given. A query adata needs the
         model's genes and covariate columns. This works before training too, from the initial weights, without a warning
         (scvi-tools refuses an untrained model).
 
-        :param indices: Rows to return, in the order given (into the concatenated rows for several AnnDatas).
+        :param traversal: 'auto' lets compatible stores read physical blocks. 'logical' processes input rows in
+            order. Both restore input order. Changing traversal can reassign seeded draws. Exact SCVI stays logical.
+        :param indices: Select by positions, unambiguous observation names, or a boolean mask in input order.
+            Only selected cells are embedded. Repeated rows receive independent Monte Carlo draws.
         :param mc_samples: Return each cell's posterior mean by default (0). Use 1 for a single draw or a larger
             integer to average that many draws from torch's global generator. A minibatch holds all draws at once,
             about mc_samples x batch_size x n_latent x 4 bytes, so lower batch_size for many draws.
@@ -580,11 +584,12 @@ class _BaseModel:
         self._check_memory_mode_reads_sparse_covariates(memory_mode)
         if adata is not None:
             validate_latent_query(adata, memory_mode, config, encodings)
-        loader = self._inference_loader(adata, batch_size, memory_mode, config)
-        with inference_settings(config):
+        indices, scalar = wrap_scalar_index(indices)
+        batches = self._inference_loader(adata, batch_size, memory_mode, config, traversal,
+                                         config.model.latent_size, indices)
+        with batches as loader, inference_settings(config):
             latent = self.module.get_latent_representation(loader, mc_samples=mc_samples)
-        # All cells go through the model and indices select rows afterwards (possible optimization: embed only those)
-        return latent if indices is None else latent[np.asarray(indices)]
+        return latent[0] if scalar else latent
 
     def _check_memory_mode_reads_sparse_covariates(self, memory_mode):
         """
@@ -602,8 +607,9 @@ class _BaseModel:
         """Return the model's settings with this call's output settings, print_notes read from the notes switch now."""
         return self._model_state.config.replace(**_model_class_output())
 
-    def _inference_loader(self, adata, batch_size, memory_mode, config):
+    def _inference_loader(self, adata, batch_size, memory_mode, config, traversal, width, indices=None):
         """Read a validated query or reuse the training dataset when its memory mode matches."""
+        traversal = canonical_traversal(traversal)
         # Exact scVI matches scvi-tools' 128 cells per batch because the batch size can change floating-point results.
         if batch_size is None:
             batch_size = model_implementation(config.model).inference_batch_size
@@ -613,8 +619,7 @@ class _BaseModel:
             dataset = data.inference_dataset(memory_mode, config, encodings)
         else:
             dataset = query_dataset(adata, memory_mode, config, encodings)
-        # A numpy integer becomes a Python int: torch's split refuses a numpy integer
-        return inference_loader(dataset, int(batch_size), memory_mode, config.data.num_workers, self.device)
+        return prediction_batches(dataset, int(batch_size), memory_mode, config, self.device, traversal, width, indices)
 
     def load_weights(self, path, accelerator='auto', device='auto'):
         """

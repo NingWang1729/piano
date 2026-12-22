@@ -18,9 +18,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from contextlib import contextmanager
 
-import numpy as np
 import torch
 
+from piano.core.loaders import PredictionBatches, map_ordered
 from piano.utils.data import batch_on_device
 
 
@@ -41,9 +41,10 @@ def evaluation(network):
         network.train()
 
 def predict_in_batches(dataloader, device, predict, **kwargs):
-    """Run predict on each batch and stack its output rows in loader order."""
-    rows = []
-    for batch in dataloader:
-        batch = batch_on_device(batch, device)
-        rows.append(predict(batch, **kwargs))
-    return np.vstack(rows)
+    """Let a loader place independent predictions or fill one array in iteration order."""
+    def predict_batch(batch):
+        return predict(batch_on_device(batch, device), **kwargs)
+
+    if isinstance(dataloader, PredictionBatches):
+        return dataloader.map_batches(predict_batch)
+    return map_ordered(dataloader, predict_batch)
