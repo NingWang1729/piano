@@ -39,6 +39,7 @@ from piano.core.scvi_mode import SCVI_TRAIN_FRACTION, scvi_split_sizes
 from piano.utils.covariates import UNLABELED, get_unseen_values
 from piano.utils.data import (
     _check_backed_view_keeps_cells, _read_stored_obs, backed_h5ad_path, count_batches, count_cells_per_epoch,
+    is_indexed_source,
 )
 from piano.utils.preprocessing import _check_adata_has_layer, _get_counts_matrix
 
@@ -151,10 +152,6 @@ def checked_adata_list(adata):
         validate_source(one, index)
     return adatas
 
-
-def is_indexed_source(adata):
-    """Recognize a position-based reader without touching AnnData.X, which may materialize a view."""
-    return not isinstance(adata, ad.AnnData) and callable(getattr(getattr(adata, 'X', None), 'read', None))
 
 def validate_source(adata, index):
     """Check the metadata used to align an indexed count matrix without reading any rows."""

@@ -29,7 +29,7 @@ import pytest
 from scipy.sparse import csr_matrix
 
 import piano.model
-from test_cli_scvi_mode import CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, without_rapids_env, write_adata
+from test_cli_scvi_mode import CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, without_piu_mosso_env, write_adata
 
 N_CELLS = 200
 N_GENES = 60
@@ -234,7 +234,7 @@ def test_cli_end_to_end_selects_genes(tmp_path):
     args = cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU', '--n_top_genes', '20',
                     '--categorical_covariate_keys', 'batch', '--compile_model', 'False', '--n_hidden', '16',
                     '--n_layers', '1', '--latent_size', '4', '--batch_size', '64', '--max_epochs', '1')
-    result = run_cli('piano', args, env=without_rapids_env(tmp_path))
+    result = run_cli('piano', args, env=without_piu_mosso_env(tmp_path))
     assert result.returncode == 0, result.stderr[-3000:]
     model = piano.model.PIANO.load(str(tmp_path / 'outdir/piano/piano_v0.0/model'), accelerator='cpu')
     assert len(model.var_names) == 20

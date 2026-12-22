@@ -39,6 +39,10 @@ from piano._warnings import warn
 from piano.utils.covariates import categorical_labels, encode_categorical_covariates, encode_sparse_continuous_covariates, encode_continuous_covariates
 
 
+def is_indexed_source(adata):
+    """Recognize a position-based reader without touching AnnData.X, which may materialize a view."""
+    return not isinstance(adata, ad.AnnData) and callable(getattr(getattr(adata, 'X', None), 'read', None))
+
 class AnnDataset(Dataset):
     def __init__(
         self, adata, memory_mode: Literal['GPU', 'CPU'] = 'GPU',

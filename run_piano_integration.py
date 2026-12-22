@@ -64,10 +64,7 @@ def main():
     if args.counterfactual:
         write_counterfactuals(model, latent_adata.obs, adatas[0].var.loc[model.var_names], args.outdir)
 
-    # UMAP of the latents. rapids_singlecell computes the neighbors and UMAP on a GPU, faster:
-    # import rapids_singlecell as rsc
-    # rsc.pp.neighbors(latent_adata, use_rep=obsm_key)
-    # rsc.tl.umap(latent_adata)
+    # For FAISS neighbors and UMAP, use piu_mosso.pp and piu_mosso.tl with the same arguments.
     piano.pp.neighbors(latent_adata, use_rep=obsm_key)
     piano.tl.umap(latent_adata)
     # plot_umaps draws the cells in a random order from numpy's global generator: seeded, the plots are reproducible

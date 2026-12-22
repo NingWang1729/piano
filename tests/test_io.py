@@ -65,5 +65,5 @@ def test_read_adata_reads_loom(tmp_path, names):
 
 
 def test_read_adata_refuses_other_formats(tmp_path):
-    with pytest.raises(ValueError, match='reads .h5ad, .zarr and .loom files'):
+    with pytest.raises(ValueError, match='reads .h5ad, .zarr, .loom, and .anntile inputs'):
         read_adata(str(tmp_path / 'data.csv'))

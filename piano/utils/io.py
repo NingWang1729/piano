@@ -22,15 +22,18 @@ import anndata as ad
 import h5py
 
 
-def read_adata(path) -> ad.AnnData:
-    """
-    Read a .h5ad, .zarr or .loom file fully into memory as an AnnData, choosing the reader by file extension.
-
-    The model classes take AnnData objects only; the command line interface reads its input files here, so support for
-    other formats (or faster readers of these) can be added in one place.
-    """
+def read_adata(path):
+    """Open compressed AnnTile counts backed. Read H5AD, Zarr, and Loom into memory."""
     suffix = Path(path).suffix.lower()
     match suffix:
+        case '.anntile':
+            try:
+                import anntile
+            except ModuleNotFoundError as error:
+                if error.name != 'anntile':
+                    raise
+                raise ImportError("Install piano-integration[anntile] to read .anntile inputs") from error
+            return anntile.open(path, mode='backed')
         case '.h5ad':
             return ad.read_h5ad(path)
         case '.zarr':
@@ -38,7 +41,7 @@ def read_adata(path) -> ad.AnnData:
         case '.loom':
             return read_loom(path)
         case _:
-            raise ValueError(f"Cannot read '{path}': piano's command line interface reads .h5ad, .zarr and .loom files")
+            raise ValueError(f"Cannot read '{path}': piano's command line interface reads .h5ad, .zarr, .loom, and .anntile inputs")
 
 
 def read_loom(path) -> ad.AnnData:

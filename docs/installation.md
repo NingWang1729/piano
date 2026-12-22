@@ -11,30 +11,44 @@ curl -LsSf https://astral.sh/uv/install.sh | sh  # Installs uv
 
 uv venv --python 3.11
 source .venv/bin/activate
-uv pip install piano-integration
+uv pip install "piano-integration[anntile]"
 ```
 
-Optional extras add packages that some uses need. For example, `uv pip install "piano-integration[rapids]"` adds the
-`rapids` extra. Keep the quotes, which some shells such as zsh need.
+We recommend `[anntile]` for training on compressed stores or a mix of AnnData and AnnTile.
+For AnnData alone, use `uv pip install piano-integration`. Installing the extra leaves existing
+AnnData inputs unchanged. On Linux it also installs NVIDIA nvCOMP, even for CPU training.
 
 | Extra | Adds | For |
 |---|---|---|
-| `rapids` | rapids-singlecell | GPU neighbors and UMAP in `python -m piano` |
+| `anntile` | AnnTile 0.1.1 or newer with its PyTorch loader | training and inference on tiled or mixed inputs |
+| `embedding` | piu-mosso | FAISS neighbors and UMAP in `python -m piano` |
 | `scvi-tools` | scvi-tools, JAX, scib-metrics | comparing with scvi-tools, and `--scib_benchmarking`; JAX for CUDA 12 |
 | `torch` | torchvision, torchaudio | a full PyTorch install |
 | `misc` | faiss-cpu, jupyterlab, pytest, seaborn and other tools | notebooks, the tests and the UMAP helpers' KNN |
 | `loom` | loompy | reading .loom files |
-| `all` | all of the above | |
+| `all` | all listed extras | |
 
-Two extras need more than the others:
+The `scvi-tools` and `all` extras include JAX's CUDA 12 build for Linux.
 
-- `rapids` needs Linux and an NVIDIA GPU with CUDA 12.
-- `scvi-tools` installs JAX's CUDA 12 build, which needs Linux. Without a GPU, JAX runs on the CPU.
+## CLI neighbors and UMAP
 
-`all` includes both. On other machines, pick the other extras you need instead.
+Install `uv pip install "piano-integration[anntile,embedding]"` for tiled inputs and faster plots.
+Use `[embedding]` alone for AnnData. This replaces the former `[rapids]` extra.
 
-If uv cannot resolve the packages, add `--index-strategy unsafe-best-match`. For example:
-`uv pip install "piano-integration[rapids]" --index-strategy unsafe-best-match`.
+- `--embedding_backend auto` uses piu_mosso when installed. Otherwise it uses Scanpy neighbors and
+  PIANO's CPU UMAP, which handles large connected components.
+- `--embedding_backend scanpy` forces that CPU path even when piu_mosso is installed.
+- `--embedding_backend piu_mosso` requires the embedding extra.
+
+When PyTorch sees a CUDA GPU, the CLI uses GPU UMAP if CuPy is available. Neighbors normally run
+on CPU. They run on GPU only with GPU-enabled FAISS. The CPU and GPU FAISS distributions install
+the same Python module, so keep only one in an environment. See the
+[piu_mosso installation guide](https://github.com/NingWang1729/piu_mosso/tree/v0.3.0#gpu-umap)
+for GPU options. Installing CUDA toolkits alongside PyTorch can change the resolved PyTorch version.
+Neither `[embedding]` nor `[all]` requests piu_mosso's CUDA extras.
+
+Changing backends can change the plotted coordinates. The choice does not set the training device
+or change `piano.pp.neighbors` and `piano.tl.umap` in Python.
 
 ## With conda
 
@@ -52,7 +66,7 @@ Then open a new terminal, create an environment, and install PIANO:
 ```bash
 conda create -n piano python=3.11 -y
 conda activate piano
-pip install "piano-integration[rapids]"
+pip install "piano-integration[anntile]"
 ```
 
 The same extras as with uv are available.
@@ -62,9 +76,8 @@ The same extras as with uv are available.
 To install from a clone of the repository, run one of these:
 
 ```bash
-uv pip install .            # Or ".[rapids]", or any extra above
+uv pip install .            # Or ".[embedding]", or any extra above
 uv pip install -r requirements_lite.txt --index-strategy unsafe-best-match    # Minimal installation
-uv pip install -r requirements_rapids.txt --index-strategy unsafe-best-match  # Including rapids
 uv pip install -r requirements.txt --index-strategy unsafe-best-match         # All optional libraries
 ```
 

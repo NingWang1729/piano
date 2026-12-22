@@ -145,8 +145,16 @@ The run folder is `<outdir>/piano/piano_v<version>/`. It holds:
 
 ## Flags
 
-Three flags are required: `--adata_train_list`, `--outdir`, and `--umap_labels`. A run without one of them is a usage
-error, before any data are read. `--adata_valid` is optional, and defaults to the first training file.
+Pass `--adata_train_list` and `--outdir`. For the usual run, also pass `--umap_labels`.
+The validation file defaults to the first training input. With `--train_only`, the CLI saves the
+model and skips the validation file, inference, and plots. Training-time validation still follows
+the model settings. Omit plotting, benchmarking, and integrated data export flags in this mode.
+
+AnnTile inputs use backed counts during gene selection. Training uses the requested memory mode.
+Ordinary latent plots use embeddings. Budget RAM for all validation genes with `--plot_unintegrated`
+(normalization precedes gene selection), dense predictions with `--plot_counterfactual`, and
+selected validation counts with `--save_adata`.
+
 A separate validation file must have unique gene names and contain every selected training gene.
 The CLI accepts extra genes and puts the selected genes in training order before inference.
 
@@ -157,7 +165,8 @@ flags, which are a usage error in scVI mode when given away from their defaults.
 
 | Flag | Meaning | Modes |
 |---|---|---|
-| `--adata_train_list` | required: training files, .h5ad, .zarr or .loom | both |
+| `--adata_train_list` | required: training files, .h5ad, .zarr, .loom, or .anntile | both |
+| `--train_only` | stop after saving the model | both |
 | `--adata_valid` | the file whose latents and plots are computed; by default the first training file | both |
 | `--outdir` | required: the folder the run folder is written into | both |
 | `--version` | the run's name, in the run folder's name | both |
@@ -234,7 +243,7 @@ flags, which are a usage error in scVI mode when given away from their defaults.
 
 | Flag | Meaning | Modes |
 |---|---|---|
-| `--umap_labels` | required: obs columns to color the UMAPs by | both |
+| `--umap_labels` | required unless training only: obs columns to color the UMAPs by | both |
 | `--plot_unintegrated` | also plot UMAPs of the PCA of the unintegrated data | both |
 | `--plot_counterfactual` | also plot UMAPs of the counterfactual (batch-corrected) data | PIANO |
 | `--n_pcs_pca` | number of principal components for the PCA plots | both |

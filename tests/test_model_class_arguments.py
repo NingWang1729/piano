@@ -779,13 +779,13 @@ def test_minimum_weight_at_its_maximum_does_not_warn():
 
 
 def test_script_with_a_minimum_weight_above_its_maximum_warns_once_and_trains(tmp_path):
-    from test_cli_scvi_mode import cli_args, run_cli, without_rapids_env, write_adata
+    from test_cli_scvi_mode import cli_args, run_cli, without_piu_mosso_env, write_adata
 
     args = cli_args(tmp_path, write_adata(tmp_path), '--memory_mode', 'CPU', '--n_top_genes', '-1',
                     '--compile_model', 'False', '--max_epochs', '1', '--batch_size', '64', '--min_adv_weight', '0.9',
                     '--max_adv_weight', '0.1')
-    # Without rapids_singlecell, whose neighbors need a GPU, the script runs to the end on the CPU
-    result = run_cli('piano', args, env=without_rapids_env(tmp_path))
+    # Exercise the minimal installation on the CPU
+    result = run_cli('piano', args, env=without_piu_mosso_env(tmp_path))
     assert result.returncode == 0, result.stderr[-2000:]
     # Counted once, matching the names and values rather than the wording
     shown = re.findall(r'min_adv_weight=0\.9\b.*max_adv_weight=0\.1\b', result.stderr)
