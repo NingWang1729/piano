@@ -3,42 +3,35 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
-## Unreleased
-
-- Mix .anntile and AnnData files in the CLI and in joint highly variable gene selection.
-  Backed CLI runs require AnnTile for every input used.
-  Use `--train_only` to save the model without computing embeddings or plots.
-
-- Counterfactual queries validate covariate values only for selected cells.
-  Backed H5AD queries resolve cell names from the file.
-
-- For CLI neighbors and UMAP, replace `[rapids]` with `[embedding]` (piu_mosso). Use
-  `--embedding_backend scanpy` for the original CPU path. The `[all]` extra includes
-  both `[embedding]` and `[anntile]`.
-
-- Multiple inputs now stay separate. Pass a list to the model. The public `ConcatAnnDataset` class has been removed.
-- Latent queries ignore batch labels and covariates. Counterfactual queries still validate decoder inputs.
-- Compatible shuffled AnnTile stores share one training loader. Seeded training order changes for these inputs.
-- `get_counterfactuals` accepts the same optional `indices` as latent inference. Pass options after
-  `adata` and `covariates` by keyword. Omitting `indices` still returns predictions for all cells.
-
-- Automatic latent inference groups selected rows across batches when a source can suggest a read order.
-  Use `traversal="logical"` for seeded draws in request order.
+## [0.5.0] - 2026-12-21
 
 ### Added
 
-- Latent representations and counterfactual predictions now fill one result array directly.
-  By default, compatible stores may read blocks for both deterministic and Monte Carlo predictions.
-  Use `traversal="logical"` for input-order batches. Traversal can change which cell receives a seeded draw.
-  Predictions over compatible AnnTile training stores use one loader and retain input order.
-- Latent inference embeds only the selected positions, unique observation names, or masked rows.
-  Repeated positions get independent draws. A scalar selection returns a vector.
-- Direct Etude calls respect the supplied loader’s order and sample size.
+- Train PIANO or SCVI on a list of AnnData and AnnTile inputs with the same genes in the same order.
+  Install `piano-integration[anntile]` for AnnTile support. Supply the inputs again when loading saved weights.
+- Mix AnnTile and AnnData inputs in the CLI and in joint highly variable gene selection.
+  Use `--train_only` to save the model without computing embeddings or plots.
+- Select cells for latent representations and counterfactual predictions with `indices`.
+  Pass positions, unique observation names, or a boolean mask. A scalar returns a vector.
+  Repeated positions receive independent Monte Carlo draws.
 
-- Pass an open AnnTile or a compatible indexed count source to PIANO or SCVI for training and inference.
-  Supply the source again when loading saved weights. AnnData users need no extra dependency.
-- PIANO automatically selects AnnTileLoader for compatible stores and reports when sampling requires
-  indexed reads. With shuffling enabled, AnnTileLoader shuffles blocks each epoch.
+### Changed
+
+- Multiple inputs stay separate. Pass a list directly to the model in place of the removed
+  `ConcatAnnDataset` class. Compatible AnnTile stores share a loader that shuffles blocks
+  each epoch when shuffling is enabled. This can change seeded training order.
+  PIANO reports when sampling requires indexed reads.
+- Latent and counterfactual inference fill a single result array in request order.
+  Reading compatible stores in blocks can change which cell receives each seeded draw.
+  Use `traversal="logical"` for input-order batches. Direct Etude calls follow the supplied loader.
+- Pass options after `adata` and `covariates` to `get_counterfactuals` by keyword.
+  Omit `indices` to predict all cells. Counterfactual queries check covariate values only
+  for selected cells. Latent queries ignore batch labels and covariates.
+  Backed H5AD queries resolve cell names from the file.
+- Backed CLI runs require AnnTile for every input used. The Python API still supports backed AnnData.
+- For CLI neighbors and UMAP, replace the `[rapids]` extra with `[embedding]` (piu_mosso).
+  Use `--embedding_backend scanpy` for the original CPU path.
+  The `[all]` extra includes both `[embedding]` and `[anntile]`.
 
 ## [0.4.0] - 2026-12-20
 

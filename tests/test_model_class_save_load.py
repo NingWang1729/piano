@@ -262,8 +262,8 @@ def test_round_trip_after_training_gives_identical_latents_and_state(tmp_path, c
 
 @pytest.mark.parametrize('class_name, kwargs', MODELS)
 def test_round_trip_keeps_layer_and_covariates(tmp_path, class_name, kwargs):
-    # The constructor settings survive: the loaded model reads the counts layer (X holds log values, which are not
-    # counts) and the same covariates, so new cells embed as in the saved model, and a missing covariate column raises
+    # The encoder reads the counts layer even when X contains log values.
+    # Check decoder settings separately because latent queries ignore covariates.
     settings = {'layer': 'counts', 'categorical_covariate_keys': ['donor'], 'continuous_covariate_keys': ['depth'],
                 **kwargs}
     adata = make_adata()
@@ -275,11 +275,12 @@ def test_round_trip_keeps_layer_and_covariates(tmp_path, class_name, kwargs):
 
     loaded = load(class_name, tmp_path / 'model', adata=adata)
 
-    np.testing.assert_allclose(loaded.get_latent_representation(adata=query),
-                               model.get_latent_representation(adata=query), rtol=1e-6, atol=1e-6)
+    for key in ('layer', 'categorical_covariate_keys', 'continuous_covariate_keys'):
+        assert loaded.settings[key] == model.settings[key]
+    expected = model.get_latent_representation(adata=query)
+    np.testing.assert_allclose(loaded.get_latent_representation(adata=query), expected, rtol=1e-6, atol=1e-6)
     del query.obs['donor']
-    with pytest.raises(ValueError, match='donor'):
-        loaded.get_latent_representation(adata=query)
+    np.testing.assert_allclose(loaded.get_latent_representation(adata=query), expected, rtol=1e-6, atol=1e-6)
 
 
 @pytest.mark.parametrize('class_name, kwargs', MODELS)

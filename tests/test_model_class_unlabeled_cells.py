@@ -101,7 +101,7 @@ def test_exact_scvi_with_unknown_cells_raises_naming_unknown():
 
 # ---------------------------------------------------------------------------
 # A missing value (NaN, None, pd.NA) has no label either: it warns, naming 'Unknown' as the fill value, at construction
-# and in queries, and is encoded as 'Unknown' is
+# and in counterfactual queries. Latent queries ignore batch labels.
 # ---------------------------------------------------------------------------
 # One column of each kind of missing value, with labels 'a' and 'b' (or 1 and 2) around it
 MISSING_KINDS = {
@@ -145,18 +145,19 @@ def trained(request):
     return model
 
 
-QUERIES = {
-    'latent': lambda model, query: model.get_latent_representation(query),
-    'counterfactual': lambda model, query: model.get_counterfactuals(query),
-}
+@pytest.mark.parametrize('kind', list(MISSING_KINDS))
+def test_latent_queries_ignore_missing_labels(trained, kind):
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        trained.get_latent_representation(with_missing(kind, seed=1))
+    assert not any('missing values' in str(w.message) for w in record)
 
 
 @pytest.mark.parametrize('kind', list(MISSING_KINDS))
-@pytest.mark.parametrize('query', list(QUERIES))
-def test_missing_query_values_warn(trained, query, kind):
-    if query == 'counterfactual' and not isinstance(trained, piano.model.PIANO):
+def test_counterfactual_queries_warn_about_missing_labels(trained, kind):
+    if not isinstance(trained, piano.model.PIANO):
         pytest.skip('piano.model.SCVI has no get_counterfactuals')
-    assert_warns_missing(lambda: QUERIES[query](trained, with_missing(kind, seed=1)), 'query')
+    assert_warns_missing(lambda: trained.get_counterfactuals(with_missing(kind, seed=1)), 'query')
 
 
 def test_missing_query_cells_are_decoded_as_unknown_cells():
