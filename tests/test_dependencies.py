@@ -70,7 +70,7 @@ def catches_import_errors(handler):
 
 def module_level_imports(path):
     """Top-level names of the modules a file needs at import time: absolute imports outside functions and classes,
-    except those in a try block that catches a failed import (optional, e.g. rapids_singlecell in piano/__main__.py)."""
+    except those in a try block that catches a failed import (optional, e.g. piu_mosso in piano/__main__.py)."""
     with open(os.path.join(REPO_ROOT, path)) as f:
         tree = ast.parse(f.read())
     names = set()
@@ -245,7 +245,7 @@ def torch_requirements():
     project = read_pyproject()['project']
     lines = list(project['dependencies'])
     lines += [line for extra in project['optional-dependencies'].values() for line in extra]
-    for name in ('requirements.txt', 'requirements_lite.txt', 'requirements_rapids.txt'):
+    for name in ('requirements.txt', 'requirements_lite.txt'):
         with open(os.path.join(REPO_ROOT, name)) as f:
             lines += [line.split('#')[0].strip() for line in f]
     return [r for r in (Requirement(line) for line in lines if line and not line.startswith('-')) if r.name == 'torch']
@@ -266,3 +266,25 @@ def test_version_matches_pyproject():
     import piano
 
     assert piano.__version__ == read_pyproject()['project']['version']
+
+
+def test_anntile_loader_is_optional():
+    from packaging.requirements import Requirement
+
+    project = read_pyproject()['project']
+    extras = project['optional-dependencies']
+    assert all(Requirement(line).name != 'anntile' for line in project['dependencies'])
+    tile = next(r for r in map(Requirement, extras['anntile']) if r.name == 'anntile')
+    assert 'torch' in tile.extras and tile.specifier.contains('0.1.1')
+    assert not tile.specifier.contains('0.1.0')
+
+
+def test_all_includes_embedding_and_anntile():
+    from packaging.requirements import Requirement
+
+    project = read_pyproject()['project']
+    extras = project['optional-dependencies']
+    assert all(Requirement(line).name != 'piu-mosso' for line in project['dependencies'])
+    embedding = next(r for r in map(Requirement, extras['embedding']) if r.name == 'piu-mosso')
+    assert embedding.specifier.contains('0.3.0')
+    assert any({'anntile', 'embedding'} <= Requirement(line).extras for line in extras['all'])

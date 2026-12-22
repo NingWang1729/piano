@@ -145,25 +145,47 @@ def run_isolated_cli(code, args=()):
                             capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
 
-def test_cli_rapids_import_preserves_scanpy_neighbors():
+def test_cli_embedding_backend_selection():
     run_isolated_cli("""
         import sys
-        from types import SimpleNamespace
-
+        from unittest.mock import Mock, patch
+        import pytest
         import scanpy as sc
+        from piano import pp, tl
+        from piano.__main__ import embedding_backend
 
         original = sc.pp.neighbors
-        sys.modules['rapids_singlecell'] = SimpleNamespace(pp=SimpleNamespace(neighbors=lambda: None),
-                                                         tl=SimpleNamespace(umap=lambda: None))
-        import piano.__main__
+        pm = Mock()
+        sys.modules['piu_mosso'] = pm
+        assert embedding_backend('scanpy') == (pp.neighbors, tl.umap)
+        assert embedding_backend('auto') == (pm.pp.neighbors, pm.tl.umap)
         assert sc.pp.neighbors is original
+
+        with patch('torch.cuda.is_available', return_value=True):
+            sys.modules['faiss'] = Mock(spec=[])
+            sys.modules['cupy'] = Mock(__spec__=Mock())
+            neighbors, umap = embedding_backend('auto')
+            assert neighbors is pm.pp.neighbors
+            umap('data')
+            pm.tl.umap.assert_called_once_with('data', use_gpu=True)
+
+        sys.modules['piu_mosso'] = None
+        assert embedding_backend('auto') == (pp.neighbors, tl.umap)
+        with pytest.raises(ImportError, match='embedding'):
+            embedding_backend('piu_mosso')
+        with patch('builtins.__import__', side_effect=ModuleNotFoundError(name='faiss')):
+            with pytest.raises(ModuleNotFoundError) as error:
+                embedding_backend('auto')
+            assert error.value.name == 'faiss'
     """)
 
-@pytest.mark.parametrize('backend', ['cpu', 'rapids'])
+@pytest.mark.parametrize('backend', ['cpu', 'piu_mosso', 'scanpy'])
 def test_cli_embedding_backends(tmp_path, backend):
     """Coverage of all four plots. The input counts and CLI output stay in tmp_path."""
     args = cli_args(tmp_path, write_adata(tmp_path), '--plot_unintegrated', '--plot_counterfactual',
                     '--n_top_genes', '-1', '--n_pcs_pca', '5', '--random_seed', '23', '--memory_mode', 'CPU')
+    if backend == 'scanpy':
+        args += ['--embedding_backend', 'scanpy']
     run_isolated_cli("""
         import runpy
         import sys
@@ -184,9 +206,8 @@ def test_cli_embedding_backends(tmp_path, backend):
 
         plots = []
 
-        def neighbors(adata, *, use_rep, n_neighbors, n_pcs, random_state):
+        def neighbors(adata, *, use_rep, n_neighbors, random_state):
             assert n_neighbors == 15 and random_state == 23
-            assert n_pcs == adata.obsm[use_rep].shape[1]
             assert use_rep + '__UMAP' == expected[len(plots)][0]
             adata.uns['neighbors'] = use_rep
             adata.obsp['distances'] = adata.obsp['connectivities'] = np.eye(adata.n_obs)
@@ -206,12 +227,14 @@ def test_cli_embedding_backends(tmp_path, backend):
             plots.append((umap_key, adata.obsm[rep].shape[1]))
 
         piano.pl.plot_umaps = plot
-        sys.modules['rapids_singlecell'] = None
-        if backend == 'rapids':
-            sys.modules['rapids_singlecell'] = SimpleNamespace(pp=SimpleNamespace(neighbors=neighbors),
-                                                             tl=SimpleNamespace(umap=umap))
+        sys.modules['piu_mosso'] = None
+        if backend == 'piu_mosso':
+            sys.modules['piu_mosso'] = SimpleNamespace(pp=SimpleNamespace(neighbors=neighbors),
+                                                      tl=SimpleNamespace(umap=umap))
             piano.pp.neighbors = piano.tl.umap = Mock(side_effect=AssertionError('CPU backend'))
         else:
+            if backend == 'scanpy':
+                sys.modules['piu_mosso'] = Mock()
             piano.pp.neighbors = neighbors
             piano.tl.umap = umap
 
@@ -220,3 +243,20 @@ def test_cli_embedding_backends(tmp_path, backend):
         runpy.run_module('piano.__main__', run_name='__main__')
         assert plots == expected
     """, [backend, *args])
+
+def test_cli_small_embedding():
+    run_isolated_cli("""
+        from unittest.mock import Mock
+        import anndata as ad
+        import numpy as np
+        from piano.__main__ import store_embedding_umap
+
+        adata = ad.AnnData(np.ones((10, 2)))
+        adata.obsm['latent'] = np.ones((10, 3))
+        adata.obsm['X_umap'] = np.ones((10, 2))
+        adata.uns['umap'] = adata.uns['neighbors'] = {}
+        adata.obsp['distances'] = adata.obsp['connectivities'] = np.eye(10)
+        neighbors = Mock()
+        store_embedding_umap(adata, 'latent', neighbors, Mock(), 0)
+        neighbors.assert_called_once_with(adata, n_neighbors=6, use_rep='latent', random_state=0)
+    """)

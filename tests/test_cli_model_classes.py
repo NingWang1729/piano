@@ -61,7 +61,7 @@ from scipy.sparse import csr_matrix
 from piano.core.config import EXACT_SCVI_DEFAULTS, PIANO_DEFAULTS, SCVI_DEFAULTS
 from test_cli_scvi_mode import CLI_ENTRY_POINTS, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli
 from test_cli_scvi_mode import write_adata as write_small_adata
-from test_cli_scvi_mode import without_rapids_env
+from test_cli_scvi_mode import without_piu_mosso_env
 
 # Above 512, PIANO's default batch size, which the PIANO class may check at construction (with drop_last, fewer cells
 # than one batch raise)
@@ -400,11 +400,11 @@ def script_args(configuration, data_paths, outdir):
 @pytest.fixture(scope='module')
 def script_env(tmp_path_factory):
     """
-    CPU_ENV without rapids_singlecell, so the command line uses scanpy's neighbors and UMAP, and with one CPU thread, so
+    CPU_ENV without piu_mosso, so the command line uses scanpy's neighbors and UMAP, and with one CPU thread, so
     that its training is bit-identical to the class runs of this module (see one_cpu_thread).
     """
     one_thread = {'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1', 'MKL_DYNAMIC': 'FALSE'}
-    return {**without_rapids_env(tmp_path_factory.mktemp('env')), **one_thread}
+    return {**without_piu_mosso_env(tmp_path_factory.mktemp('env')), **one_thread}
 
 
 @pytest.fixture(scope='module', autouse=True)

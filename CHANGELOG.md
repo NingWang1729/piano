@@ -5,6 +5,10 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ## Unreleased
 
+- For CLI neighbors and UMAP, replace `[rapids]` with `[embedding]` (piu_mosso). Use
+  `--embedding_backend scanpy` for the original CPU path. The `[all]` extra includes
+  both `[embedding]` and `[anntile]`.
+
 - Multiple inputs now stay separate. Pass a list to the model. The public `ConcatAnnDataset` class has been removed.
 - Latent queries ignore batch labels and covariates. Counterfactual queries still validate decoder inputs.
 - Compatible shuffled AnnTile stores share one training loader. Seeded training order changes for these inputs.

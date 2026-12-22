@@ -46,8 +46,9 @@ jax[cuda12]
 scvi-tools
 scib-metrics==0.5.3
 
-# Optional rapids-singlecell imports
-rapids-singlecell[rapids12]==0.13.1
+# Tiled inputs and CLI embeddings
+anntile[torch]>=0.1.1
+piu-mosso>=0.3.0
 
 # Optional miscellaneous utilities
 cirrocumulus
@@ -60,5 +61,4 @@ umap-learn
 
 # Import PIANO
 # piano-integration
-# piano-integration[rapids]
 piano-integration[all]

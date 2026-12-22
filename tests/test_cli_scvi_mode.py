@@ -80,14 +80,11 @@ def run_cli(entry_point, args, env=CPU_ENV):
                           timeout=600, env=env)
 
 
-def without_rapids_env(tmp_path):
-    """
-    CPU_ENV in which rapids_singlecell cannot be imported, as in an installation without it: python -m piano then uses
-    scanpy's neighbors and UMAP. (With rapids_singlecell installed, it uses its GPU neighbors even without a GPU.)
-    """
-    stub_dir = tmp_path / 'no_rapids'
+def without_piu_mosso_env(tmp_path):
+    """Exercise the minimal CLI install with Scanpy neighbors and PIANO's CPU UMAP."""
+    stub_dir = tmp_path / 'no_piu_mosso'
     stub_dir.mkdir()
-    (stub_dir / 'rapids_singlecell.py').write_text("raise ImportError('rapids_singlecell is hidden by the test')\n")
+    (stub_dir / 'piu_mosso.py').write_text("raise ModuleNotFoundError(name='piu_mosso')\n")
     return {**CPU_ENV, 'PYTHONPATH': os.pathsep.join(filter(None, [str(stub_dir), CPU_ENV.get('PYTHONPATH')]))}
 
 
@@ -204,7 +201,7 @@ def test_scvi_mode_end_to_end(tmp_path, entry_point, exact):
     args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scvi', '--exact', exact, '--memory_mode', 'CPU',
                     '--n_top_genes', '-1', '--n_hidden', '16', '--n_layers', '1', '--latent_size', '4',
                     '--batch_size', '64', '--max_epochs', '2', *compile_args)
-    result = run_cli(entry_point, args, env=without_rapids_env(tmp_path))
+    result = run_cli(entry_point, args, env=without_piu_mosso_env(tmp_path))
     assert result.returncode == 0, result.stderr[-3000:]
     # The outputs of PIANO mode, at the same paths: the saved model and the UMAP of the latent representation
     run_dir = tmp_path / 'outdir/piano/piano_v0.0'
@@ -222,7 +219,7 @@ def test_scvi_mode_without_batch_key_end_to_end(tmp_path, entry_point, exact):
     args = cli_args(tmp_path, write_adata(tmp_path), '--mode', 'scvi', '--exact', exact, '--memory_mode', 'CPU',
                     '--n_hidden', '16', '--n_layers', '1', '--latent_size', '4', '--batch_size', '64',
                     '--max_epochs', '2', '--n_top_genes', '20', *compile_args, batch_key=None)
-    result = run_cli(entry_point, args, env=without_rapids_env(tmp_path))
+    result = run_cli(entry_point, args, env=without_piu_mosso_env(tmp_path))
     assert result.returncode == 0, result.stderr[-3000:]
     run_dir = tmp_path / 'outdir/piano/piano_v0.0'
     model = SCVI.load(str(run_dir / 'model'), accelerator='cpu')

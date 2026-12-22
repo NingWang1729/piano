@@ -39,10 +39,8 @@ classifiers = [
   "Operating System :: OS Independent"
 ]
 [project.optional-dependencies]
-rapids = [
-    "torch>=2.3,<2.8",
-    "rapids-singlecell[rapids12]==0.13.1"
-]
+anntile = ["anntile[torch]>=0.1.1"]
+embedding = ["piu-mosso>=0.3.0"]
 scvi-tools = [
     "torch>=2.3,<2.8",
     "jax[cuda12]",
@@ -73,7 +71,7 @@ misc = [
 loom = [
     "loompy",  # Reads .loom files (piano.utils.io.read_loom)
 ]
-all = ["piano-integration[rapids,scvi-tools,torch,misc,loom]"]
+all = ["piano-integration[anntile,embedding,scvi-tools,torch,misc,loom]"]
 
 # The wheel holds the piano package and its subpackages only
 [tool.setuptools.packages.find]

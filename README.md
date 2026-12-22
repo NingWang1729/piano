@@ -6,20 +6,23 @@ and in silico simulations. PIANO follows the API design used by scvi-tools, whic
 into existing integration pipelines that currently use scvi-tools.
 
 ## Installation
+For AnnData alone, install `piano-integration`. For large datasets or mixed AnnData and AnnTile inputs,
+we recommend `piano-integration[anntile]`. The extra supports CPU and GPU training.
+
 With [uv](https://docs.astral.sh/uv/) (recommended):
 ```bash
 uv venv --python 3.11
 source .venv/bin/activate
-uv pip install "piano-integration[rapids]"  # Or "piano-integration[all]"
+uv pip install "piano-integration[anntile]"
 ```
-The `rapids` extra adds GPU neighbors and UMAP for `python -m piano`, and `all` adds every optional package. Both need
-Linux and an NVIDIA GPU with CUDA 12. On other machines, install `piano-integration` without these two extras.
+For faster CLI plots, install `piano-integration[anntile,embedding]`. The `embedding` extra adds
+piu_mosso for neighbors and UMAP. Use `--embedding_backend scanpy` to keep the Scanpy path.
 
 Or with conda:
 ```bash
 conda create -n piano python=3.11 -y
 conda activate piano
-pip install "piano-integration[rapids]"
+pip install "piano-integration[anntile]"
 ```
 The [Installation](https://github.com/NingWang1729/piano/blob/master/docs/installation.md) page
 lists the extras and shows how to install from source. It also covers the C++ compiler that CPU training needs, and

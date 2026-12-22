@@ -1,5 +1,7 @@
 import argparse
 from contextlib import nullcontext
+from functools import partial
+from importlib.util import find_spec
 import multiprocessing
 import os
 
@@ -29,19 +31,33 @@ from piano.core.devices import cpu_fallback, has_cpu_fallback
 from piano.model._arguments import CONSTRUCTOR_ALIASES, PLAN_KWARGS_ALIASES, TRAINER_KWARGS_ALIASES
 from piano.utils.preprocessing import _check_cli_files_have_genes, _get_cli_genes, _print_cli_gene_selection
 
-def embedding_backend():
-    """Choose the CLI's embedding functions without changing Scanpy."""
-    try:
-        import rapids_singlecell as rsc
-        backend = rsc.pp.neighbors, rsc.tl.umap
-    except Exception:
-        print('Warning: Unable to use rapids singlecell in this environment', flush=True)
-        # PIANO's CPU UMAP avoids umap-learn's ARPACK crash on connected components of about 1.66M to 2M cells.
+def embedding_backend(name):
+    """Choose neighbors and layout once per CLI run, leaving the Python API unchanged."""
+    if name == 'scanpy':
         return pp.neighbors, tl.umap
-    print('Using rapids singlecell to speed up neighbors and umap', flush=True)
-    return backend
+    try:
+        import piu_mosso as pm
+    except ModuleNotFoundError as error:
+        if error.name != 'piu_mosso':
+            raise
+        if name == 'piu_mosso':
+            raise ImportError('Install piano-integration[embedding] to use piu_mosso') from error
+        return pp.neighbors, tl.umap
 
-compute_neighbors, compute_umap = embedding_backend()
+    neighbors, umap = pm.pp.neighbors, pm.tl.umap
+    if torch.cuda.is_available():
+        import faiss
+
+        # The standard FAISS wheel runs on CPU. CuPy can still accelerate the layout.
+        if hasattr(faiss, 'StandardGpuResources') and faiss.get_num_gpus() > 0:
+            neighbors = partial(neighbors, use_gpu=True)
+        if find_spec('cupy') is not None:
+            import cupy
+
+            if cupy.is_available():
+                umap = partial(umap, use_gpu=True)
+    return neighbors, umap
+
 np.set_printoptions(precision=3, suppress=True)
 torch.set_printoptions(precision=3, sci_mode=False)
 sc.settings.n_jobs = -1
@@ -276,9 +292,9 @@ def get_usable_memory_mode(memory_mode):
 
 def store_embedding_umap(adata, rep_key, neighbors, umap, random_state):
     """Store the representation's UMAP in adata.obsm, removing temporary graph entries from adata."""
-    n_neighbors = 15  # Scanpy's default neighborhood size
-    neighbors(adata, n_neighbors=n_neighbors, n_pcs=adata.obsm[rep_key].shape[1], use_rep=rep_key,
-              random_state=random_state)
+    # Scanpy shrinks the neighborhood for small cohorts. piu_mosso needs that size explicitly.
+    n_neighbors = 15 if adata.n_obs >= 15 else 1 + adata.n_obs // 2
+    neighbors(adata, n_neighbors=n_neighbors, use_rep=rep_key, random_state=random_state)
     umap(adata, random_state=random_state)
     umap_key = f'{rep_key}__UMAP'
     adata.obsm[umap_key] = adata.obsm.pop('X_umap')
@@ -295,6 +311,7 @@ def main(args):
     # The command line prints piano's notes (compilation, training start, early stopping, saved files), which the
     # model classes keep quiet by default
     _set_print_notes(True)
+    compute_neighbors, compute_umap = embedding_backend(args.embedding_backend)
 
     # scib_metrics (an optional extra, built on JAX) is slow to import, so load it only when benchmarking;
     # import it before anything else so that a missing package fails at startup, not after training
@@ -512,6 +529,8 @@ if __name__ == '__main__':
     parser.add_argument("--umap_labels", nargs='*', type=str, required=True, help="Colors for UMAPs: the obs columns to color them by")
 
     # Pipeline parameters
+    parser.add_argument('--embedding_backend', choices=['auto', 'scanpy', 'piu_mosso'], default='auto',
+                        help='Neighbors and UMAP for CLI plots. Auto uses piu_mosso when installed, otherwise Scanpy.')
     parser.add_argument('--plot_unintegrated', action='store_true', help="Plot UMAPs of PCA of unintegrated gene expression")
     parser.add_argument('--plot_counterfactual', action='store_true', help="Plot UMAPs of PCA of counterfactual (batch-corrected) gene expression")
     parser.add_argument('--n_pcs_pca', type=int, default=50, help="Number of PCs to use for PCA")
