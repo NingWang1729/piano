@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from piano._warnings import warn
-from piano.core.adata_checks import is_indexed_source, warn_missing_categorical_values
+from piano.core.adata_checks import is_indexed_source, query_obs, warn_missing_categorical_values
 from piano.core.config import canonical_memory_mode, is_integer
 from piano.core.devices import MEMORY_MODE_FALLBACK_WARNING, available_memory_mode, is_auto, loader_num_workers
 from piano.core.model_factory import model_implementation
@@ -66,14 +66,18 @@ def inference_memory_mode(memory_mode, config):
     return available_memory_mode(canonical_memory_mode(memory_mode), MEMORY_MODE_FALLBACK_WARNING)
 
 
-def query_dataset(adata, memory_mode, config, encodings):
+def query_dataset(adata, memory_mode, config, encodings, rows=None):
     """
     The dataset over query adata (already checked with check_query_adata) in memory_mode, with the training genes in
     their order. Warns about categorical covariate columns with missing values, and if adata has other genes than the
     training genes or another order (only the training genes are used).
     """
-    warn_missing_categorical_values(adata, 'query', config)
     if memory_mode != 'backed' and not is_indexed_source(adata):
+        if rows is not None:
+            # Slice before the in-memory dataset copies counts. Reset the selection
+            # because positions in the new view already follow the requested order.
+            adata = adata[rows, :]
+            rows = None
         var_names = pd.Index(encodings.var_names)
         if config.data.layer is not None:
             # The datasets read counts from X: an AnnData whose X is the query's layer, not copied (the datasets copy
@@ -83,7 +87,9 @@ def query_dataset(adata, memory_mode, config, encodings):
             # The datasets copy X, so a view with the training genes is enough
             warn(GENE_SUBSET_WARNING)
             adata = adata[:, var_names]
-    return make_dataset(adata, memory_mode, config, encodings, None)
+    dataset = make_dataset(adata, memory_mode, config, encodings, None, rows)
+    warn_missing_categorical_values(dataset, 'query', config)
+    return dataset
 
 
 def _inference_num_workers(num_workers, memory_mode, device):
@@ -156,9 +162,9 @@ def wrap_scalar_index(indices):
         raise TypeError("pass a boolean mask with one entry per observation")
     return rows, True
 
-def cell_positions(parts, indices):
+def cell_positions(parts, indices, memory_mode):
     """Resolve positions, a mask, or exact observation names in input order."""
-    n_cells = sum(map(len, parts))
+    n_cells = sum(part.n_obs for part in parts)
     values = np.asarray(indices)
     if values.ndim != 1:
         raise ValueError("indices must be one-dimensional")
@@ -178,7 +184,9 @@ def cell_positions(parts, indices):
     names = np.asarray(indices, dtype=object)
     if not all(isinstance(name, str) for name in names):
         raise TypeError("indices must contain positions, observation names, or a boolean mask")
-    index = parts[0].obs.index.append([part.obs.index for part in parts[1:]])
+    # Backed H5AD readers reopen the file, so names must follow the same stored rows.
+    indexes = [query_obs(part, memory_mode).index for part in parts]
+    index = indexes[0].append(indexes[1:])
     unique = ~index.duplicated(keep=False)
     if index[~unique].isin(names).any():
         raise ValueError("ambiguous observation name, use positions or a boolean mask")
@@ -201,7 +209,9 @@ def prediction_batches(parts, batch_size, memory_mode, config, device, traversal
         source = getattr(parts[0], "source", None) if len(parts) == 1 else None
         preferred = getattr(getattr(source, 'X', None), 'preferred_read_order', None)
         if traversal == 'auto' and not config.model.exact and len(rows) > batch_size and callable(preferred):
-            order = np.asarray(preferred(rows))
+            # A selected dataset indexes its own metadata, while the store plans reads by source row.
+            original = parts[0].source_rows
+            order = np.asarray(preferred(rows if original is None else original[rows]))
             # The reader can group nearby cells to reuse decoded blocks. Require a
             # permutation of request slots so repeated cells still get separate outputs
             # and no uninitialized slot survives the scatter back to request order.

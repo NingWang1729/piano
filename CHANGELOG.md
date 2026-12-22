@@ -6,7 +6,11 @@ All notable changes to PIANO are listed here, newest first, in the style of
 ## Unreleased
 
 - Mix .anntile and AnnData files in the CLI and in joint highly variable gene selection.
+  Backed CLI runs require AnnTile for every input used.
   Use `--train_only` to save the model without computing embeddings or plots.
+
+- Counterfactual queries validate covariate values only for selected cells.
+  Backed H5AD queries resolve cell names from the file.
 
 - For CLI neighbors and UMAP, replace `[rapids]` with `[embedding]` (piu_mosso). Use
   `--embedding_backend scanpy` for the original CPU path. The `[all]` extra includes

@@ -28,6 +28,7 @@ import pandas as pd
 import torch
 
 from piano.core.adata_checks import check_adata_memory_mode, class_sizes, is_indexed_source
+from piano.core.multi_source import source_rows
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import (
@@ -168,7 +169,7 @@ class _IndexedDataset(AnnDataset):
 
     stored_counts_dtype = torch.int16  # counts_to_tensor preserves the bits of uint16 counts
 
-    def __init__(self, source, genes, **settings):
+    def __init__(self, source, genes, rows=None, **settings):
         self.source = source
         # Map model genes to positions in this view once. A missing label maps to -1,
         # which a reader could otherwise interpret as the last gene.
@@ -176,13 +177,19 @@ class _IndexedDataset(AnnDataset):
         if (self.columns < 0).any():
             missing = np.asarray(genes)[self.columns < 0]
             raise ValueError(f"Source is missing {len(missing)} training genes, e.g. {list(missing[:5])}")
-        self._initialize_cells(source.obs, **settings)
+        self.source_rows = rows
+        self._initialize_cells(source.obs if rows is None else source.obs.iloc[rows], **settings)
 
     def stored_batch(self, index):
         # The reader takes a vector of CPU positions, even for one cell. Keep a
         # one-row matrix through conversion and remove that axis only for a scalar index.
         rows = torch.as_tensor(index).cpu()
-        counts = self.source.X.read(np.atleast_1d(rows.numpy()), self.columns).toarray()
+        cells = np.atleast_1d(rows.numpy())
+        if self.source_rows is not None:
+            # Covariates were selected at construction. Translate only the count
+            # lookup back to the source view, leaving the covariate index local.
+            cells = self.source_rows[cells]
+        counts = self.source.X.read(cells, self.columns).toarray()
         if counts.dtype != np.uint16:
             raise TypeError(f"X.read returned {counts.dtype} counts, expected uint16")
         tensor = counts_to_tensor(counts).to(self.aug_data.device)
@@ -192,7 +199,7 @@ def has_indexed_sources(parts):
     """Whether any source provides indexed count reads."""
     return any(isinstance(part, _IndexedDataset) for part in parts)
 
-def make_dataset(adata, memory_mode, config, encodings, stratify_column):
+def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=None):
     """
     Return the dataset over adata in memory_mode, encoded with encodings.
 
@@ -212,7 +219,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
         stratify_column=stratify_column,
     )
     if is_indexed_source(adata):
-        return _IndexedDataset(adata, encodings.var_names, **dataset_kwargs)
+        return _IndexedDataset(adata, encodings.var_names, rows, **dataset_kwargs)
     match memory_mode:
         case 'GPU' | 'CPU':
             return AnnDataset(adata, notes=notes, **dataset_kwargs)
@@ -224,7 +231,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column):
                 sparse_continuous_covariates_dict=encodings.sparse, notes=notes, **dataset_kwargs,
             )
         case 'backed':
-            dataset = BackedAnnDataset(adata, **dataset_kwargs)
+            dataset = BackedAnnDataset(adata, source_rows=rows, **dataset_kwargs)
             dataset.set_var_subset(pd.Index(encodings.var_names))
             return dataset
     raise NotImplementedError('Only GPU, SparseGPU, SparseCPU, CPU, and backed modes are supported')
@@ -283,6 +290,30 @@ class TrainingData:
             return self.cached_datasets
         self.check_memory_mode(memory_mode)
         return self._build_datasets(memory_mode, config, encodings)
+
+    def selected_datasets(self, rows, memory_mode, config, encodings):
+        """Prepare requested cells only, returning their positions in the temporary datasets."""
+        if self.cached_datasets is not None and memory_mode == self.training_memory_mode:
+            return self.cached_datasets, rows
+        self.check_memory_mode(memory_mode)
+        boundaries = np.cumsum([0, *(a.n_obs for a in self.adatas)])
+        parts = []
+        # Each temporary dataset groups requests from one source. For sources A and B,
+        # a request [B0, A1, A1] builds [A1, A1, B0]. Reading slots [2, 0, 1] restores
+        # the request order and keeps both occurrences available for independent draws.
+        positions = np.empty_like(rows)
+        offset = 0
+        for i, where, local in source_rows(rows, boundaries):
+            # Each occurrence gets its own slot. The loader restores interleaved requests.
+            positions[where] = offset + np.arange(len(local))
+            source = self.adatas[i]
+            if memory_mode != 'backed' and not is_indexed_source(source):
+                source = source[local, :]
+                local = None
+            part = make_dataset(source, memory_mode, config, encodings, None, local)
+            parts.append(part)
+            offset += len(part)
+        return parts, positions
 
     def _build_datasets(self, memory_mode, config, encodings):
         """Prepare each source once, preserving input order for training and prediction."""

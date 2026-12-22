@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 
 from piano.core.adata_checks import (
-    categorical_argument, check_query_adata, format_unseen_values, query_obs, unseen_categorical_values,
+    categorical_argument, check_query_adata, format_unseen_values, unseen_categorical_values,
     unseen_sparse_categories, warn_unseen_categorical_values,
     warn_unseen_sparse_categories,
 )
@@ -207,7 +207,7 @@ def _replaced_columns(covariates, marginal_columns):
 # ---------------------------------------------------------------------------
 # Checks of a query AnnData, before its dataset is built
 # ---------------------------------------------------------------------------
-def validate_counterfactual_query(adata, covariates, memory_mode, config, encodings):
+def validate_counterfactual_query(adata, covariates, memory_mode, config, encodings, rows=None):
     """
     Raise if query adata cannot be decoded in memory_mode with covariates, then warn about values covariates replaces.
 
@@ -216,9 +216,9 @@ def validate_counterfactual_query(adata, covariates, memory_mode, config, encodi
     covariates replaces is not used, and gets a warning instead. Each column warns once. All checks run before any
     warning, and before the query dataset is built (for example, copied to the GPU).
     """
-    check_query_adata(adata, config, pd.Index(encodings.var_names), memory_mode)
-    unseen_sparse = unseen_sparse_categories(adata, config, encodings)
-    unseen_categorical = unseen_categorical_values(query_obs(adata, memory_mode), config, encodings)
+    obs = check_query_adata(adata, config, pd.Index(encodings.var_names), memory_mode, rows)
+    unseen_sparse = unseen_sparse_categories(obs, config, encodings)
+    unseen_categorical = unseen_categorical_values(obs, config, encodings)
     check_unseen_values_not_used(unseen_categorical, unseen_sparse, covariates, config)
     warn_unseen_sparse_categories(
         unseen_sparse,

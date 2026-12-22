@@ -624,3 +624,15 @@ def test_predict_uneven_stream():
     batches = iter(values.split([1, 2, 5, 3]))
     actual = predict_in_batches(batches, 'cpu', lambda batch: batch.numpy())
     np.testing.assert_array_equal(actual, values.numpy())
+
+@pytest.mark.parametrize('order', [None, np.array([2, 0, 1])])
+def test_known_prediction_count(order):
+    from piano.core.loaders import map_ordered
+
+    values = np.arange(4)[:, None]
+    for size in (2, 4):
+        with pytest.raises(ValueError, match='row'):
+            map_ordered([values[:1], values[1:size]], lambda x: x, n_cells=3, order=order)
+    actual = map_ordered([values[:2], values[2:3]], lambda x: x, n_cells=3, order=order)
+    expected = values[:3] if order is None else values[np.argsort(order)]
+    np.testing.assert_array_equal(actual, expected)

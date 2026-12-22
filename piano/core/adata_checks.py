@@ -58,9 +58,7 @@ def check_training_adatas(adatas, config, extra_checks):
     for index, adata in enumerate(adatas):
         _check_adata(adata, index, data.memory_mode, data.layer)
     for index, adata in enumerate(adatas):
-        _check_categorical_covariates(adata, index, config)
-        _check_continuous_covariates(adata, index, data.continuous_covariate_keys)
-        _check_sparse_continuous_covariates(adata, index, data.sparse_continuous_covariate_keys)
+        _validate_covariates(adata, adata.obs, index, config)
     _check_categorical_covariates_have_labels(adatas, config)
     for check in extra_checks:
         check(adatas, config)
@@ -226,14 +224,22 @@ def _check_count_values(counts, index, layer):
         )
 
 
-def _check_obs_has_column(adata, index, column, argument):
+def _validate_covariates(adata, obs, index, config):
+    """Check the metadata that the dataset will encode, including column types on empty selections."""
+    _check_categorical_covariates(obs, index, config)
+    _check_continuous_covariates(obs, index, config.data.continuous_covariate_keys)
+    if config.data.sparse_continuous_covariate_keys and is_indexed_source(adata):
+        raise NotImplementedError("Indexed sources do not yet support sparse_continuous_covariate_keys")
+    _check_sparse_continuous_covariates(obs, index, config.data.sparse_continuous_covariate_keys)
+
+def _check_obs_has_column(obs, index, column, argument):
     """
     Raise an error if adata.obs has no column named column, which the argument names.
 
     Without this check a missing column fails later with a bare KeyError from pandas, naming neither the AnnData nor
     the argument.
     """
-    if column not in adata.obs.columns:
+    if column not in obs.columns:
         raise ValueError(
             f"adata {index}.obs has no column '{column}', which {argument} names: add the column or remove it from {argument}"
         )
@@ -242,7 +248,7 @@ def _check_obs_has_column(adata, index, column, argument):
 # ---------------------------------------------------------------------------
 # Categorical covariates
 # ---------------------------------------------------------------------------
-def _check_categorical_covariates(adata, index, config):
+def _check_categorical_covariates(obs, index, config):
     """
     Raise an error if a categorical covariate column of config is missing from adata.obs or mixes kinds of values, and
     warn about columns that mix int and float values or whose float values are not whole numbers.
@@ -253,8 +259,8 @@ def _check_categorical_covariates(adata, index, config):
     the encoding drops it) do not count as a kind, so [1, 2, 'Unknown'] is accepted.
     """
     for column in config.categorical_covariate_keys:
-        _check_obs_has_column(adata, index, column, 'categorical_covariate_keys')
-        values = adata.obs[column]
+        _check_obs_has_column(obs, index, column, 'categorical_covariate_keys')
+        values = obs[column]
         value_types = _get_categorical_covariate_value_types(values)
         _check_categorical_covariate_kinds(value_types, index, column)
         _warn_mixed_int_float_categorical_covariate(value_types, index, column)
@@ -407,15 +413,15 @@ def _warn_non_whole_float_categorical_covariate(values, index, column):
 # ---------------------------------------------------------------------------
 # Continuous and sparse continuous covariates
 # ---------------------------------------------------------------------------
-def _check_continuous_covariates(adata, index, continuous_covariate_keys):
+def _check_continuous_covariates(obs, index, continuous_covariate_keys):
     """
     Raise an error if a continuous covariate column of adata.obs cannot be used by the model.
 
     Sparse continuous covariates are a separate covariate type and are not checked here.
     """
     for column in continuous_covariate_keys:
-        _check_obs_has_column(adata, index, column, 'continuous_covariate_keys')
-        values = adata.obs[column]
+        _check_obs_has_column(obs, index, column, 'continuous_covariate_keys')
+        values = obs[column]
         _check_continuous_covariate_dtype(values, index, column)
         _check_continuous_covariate_values(values, index, column)
 
@@ -463,7 +469,7 @@ def _check_continuous_covariate_values(values, index, column):
         )
 
 
-def _check_sparse_continuous_covariates(adata, index, sparse_continuous_covariate_keys):
+def _check_sparse_continuous_covariates(obs, index, sparse_continuous_covariate_keys):
     """
     Raise an error if a sparse continuous covariate pair (category column, value column) of adata.obs cannot be used
     by the model.
@@ -472,15 +478,13 @@ def _check_sparse_continuous_covariates(adata, index, sparse_continuous_covariat
     nullable included) that are finite in every cell, whatever its category. The category column may hold any labels:
     its values (NaN or unseen categories) are not checked here; they are handled separately.
     """
-    if sparse_continuous_covariate_keys and is_indexed_source(adata):
-        raise NotImplementedError("Indexed sources do not yet support sparse_continuous_covariate_keys")
     for category_column, value_column in sparse_continuous_covariate_keys:
-        _check_obs_has_column(adata, index, category_column, 'sparse_continuous_covariate_keys')
-        _check_obs_has_column(adata, index, value_column, 'sparse_continuous_covariate_keys')
+        _check_obs_has_column(obs, index, category_column, 'sparse_continuous_covariate_keys')
+        _check_obs_has_column(obs, index, value_column, 'sparse_continuous_covariate_keys')
         # The values are used as float32 like continuous covariates, so they share the dtype and the NaN and infinity
         # checks, dtype first as for continuous covariates. The value column cannot become a categorical covariate, so
         # the dtype error does not suggest it
-        values = adata.obs[value_column]
+        values = obs[value_column]
         _check_continuous_covariate_dtype(values, index, value_column, categorical_alternative=False)
         _check_continuous_covariate_values(values, index, value_column)
 
@@ -562,7 +566,7 @@ def check_same_genes_as_model(adata, var_names, index):
 # ---------------------------------------------------------------------------
 def _check_stratify_column(adata, index, column):
     """Raise an error if the stratify column of adata.obs cannot give every cell a class label."""
-    _check_obs_has_column(adata, index, column, 'stratify_column')
+    _check_obs_has_column(adata.obs, index, column, 'stratify_column')
     # Missing labels can break sorting or silently receive their own sampling quota.
     n_nan = int(adata.obs[column].isna().sum())
     if n_nan > 0:
@@ -674,11 +678,11 @@ def _describe_train_size(train_size):
 # ---------------------------------------------------------------------------
 # Query AnnDatas, and AnnDatas given to a loaded model
 # ---------------------------------------------------------------------------
-def check_query_adata(adata, config, var_names, memory_mode):
+def check_query_adata(adata, config, var_names, memory_mode, rows=None):
     """
     Check a query adata for a model trained on the genes var_names with the same checks as training data, for
     memory_mode (already resolved), before any dataset is built or any state changes. Warns as the training checks do
-    about a categorical covariate's values, naming the query.
+    about a categorical covariate's values, naming the query. Return the checked observation table.
     """
     layer = config.data.layer
     # First: a backed query cannot read the layer, whatever adata is
@@ -687,11 +691,13 @@ def check_query_adata(adata, config, var_names, memory_mode):
     # The query must have every training gene, checked here so the message is the same in every memory mode
     # (backed's BackedAnnDataset.set_var_subset stays as a fallback for the dataset used on its own)
     _check_query_has_model_genes(adata, var_names)
-    _check_categorical_covariates(adata, 'query', config)
-    _check_continuous_covariates(adata, 'query', config.data.continuous_covariate_keys)
-    # Every cell, also those whose category was not seen in training, so one rule covers training and query data
-    # (how unseen categories are treated is a separate question)
-    _check_sparse_continuous_covariates(adata, 'query', config.data.sparse_continuous_covariate_keys)
+    # Backed datasets reopen the file. Validate the same values even after edits to adata.obs.
+    reads_covariates = config.categorical_covariate_keys or config.data.continuous_covariate_keys
+    obs = query_obs(adata, memory_mode) if reads_covariates else adata.obs
+    if rows is not None:
+        obs = obs.iloc[rows]
+    _validate_covariates(adata, obs, 'query', config)
+    return obs
 
 
 def query_obs(adata, memory_mode):
@@ -787,7 +793,7 @@ def unseen_categorical_values(obs, config, encodings):
     return unseen
 
 
-def unseen_sparse_categories(adata, config, encodings):
+def unseen_sparse_categories(obs, config, encodings):
     """
     Return {category column: {unseen value: number of cells}} for the sparse continuous covariate category columns
     of adata.obs that have values not seen in training (encodings.sparse), which the SparseCPU dataset encodes as
@@ -798,9 +804,9 @@ def unseen_sparse_categories(adata, config, encodings):
     unseen = {}
     for (category_column, _) in config.data.sparse_continuous_covariate_keys:
         # This runs before the query dataset is built, so it raises the query checks' missing-column error itself
-        _check_obs_has_column(adata, 'query', category_column, 'sparse_continuous_covariate_keys')
+        _check_obs_has_column(obs, 'query', category_column, 'sparse_continuous_covariate_keys')
         _, encoding_dict = encodings.sparse[category_column]
-        unseen_values = get_unseen_values(adata.obs[category_column], list(encoding_dict))
+        unseen_values = get_unseen_values(obs[category_column], list(encoding_dict))
         if unseen_values:
             unseen[category_column] = unseen_values
     return unseen

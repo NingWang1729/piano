@@ -252,7 +252,7 @@ def test_encodings_find_unseen_query_values():
     config = make_config(**SPARSE)
     query = make_adata(batch=['a', 'd', 'd', 'b', 'a', 'a', 'a', 'a'], drug=[1, 1, 4, 1, 1, 1, 1, 1])
     assert unseen_categorical_values(query.obs, config, encodings) == {'batch': {'d': 2}}
-    assert unseen_sparse_categories(query, config, encodings) == {'drug': {4: 1}}
+    assert unseen_sparse_categories(query.obs, config, encodings) == {'drug': {4: 1}}
 
 
 # ---------------------------------------------------------------------------

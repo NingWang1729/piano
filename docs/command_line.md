@@ -150,6 +150,11 @@ The validation file defaults to the first training input. With `--train_only`, t
 model and skips the validation file, inference, and plots. Training-time validation still follows
 the model settings. Omit plotting, benchmarking, and integrated data export flags in this mode.
 
+The CLI supports `--memory_mode backed` only when every training input and the
+validation file are `.anntile` stores. With `--train_only`, the validation file is ignored.
+For mixed H5AD and AnnTile inputs, use `CPU` or `SparseCPU` to train from host memory.
+The Python API still accepts backed AnnData objects.
+
 AnnTile inputs use backed counts during gene selection. Training uses the requested memory mode.
 Ordinary latent plots use embeddings. Budget RAM for all validation genes with `--plot_unintegrated`
 (normalization precedes gene selection), dense predictions with `--plot_counterfactual`, and
@@ -173,7 +178,7 @@ flags, which are a usage error in scVI mode when given away from their defaults.
 | `--mode` | 'piano' or 'scvi' | both |
 | `--exact` | train bit-identically to scvi-tools (`True`/`False`) | scVI |
 | `--random_seed` | the random seed | both |
-| `--memory_mode` | where the training data are held: 'GPU', 'SparseGPU', 'CPU' or 'SparseCPU' | both |
+| `--memory_mode` | where the training data are held: 'GPU', 'SparseGPU', 'CPU', 'SparseCPU', or 'backed' (AnnTile inputs only) | both |
 | `--num_workers` | DataLoader worker processes: 'auto' (the default) or a number; see [DataLoader workers](usage.md#dataloader-workers) | both |
 | `--deterministic` | use torch's deterministic algorithms (`True`/`False`) | both |
 | `--compile_model` | compile the training step with torch.compile (`True`/`False`) | both |

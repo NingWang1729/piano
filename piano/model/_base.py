@@ -588,8 +588,9 @@ class _BaseModel:
                                             continuous_covariate_keys=(), sparse_continuous_covariate_keys=())
             check_query_adata(adata, config, pd.Index(encodings.var_names), memory_mode)
         indices, scalar = wrap_scalar_index(indices)
+        rows = self._prediction_rows(adata, indices, memory_mode)
         batches = self._inference_loader(adata, batch_size, memory_mode, config, traversal,
-                                         config.model.latent_size, indices)
+                                         config.model.latent_size, rows)
         with batches as loader, inference_settings(config):
             latent = self.module.get_latent_representation(loader, mc_samples=mc_samples)
         return latent[0] if scalar else latent
@@ -610,7 +611,13 @@ class _BaseModel:
         """Return the model's settings with this call's output settings, print_notes read from the notes switch now."""
         return self._model_state.config.replace(**_model_class_output())
 
-    def _inference_loader(self, adata, batch_size, memory_mode, config, traversal, width, indices=None):
+    def _prediction_rows(self, adata, indices, memory_mode):
+        """Resolve the request once so decoder checks and the loader see the same cells."""
+        if indices is None:
+            return None
+        return cell_positions(self._training_data.adatas if adata is None else [adata], indices, memory_mode)
+
+    def _inference_loader(self, adata, batch_size, memory_mode, config, traversal, width, rows):
         """Read a validated query or reuse the training dataset when its memory mode matches."""
         traversal = canonical_traversal(traversal)
         # Exact scVI matches scvi-tools' 128 cells per batch because the batch size can change floating-point results.
@@ -618,17 +625,19 @@ class _BaseModel:
             batch_size = model_implementation(config.model).inference_batch_size
         encodings = self._model_state.encodings
         data = self._training_data
+        if rows is not None and not len(rows):
+            return prediction_batches(None, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
         if adata is None:
-            datasets = data.inference_datasets(memory_mode, config, encodings)
-        elif indices is not None and memory_mode != "backed" and not is_indexed_source(adata):
-            rows = cell_positions([adata], indices)
-            if not len(rows):
-                return prediction_batches(None, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
-            datasets = [query_dataset(adata[rows, :], memory_mode, config, encodings)]
-            indices = None
+            if rows is None:
+                datasets = data.inference_datasets(memory_mode, config, encodings)
+            else:
+                datasets, rows = data.selected_datasets(rows, memory_mode, config, encodings)
         else:
-            datasets = [query_dataset(adata, memory_mode, config, encodings)]
-        rows = None if indices is None else cell_positions(datasets, indices)
+            datasets = [query_dataset(adata, memory_mode, config, encodings, rows)]
+            if rows is not None:
+                # The query dataset already contains the selected cells. Use its local
+                # positions so a request like [8, 2, 8] becomes three distinct slots [0, 1, 2].
+                rows = np.arange(len(rows))
         return prediction_batches(datasets, int(batch_size), memory_mode, config, self.device, traversal, width, rows)
 
     def load_weights(self, path, accelerator='auto', device='auto'):

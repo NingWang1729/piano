@@ -284,6 +284,11 @@ random state.
 - Before training, the inference methods work from the initial weights.
 
 `piano.model.PIANO`'s `get_counterfactuals()` gives each cell's expected counts, decoded with other covariate values.
+With `indices`, the query still needs all required columns. PIANO checks covariate values
+only for selected cells. Omit `indices` to check the entire query. For backed H5AD,
+cell names and covariate values come from the file. Editing the in-memory annotations alone does not
+change the values used by the reader.
+
 Its `covariates` argument says which values:
 
 - `covariates='marginal'`, the default, gives batch-corrected counts. It averages each categorical covariate over its

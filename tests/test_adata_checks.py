@@ -560,7 +560,7 @@ def test_unseen_sparse_categories_counts_unseen_categories():
     config = make_config(**SPARSE)
     encodings = make_encodings([make_adata()], config)
     query = make_adata(drug=['C', 'C'] + ['A', 'B'] * 5)
-    assert adata_checks.unseen_sparse_categories(query, config, encodings) == {'drug': {'C': 2}}
+    assert adata_checks.unseen_sparse_categories(query.obs, config, encodings) == {'drug': {'C': 2}}
 
 
 def test_unseen_sparse_categories_refuses_a_missing_category_column():
@@ -569,7 +569,7 @@ def test_unseen_sparse_categories_refuses_a_missing_category_column():
     message = ("adata query.obs has no column 'drug', which sparse_continuous_covariate_keys names: add the column or "
                "remove it from sparse_continuous_covariate_keys")
     with pytest.raises(ValueError, match=re.escape(message)):
-        adata_checks.unseen_sparse_categories(without_column(make_adata(), 'drug'), config, encodings)
+        adata_checks.unseen_sparse_categories(without_column(make_adata(), 'drug').obs, config, encodings)
 
 
 # ---------------------------------------------------------------------------

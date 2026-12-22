@@ -24,7 +24,7 @@ import torch
 from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
 
 from piano._warnings import warn
-from piano.core.multi_source import MultiSourceLoader
+from piano.core.multi_source import MultiSourceLoader, source_rows
 from piano.core.training_data import has_indexed_sources
 from piano.utils.data import StoredBatch, TensorBatchSampler, loader_dataset, read_stored_counts
 
@@ -64,14 +64,11 @@ class _IndexedBatches:
 
         # Resolve all source boundaries together, without synchronizing the GPU for each source.
         positions = rows.cpu().numpy()
-        sources = np.searchsorted(self.starts[1:], positions, side='right')
-        if np.all(sources == sources[0]) and not self.mixed:
-            i = sources[0]
-            return self.readers[i][rows - int(self.starts[i])]
         batches, destinations = [], []
-        for i in np.unique(sources):
-            dest = np.flatnonzero(sources == i)
-            local = torch.from_numpy(positions[dest] - self.starts[i]).to(rows.device, non_blocking=True)
+        for i, dest, local in source_rows(positions, self.starts):
+            if len(dest) == len(positions) and not self.mixed:
+                return self.readers[i][rows - int(self.starts[i])]
+            local = torch.from_numpy(local).to(rows.device, non_blocking=True)
             batches.append(self.readers[i][local])
             destinations.append(dest)
         # Each source returns a contiguous group. For example, reading A, B, A as
@@ -197,12 +194,15 @@ class PredictionBatches:
 
 def map_ordered(dataloader, predict, *, n_cells=None, out=None, order=None):
     """Copy each prediction before advancing. Grow only for iterators with unknown output size."""
+    expected = len(out) if out is not None else n_cells
     result = out
     used = 0
     for batch in dataloader:
         values = predict(batch)
         end = used + len(values)
-        if out is not None and (end > len(out) or values.shape[1:] != out.shape[1:] or values.dtype != out.dtype):
+        if expected is not None and end > expected:
+            raise ValueError(f"Expected {expected} prediction rows, received at least {end}")
+        if out is not None and (values.shape[1:] != out.shape[1:] or values.dtype != out.dtype):
             raise ValueError("prediction does not fit its destination")
         if result is None:
             capacity = end if n_cells is None else n_cells
@@ -219,8 +219,9 @@ def map_ordered(dataloader, predict, *, n_cells=None, out=None, order=None):
         used = end
     if result is None:
         raise ValueError("dataloader yielded 0 batches. Supply a dataloader that yields at least one batch.")
-    if out is not None and used != len(out):
-        raise ValueError("loader did not fill its destination")
+    # A short reordered stream can leave gaps anywhere, including before the last write.
+    if expected is not None and used != expected:
+        raise ValueError(f"Expected {expected} prediction rows, received {used}")
     if used != len(result):
         result.resize((used, *result.shape[1:]))
     return result
