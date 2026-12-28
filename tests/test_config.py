@@ -170,7 +170,7 @@ def test_sparse_pair_category_column_may_be_a_categorical_covariate():
 BOOL_SETTINGS = {
     'exact': (), 'adversarial': (None,), 'early_stopping': (), 'compile_model': (None,), 'deterministic': (None,),
     'print_epoch_lines': (), 'show_minibatch_progress': (), 'print_notes': (), 'copy_adata': (), 'shuffle': (),
-    'drop_last': (),
+    'drop_last': (), 'layer_norm': (),
 }
 
 
@@ -573,4 +573,4 @@ def test_scvi_fixed_settings_default_to_scvi_modes_values():
         if group_field.name in SCVI_MODE_FIXED_SETTINGS
     }
     assert field_defaults == {'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'decoder_dropout_rate': 0.0,
-                              'count_thinning': None, 'input_dropout_rate': 0.0}
+                              'count_thinning': None, 'input_dropout_rate': 0.0, 'layer_norm': False}

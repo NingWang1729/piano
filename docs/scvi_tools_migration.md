@@ -142,7 +142,7 @@ In the table, “raises” means `NotImplementedError` unless specified otherwis
 | `n_hidden`, `n_latent`, `n_layers`, `dropout_rate` | yes | the same |
 | `dispersion` | 'gene' (default) or 'gene-batch'; 'gene-label' and 'gene-cell' raise | `ValueError` (use `piano.model.SCVI`) |
 | `gene_likelihood` | 'zinb' (default) or 'nb', in any case; 'poisson' and 'normal' raise | the same, with 'nb' the default |
-| PIANO's own keywords | `exact`, `copy_adata`, `batchnorm_eps`, `batchnorm_momentum`, `epsilon`, `memory_mode`, `num_workers`, `compile_model`, `matmul_precision`, `deterministic`, `random_seed` | the same but `exact`, plus `decoder_dropout_rate`, `input_dropout_rate`, `count_thinning`, `adversarial`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, `samples_per_class` |
+| PIANO's own keywords | `exact`, `copy_adata`, `batchnorm_eps`, `batchnorm_momentum`, `epsilon`, `memory_mode`, `num_workers`, `compile_model`, `matmul_precision`, `deterministic`, `random_seed` | the same but `exact`, plus `decoder_dropout_rate`, `layer_norm`, `input_dropout_rate`, `count_thinning`, `adversarial`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, `samples_per_class` |
 | `train(max_epochs, batch_size, early_stopping)` | yes | yes (PIANO's defaults) |
 | `train(accelerator, devices)` | 'auto', 'gpu', 'cuda' or 'cpu', in any case ('tpu', 'mps' and 'hpu' raise); one device: 'auto', 1 or `[i]` (several raise) | the same |
 | `train(plan_kwargs=...)` | `lr`, `weight_decay` and the KL weights (note 1); other keys raise | the same, plus the adversary's `min_adv_weight`, `max_adv_weight`, `n_adv_annealing_epochs` |

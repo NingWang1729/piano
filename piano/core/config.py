@@ -82,12 +82,12 @@ EARLY_STOPPING_MONITORS = {
 
 # Settings unavailable in scVI mode must keep their field defaults below.
 SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate', 'count_thinning',
-                            'input_dropout_rate')
+                            'input_dropout_rate', 'layer_norm')
 
 # The settings that make up the model kwargs (Config.model_kwargs), the network's constructor settings
 MODEL_KWARGS_SETTINGS = (
     'n_hidden', 'n_layers', 'latent_size', 'adversarial', 'dropout_rate', 'decoder_dropout_rate', 'batchnorm_eps',
-    'batchnorm_momentum', 'epsilon', 'distribution', 'count_thinning', 'input_dropout_rate',
+    'batchnorm_momentum', 'epsilon', 'distribution', 'count_thinning', 'input_dropout_rate', 'layer_norm',
 )
 
 
@@ -387,6 +387,11 @@ def validate_bool(name, value, allow_none=False):
     if not isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} must be True or False, not {value!r}")
 
+def validate_layer_norm_width(n_hidden, layer_norm, *, prefix=''):
+    """Reject layer normalization when centering would erase every cell's signal."""
+    if layer_norm and n_hidden == 1:
+        raise ValueError(f"{prefix}layer_norm requires {prefix}n_hidden of at least 2. "
+                         "With only one hidden unit, every cell normalizes to zero.")
 
 def _check_checkpoint_epochs_have_outdir(outdir, checkpoint_epochs):
     """Raise if checkpoint_epochs, which saves weight files, is set while outdir=None, which writes no files."""
@@ -543,6 +548,7 @@ def canonical_output_folder(name, folder):
 # ---------------------------------------------------------------------------
 MODEL_VALUE_RULES = {
     'exact': validate_bool,
+    'layer_norm': validate_bool,
     # The network's size: None selects the mode's default at creation
     'n_hidden': functools.partial(validate_integer, minimum=1, allow_none=True),
     'n_layers': functools.partial(validate_integer, minimum=1, allow_none=True),
@@ -720,6 +726,7 @@ class ModelConfig:
     decoder_dropout_rate: float = 0.0
     count_thinning: tuple[float, float] | None = None
     input_dropout_rate: float = 0.0
+    layer_norm: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, 'mode', canonical_mode(self.mode))
@@ -736,7 +743,8 @@ class ModelConfig:
         _store_builtins(self)
 
     def _check_piano_settings(self):
-        """Raise for a dispersion other than the default, which PIANO mode cannot apply."""
+        """Validate the hidden width and require the default dispersion in PIANO mode."""
+        validate_layer_norm_width(self.n_hidden, self.layer_norm)
         # Compared as text in any case, so scVI mode's other dispersions get this error too, not scVI mode's
         if str(self.dispersion).lower() != 'gene-batch':
             raise ValueError(

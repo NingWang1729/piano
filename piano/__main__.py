@@ -21,7 +21,7 @@ from piano.utils.io import read_adata
 from piano.core.adata_checks import _check_query_has_model_genes
 from piano.core.config import (
     EARLY_STOPPING_MONITORS, MEMORY_MODE_BY_NAME, MODES, check_covariate_kinds, check_exact_needs_scvi_mode,
-    is_number, validate_setting,
+    is_number, validate_layer_norm_width, validate_setting,
 )
 from piano.core.defaults import (
     EXACT_SCVI_DEFAULTS, MAX_ADV_WEIGHT, MIN_ADV_WEIGHT, PIANO_DEFAULTS, SCVI_CLI_DISPERSION, SCVI_DEFAULTS,
@@ -65,7 +65,7 @@ sc.settings.n_jobs = -1
 # Flags that only piano.model.PIANO takes (PIANO mode); piano.model.SCVI has no such keywords, so scVI mode refuses them
 PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
                     'stratify_column', 'samples_per_class', 'decoder_dropout_rate', 'early_stopping_monitor', 'cell_order',
-                    'count_thinning', 'input_dropout_rate']
+                    'count_thinning', 'input_dropout_rate', 'layer_norm']
 
 # The flags named after scvi-tools' arguments, by the setting each sets, as the model classes take them
 FLAG_ALIASES = {**CONSTRUCTOR_ALIASES, **PLAN_KWARGS_ALIASES, **TRAINER_KWARGS_ALIASES}
@@ -99,6 +99,8 @@ def check_mode_arguments(parser, args):
     """
     try:
         check_exact_needs_scvi_mode(args.mode, args.exact == 'True')
+        if args.mode == 'piano':
+            validate_layer_norm_width(args.n_hidden, args.layer_norm == 'True', prefix='--')
     except ValueError as err:
         parser.error(str(err))
     if args.mode == 'scvi' and args.plot_counterfactual:
@@ -234,6 +236,7 @@ def get_model_kwargs(args, memory_mode):
         'decoder_dropout_rate': args.decoder_dropout_rate,
         'count_thinning': args.count_thinning,
         'input_dropout_rate': args.input_dropout_rate,
+        'layer_norm': args.layer_norm == 'True',
         'stratify_column': args.stratify_column,
         'samples_per_class': args.samples_per_class,
     }
@@ -539,6 +542,9 @@ if __name__ == '__main__':
     parser.add_argument("--count_thinning", type=float, nargs=2, metavar=('MIN', 'MAX'),
                         help="Thin integer encoder inputs during PIANO training with independent per-gene retention "
                              "probabilities uniform on [MIN, MAX] (0 < MIN <= MAX <= 1). Off by default.")
+    parser.add_argument("--layer_norm", choices=['True', 'False'], default='False',
+                        help="Apply layer normalization before batch normalization in encoder and decoder hidden "
+                             "layers (PIANO mode only, requires --n_hidden of at least 2). Default = False")
     parser.add_argument("--min_adv_weight", type=float, default=MIN_ADV_WEIGHT, help="Min ADV beta-annealing weight. Default = 0.50")
     parser.add_argument("--max_adv_weight", type=float, default=MAX_ADV_WEIGHT, help="Max ADV beta-annealing weight. Default = 0.50")
     flag_or_alias = parser.add_mutually_exclusive_group()
