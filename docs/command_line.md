@@ -161,8 +161,21 @@ Ordinary latent plots use embeddings. Budget RAM for all validation genes with `
 (normalization precedes gene selection), dense predictions with `--plot_counterfactual`, and
 selected validation counts with `--save_adata`.
 
-A separate validation file must have unique gene names and contain every selected training gene.
-The CLI accepts extra genes and puts the selected genes in training order before inference.
+### Which validation genes reach the encoder?
+
+For PIANO latent inference, a separate `--adata_valid` file needs unique gene names and at least
+one gene in common with the model. PIANO matches genes by name in each minibatch, fills missing
+genes with zeros, and ignores extra genes. It reports missing and extra gene counts once.
+
+For example, suppose the encoder expects `[A, B, C]`. A validation cell with counts `[7, 2, 9]`
+for `[C, A, D]` enters the encoder as `[2, 0, 7]`. The encoder ignores batch labels and covariates.
+Include any observation columns requested for plot colors or benchmarking.
+
+- `--save_adata` saves the shared genes in model order, without zero padding.
+- `--plot_unintegrated` normalizes all validation genes before computing principal components on
+  shared genes. It needs at least two cells and two shared genes. The component count is capped
+  below both dimensions.
+- scVI mode and `--plot_counterfactual` require all selected training genes.
 
 `python -m piano --help` lists the defaults. In the tables, "both" means both modes. "PIANO" marks the PIANO-only
 flags. See the scVI mode exceptions above.
