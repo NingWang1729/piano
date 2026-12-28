@@ -528,6 +528,7 @@ def same_latent(first, second):
     ('min_adv_weight', '0.0'), ('max_adv_weight', '1.0'), ('stratify_column', 'cell_type'), ('samples_per_class', '10'),
     ('decoder_dropout_rate', '0.1'), ('early_stopping_monitor', 'train_loss'),
     ('input_dropout_rate', '0.1'),
+    ('panel_dropout_rate', '0.5'),
     ('layer_norm', 'True'),
 ])
 def test_piano_only_flag_in_scvi_mode_is_an_error(tmp_path, data_paths, reject_cli, flag, value):

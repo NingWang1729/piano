@@ -103,6 +103,10 @@ class PIANO(_BaseModel):
     :param n_layers: Hidden layers of the encoder and decoder.
     :param dropout_rate: Dropout of the encoder layers, a number in [0, 1).
     :param decoder_dropout_rate: Dropout of the decoder's hidden layers, a number in [0, 1); 0.0 (default) has none.
+    :param panel_dropout_rate: Probability in [0, 1) of restricting a cell's encoder inputs during training
+        to genes shared with another panel after thinning and input dropout. The panel is chosen uniformly from
+        distinct panels hiding at least one measured gene. Cells without a choice keep their inputs. Positive rates
+        require distinct panels in gene_availability. Reconstruction targets and inference are unchanged.
     :param input_dropout_rate: Probability in [0, 1) of independently zeroing each gene in each cell after optional
         thinning during training. Retained counts are unchanged. The default of 0.0 disables input dropout.
     :param count_thinning: Optional pair of retention probabilities (0 < minimum <= maximum <= 1). During training,
@@ -160,7 +164,7 @@ class PIANO(_BaseModel):
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
                  n_hidden=PIANO_DEFAULTS['n_hidden'], latent_size=None, n_layers=PIANO_DEFAULTS['n_layers'],
                  dropout_rate=0.1, decoder_dropout_rate=0.0, count_thinning=None, input_dropout_rate=0.0,
-                 layer_norm=False, batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
+                 panel_dropout_rate=0.0, layer_norm=False, batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
                  distribution=None, parameterization='mu-theta', adversarial=PIANO_DEFAULTS['adversarial'],
                  stratify_column=None, samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None,
                  num_workers='auto', compile_model=None, matmul_precision=PIANO_DEFAULTS['matmul_precision'],

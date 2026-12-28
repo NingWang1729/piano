@@ -43,8 +43,9 @@ Some flags only make sense in one mode:
 
 - `--exact True` needs `--mode scvi`. Otherwise it is a usage error.
 - In scVI mode, leave out PIANO-only flags to avoid a usage error. The PIANO-only flags are the
-  adversary's flags, `--parameterization`, `--decoder_dropout_rate`, `--input_dropout_rate`, `--count_thinning`,
-  `--gene_availability`, `--stratify_column`, `--samples_per_class`, `--layer_norm`, and `--early_stopping_monitor`.
+  adversary's flags, `--parameterization`, `--decoder_dropout_rate`, `--input_dropout_rate`, `--panel_dropout_rate`,
+  `--count_thinning`, `--gene_availability`, `--stratify_column`, `--samples_per_class`, `--layer_norm`, and
+  `--early_stopping_monitor`.
   - For compatibility, scVI mode accepts the former PIANO default `--parameterization ksi-psi` in any case.
     It rejects `--parameterization mu-theta`.
   - `--adversarial False` asks for no adversary, so it is allowed in scVI mode.
@@ -244,6 +245,7 @@ flags. See the scVI mode exceptions above.
 | `--decoder_dropout_rate` | the dropout of the decoder's hidden layers | PIANO |
 | `--gene_availability` | `auto` or a JSON file of measured genes by training batch. [How validation genes are aligned](#which-validation-genes-reach-the-encoder) | PIANO |
 | `--input_dropout_rate` | probability of hiding each encoder input during training, from 0 (default) up to but excluding 1 | PIANO |
+| `--panel_dropout_rate` | probability of [panel dropout](usage.md#panel-dropout) during training, from 0 (default) up to but excluding 1. Requires distinct panels in `--gene_availability` when positive | PIANO |
 | `--count_thinning MIN MAX` | [thin integer encoder inputs](usage.md#count-thinning) during training (0 < MIN ≤ MAX ≤ 1) | PIANO |
 | `--layer_norm` | apply layer normalization before batch normalization in the encoder and decoder (`True`/`False`, default `False`). Requires `--n_hidden` of at least 2 | PIANO |
 
