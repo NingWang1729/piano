@@ -53,6 +53,7 @@ def piano_network_arguments(model_kwargs, config, encodings):
     """
     return {
         **model_kwargs,
+        **({'gene_availability': encodings.gene_availability} if encodings.gene_availability is not None else {}),
         'n_categorical_covariate_dims': encodings.n_categorical_dims,
         'n_total_covariate_dims': encodings.n_total_dims,
         'input_size': len(encodings.var_names),

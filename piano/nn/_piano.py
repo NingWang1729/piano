@@ -88,6 +88,7 @@ class _PianoMixin:
         count_thinning: tuple[float, float] | None = None,
         input_dropout_rate: float = 0.0,
         layer_norm: bool = False,
+        gene_availability: tuple[tuple[bool, ...], ...] | None = None,
     ):
         super().__init__()
 
@@ -99,6 +100,7 @@ class _PianoMixin:
         self.latent_size = int(latent_size)
         self.n_total_covariate_dims = int(n_total_covariate_dims)
         self.n_categorical_covariate_dims = int(n_categorical_covariate_dims)
+        self.register_buffer('gene_availability', self._build_gene_availability(gene_availability, distribution))
 
         # Save hyperparameters
         self.dropout_rate = dropout_rate
@@ -176,6 +178,54 @@ class _PianoMixin:
             self.batch_classifier = None
 
         self._augmentations = self._build_augmentations()
+        # Select both operations once so the compiled training step has no branch.
+        # None means every batch measures every gene. Otherwise the same mask excludes
+        # unmeasured genes from the encoder input and the decoder likelihood.
+        if self.gene_availability is None:
+            self._parse_batch = self._parse_unmasked_batch
+            self._reconstruction_losses = self._unmasked_decoder_losses
+        else:
+            self._parse_batch = self._parse_masked_batch
+            self._reconstruction_losses = self._masked_decoder_losses
+
+    def _build_gene_availability(self, panels, distribution):
+        """Build a mask with one Boolean row per label of the first categorical covariate."""
+        if panels is None:
+            return None
+        if not isinstance(self, EtudeMuTheta) or distribution != 'nb':
+            raise NotImplementedError("gene_availability requires EtudeMuTheta with distribution='nb'")
+
+        # The first categorical covariate is the batch. Its one-hot columns come first in
+        # the covariate matrix, so the active column selects the corresponding mask row.
+        # Other covariates can follow, so these widths only bound the number of batches.
+        max_panels = min(self.n_categorical_covariate_dims, self.n_total_covariate_dims)
+        if not isinstance(panels, tuple) or not 1 <= len(panels) <= max_panels:
+            raise ValueError('gene_availability must have one row per panel in the first categorical covariate')
+        # Columns follow the union of genes in model order. True means the batch
+        # measured this gene, even if every cell in the batch has a count of zero.
+        for row in panels:
+            if not isinstance(row, tuple) or len(row) != self.input_size or not all(isinstance(v, bool) for v in row):
+                raise ValueError(f'Each row of gene_availability must contain {self.input_size} Boolean values')
+
+        # Check coverage down each column and across each row. Every gene needs a
+        # batch that measures it, and every batch needs genes to normalize over.
+        table = torch.tensor(panels, dtype=torch.bool)
+        if not table.any(dim=0).all() or not table.any(dim=1).all():
+            raise ValueError('Each gene and panel in gene_availability must have at least one measurement')
+
+        # An all-True table is equivalent to omitting panels. Returning None selects
+        # the unmasked decoder and avoids building a mask for every minibatch.
+        return None if table.all() else table
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        """Prevent a checkpoint from changing which genes a panel measures, even with equal tensor shapes."""
+        saved = state_dict.get(prefix + 'gene_availability')
+        expected = self.gene_availability
+        if saved is not None or expected is not None:
+            if (expected is None or not isinstance(saved, torch.Tensor) or saved.dtype != torch.bool
+                    or not torch.equal(saved.cpu(), expected.cpu())):
+                raise ValueError('The saved gene_availability differs from this network. Use the original panels.')
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def _build_normalization(self, layer_norm):
         """Build the normalization for one encoder or decoder hidden layer."""
@@ -193,16 +243,39 @@ class _PianoMixin:
         self.b_psi = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
         self.w_psi = nn.Parameter(torch.zeros(self.n_total_covariate_dims, self.input_size))  # Shape (B, G)
 
-    def _parse_augmented_matrix(self, x_aug):
-        # Extract gene data and covariates from [X_genes; X_covariates]
-        x_raw = x_aug[:, :self.input_size]
-        covariates_matrix = x_aug[:, self.input_size:]
-        categorical_covariates_matrix = x_aug[:, self.input_size:self.input_size + self.n_categorical_covariate_dims]
+    def _parse_unmasked_batch(self, x_aug):
+        """All genes are measured, so the decoder needs no mask."""
+        counts = x_aug[:, :self.input_size]
+        covariates = x_aug[:, self.input_size:]
+        categorical = covariates[:, :self.n_categorical_covariate_dims]
+        return counts, covariates, categorical, None
 
-        # Scale reconstructed proportions by the cell's library size.
-        library = torch.sum(x_raw, dim=1, keepdim=True)  # Shape (N, 1)
+    def _validate_source_panels(self, x_aug):
+        """Check source labels before prediction, including before counterfactual replacements."""
+        labels = x_aug[:, self.input_size:self.input_size + self.gene_availability.shape[0]]
+        if labels.shape[1] != self.gene_availability.shape[0]:
+            raise ValueError('Include the original panel label for each cell')
+        valid = ((labels == 0) | (labels == 1)).all(dim=1) & (labels.sum(dim=1) == 1)
+        if not valid.all():
+            raise ValueError('Each cell must have exactly one source panel')
 
-        return x_raw, covariates_matrix, categorical_covariates_matrix, library
+    def _parse_masked_batch(self, x_aug):
+        """Return a Boolean mask with True for each gene measured in each cell, including measured zeros."""
+        covariates = x_aug[:, self.input_size:]
+        categorical = covariates[:, :self.n_categorical_covariate_dims]
+        labels = categorical[:, :self.gene_availability.shape[0]]
+        measured_gene_mask = self.gene_availability[labels.argmax(dim=1)]
+        counts = x_aug[:, :self.input_size].masked_fill(~measured_gene_mask, 0)
+        return counts, covariates, categorical, measured_gene_mask
+
+    def get_batch_latent_representation(self, x_aug, mc_samples=0):
+        """Use all aligned query counts and mask placeholders in the stored training data."""
+        # Explicit latent queries contain only model gene columns. Training batches append
+        # covariates, including the original source label needed to mask padded counts.
+        if self.gene_availability is not None and x_aug.shape[1] != self.input_size:
+            self._validate_source_panels(x_aug)
+            x_aug, _, _, _ = self._parse_masked_batch(x_aug)
+        return super().get_batch_latent_representation(x_aug, mc_samples)
 
     def posterior(self, x):
         """
@@ -285,29 +358,37 @@ class _PianoMixin:
         """Hide inputs without rescaling the surviving counts."""
         return counts.masked_fill(torch.rand_like(counts) < self.input_dropout_rate, 0)
 
-    def forward(self, x_aug):
-        """Compute losses without input augmentation, regardless of training mode."""
-        counts, covariates, categorical, library = self._parse_augmented_matrix(x_aug)
-        return self._losses(counts, covariates, categorical, library, encoder_counts=counts)
+    def _unmasked_decoder_losses(self, counts, covariates, measured_gene_mask, latent, posterior_dist):
+        """Reconstruct all genes using each cell's total count."""
+        library = counts.sum(dim=1, keepdim=True)
+        x_bar, dropout_logits = self._decode_latent(latent, covariates)
+        parameters = self._nb_parameters(x_bar, library, covariates)
+        return {'nll': self._nll_loss(*parameters, counts, dropout_logits)}
 
-    def _losses(self, counts, covariates, categorical, library, encoder_counts):
+    def forward(self, x_aug):
+        """Compute losses without input augmentation, regardless of training mode.
+
+        In both training and evaluation, pass validated batches with one source label per cell.
+        Setup and prediction check labels outside the compiled path.
+        """
+        counts, covariates, categorical, measured_gene_mask = self._parse_batch(x_aug)
+        return self._losses(counts, covariates, categorical, measured_gene_mask, encoder_counts=counts)
+
+    def _losses(self, counts, covariates, categorical, measured_gene_mask, encoder_counts):
         """Encode the supplied inputs and reconstruct the original measured counts."""
         posterior_dist = self.posterior(encoder_counts)
         latent = posterior_dist.rsample()
 
-        x_bar, dropout_logits = self._decode_latent(latent, covariates)
-        parameters = self._nb_parameters(x_bar, library, covariates)
-
-        kld_loss = self._kld_loss(latent, posterior_dist)
-        nll_loss = self._nll_loss(*parameters, counts, dropout_logits)
-        adv_loss = self._adversarial_loss(latent, categorical, nll_loss)
-        return {'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss}
+        losses = self._reconstruction_losses(counts, covariates, measured_gene_mask, latent, posterior_dist)
+        losses['kld'] = self._kld_loss(latent, posterior_dist)
+        losses['adv'] = self._adversarial_loss(latent, categorical, losses['nll'])
+        return losses
 
     def training_step(self, batch, kld_weight, adv_weight):
         """Apply configured input augmentation to the encoder only, regardless of module mode."""
-        counts, covariates, categorical, library = self._parse_augmented_matrix(batch)
+        counts, covariates, categorical, measured_gene_mask = self._parse_batch(batch)
         encoder_counts = self._augment_counts(counts, covariates)
-        losses_dict = self._losses(counts, covariates, categorical, library, encoder_counts=encoder_counts)
+        losses_dict = self._losses(counts, covariates, categorical, measured_gene_mask, encoder_counts)
         nll_loss, kld_loss, adv_loss = losses_dict['nll'], losses_dict['kld'], losses_dict['adv']
         elbo_loss = (nll_loss + kld_loss * kld_weight)
         total_loss = elbo_loss + adv_loss * adv_weight
@@ -319,8 +400,12 @@ class _PianoMixin:
         """Decode expected counts using the original covariates or their masked replacements."""
         assert not ((mask_matrix is None) ^ (counterfactuals_matrix is None)), f"mask_matrix and covariates_matrix must be both None, or both not None, not {mask_matrix} and {counterfactuals_matrix}, respectively"
 
-        # Parse augmented matrix
-        x_raw, original_covariates_matrix, original_categorical_covariates_matrix, library = self._parse_augmented_matrix(x_aug)
+        if self.gene_availability is None:
+            x_raw, original_covariates_matrix, _, _ = self._parse_unmasked_batch(x_aug)
+            library = x_raw.sum(dim=1, keepdim=True)
+        else:
+            self._validate_source_panels(x_aug)
+            x_raw, original_covariates_matrix, _, source_mask = self._parse_masked_batch(x_aug)
 
         if mask_matrix is None:
             covariates_matrix = original_covariates_matrix
@@ -328,9 +413,13 @@ class _PianoMixin:
             covariates_matrix = original_covariates_matrix * mask_matrix + counterfactuals_matrix
 
         posterior_dist = self.posterior(x_raw)
+        latents = _inference.posterior_latents(posterior_dist, mc_samples)
+        if self.gene_availability is not None:
+            return self._masked_predictions(x_raw, source_mask, covariates_matrix, latents)
+
         # Decode the posterior mean (mc_samples=0), or average the expected counts decoded from mc_samples draws
         expected_counts_list = []
-        for posterior_latent in _inference.posterior_latents(posterior_dist, mc_samples):
+        for posterior_latent in latents:
             x_bar, zi_dropout_logits = self._decode_latent(posterior_latent, covariates_matrix)
             nb_mu = self._nb_mu(x_bar, library, covariates_matrix)
             expected_counts_list.append(self._expected_counts(nb_mu, zi_dropout_logits))  # ZINB gate applied per draw
@@ -432,15 +521,52 @@ class EtudeMuTheta(_PianoMixin, Etude):
                 + covariates_matrix @ self.w_theta  # Shape (N, B) @ (B, G)
             )  # Shape (N, G)
 
-    def _nll_loss_nb(self, mu, logtheta, x, zi_dropout_logits=None):
+    def _masked_decoder_shares(self, latent, covariates, measured_gene_mask):
+        """Normalize over the genes measured on the requested panel."""
+        decoded = self.decoder_layers(torch.cat([latent, covariates], dim=1))
+        logits = self.decoder_recon(decoded)
+        return self.decoder_recon_act(logits.masked_fill(~measured_gene_mask, -torch.inf))
+
+    def _masked_decoder_losses(self, counts, covariates, measured_gene_mask, latent, posterior_dist):
+        """Keep all measured genes, including measured zeros, in the reconstruction likelihood."""
+        shares = self._masked_decoder_shares(latent, covariates, measured_gene_mask)
+        library = counts.sum(dim=1, keepdim=True)
+        mu, logtheta = self._nb_parameters(shares, library, covariates)
+        log_prob = self._nb_log_prob(mu, logtheta, counts)
+        return {'nll': -log_prob.masked_fill(~measured_gene_mask, 0).sum()}
+
+    def _masked_predictions(self, counts, source_mask, covariates, latents):
+        """Scale each draw to the observed total on genes shared by source and target panels."""
+        # A mixture of labels supplies their union. The marginal supplies every gene.
+        labels = covariates[:, :self.gene_availability.shape[0]]
+        target_mask = (labels > 0).float() @ self.gene_availability.float() > 0
+        shared = source_mask & target_mask
+        total = counts.masked_fill(~shared, 0).sum(dim=1, keepdim=True, dtype=torch.float64)
+        # Small shared mass can make a prediction large enough to overflow a float32 sum across draws.
+        predictions = torch.zeros_like(counts, dtype=torch.float64)
+        for latent in latents:
+            shares = self._masked_decoder_shares(latent, covariates, target_mask).double()
+            mass = shares.masked_fill(~shared, 0).sum(dim=1, keepdim=True)
+            if not (torch.isfinite(mass) & (mass > 0)).all():
+                raise RuntimeError('Choose a panel with positive decoded mass on genes shared with each source panel')
+            predictions.add_(total * shares / mass)
+        mean = (predictions / len(latents)).to(counts.dtype)
+        if not torch.isfinite(mean).all():
+            raise RuntimeError('Predicted counts overflowed. Choose a target with more mass on shared genes.')
+        return mean.cpu().numpy()
+
+    def _nb_log_prob(self, mu, logtheta, x):
         logtheta = torch.clamp(logtheta, self.min_logit, self.max_logit)  # Shape (N, G)
         theta = torch.clamp(torch.exp(logtheta), min=self.min_clip, max=self.max_ksi_clip)  # Shape (N, G)
         logits = torch.log(mu) - logtheta
-        return -NegativeBinomial(
+        return NegativeBinomial(
             total_count=theta,  # Rate/overdispersion
             logits=logits,  # Log-odds
             validate_args=False,
-        ).log_prob(x).sum()
+        ).log_prob(x)
+
+    def _nll_loss_nb(self, mu, logtheta, x, zi_dropout_logits=None):
+        return -self._nb_log_prob(mu, logtheta, x).sum()
 
     def _nll_loss_zinb(self, mu, logtheta, x, zi_dropout_logits=None):
         logtheta = torch.clamp(logtheta, self.min_logit, self.max_logit)  # Shape (N, G)

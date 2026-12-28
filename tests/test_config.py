@@ -573,4 +573,4 @@ def test_scvi_fixed_settings_default_to_scvi_modes_values():
         if group_field.name in SCVI_MODE_FIXED_SETTINGS
     }
     assert field_defaults == {'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'decoder_dropout_rate': 0.0,
-                              'count_thinning': None, 'input_dropout_rate': 0.0, 'layer_norm': False}
+                              'count_thinning': None, 'input_dropout_rate': 0.0, 'layer_norm': False, 'gene_availability': None}
