@@ -16,12 +16,22 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+from contextlib import ExitStack
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+import torch
+from test_count_storage import training_config
 from test_mixed_sources import make_store
 
 import piano.core.trainer
+from piano.core.inference import prediction_batches
+from piano.core.loaders import tile_loader
+from piano.core.panels import resolve_gene_availability
+from piano.core.training_data import TrainingData, encode_covariates
 from piano.model import PIANO, SCVI
+from piano.utils.covariates import encode_categorical_covariates
 
 anntile = pytest.importorskip('anntile')
 
@@ -101,6 +111,46 @@ def test_joined_batches(stores, used_loaders, batches, memory_mode):
 
     assert [len(batch) for batch in batches] == [32, 32, 10]
     np.testing.assert_array_equal(np.vstack(batches), expected_rows(originals))
+
+def test_mixed_panel_batches_preserve_order_across_block_and_indexed_reads(stores):
+    originals, tiles = stores
+    # The second view keeps only cells from batch c and two genes in reverse order.
+    sources = [tiles[0], tiles[1][1::2, [9, 1]]]
+    panels = resolve_gene_availability(sources, 'batch', 'auto')
+    config = training_config(sources, 'backed', parameterization='mu-theta', gene_availability=panels,
+                             continuous_covariate_keys=['dose'], batch_size=32, num_workers=0, shuffle=False,
+                             drop_last=False)
+    encodings = encode_covariates(sources, config, encode_categorical_covariates)
+    data = TrainingData(sources, None, False, 'backed')
+    parts = data.datasets(config, encodings)
+    device = torch.device('cpu')
+    run = SimpleNamespace(config=config, datasets=parts, device=device)
+    expected = expected_rows([originals[0], originals[1][1::2]])
+    absent = np.flatnonzero(~originals[0].var_names.isin(['9', '1']))
+    expected[originals[0].n_obs:, absent] = 0
+
+    with ExitStack() as resources:
+        with pytest.warns(UserWarning, match='indexed reads for source 1'):
+            loader = tile_loader(run, resources)
+        np.testing.assert_array_equal(torch.cat([batch.clone() for batch in loader]).numpy(), expected)
+    with prediction_batches(parts, 32, 'backed', config, device, 'auto', expected.shape[1]) as reader:
+        np.testing.assert_array_equal(reader.map_batches(lambda batch: batch.numpy()), expected)
+    rows = np.array([42, 0, 42, 39])
+    with prediction_batches(parts, 32, 'backed', config, device, 'auto', expected.shape[1], rows) as reader:
+        np.testing.assert_array_equal(reader.map_batches(lambda batch: batch.numpy()), expected[rows])
+
+def test_latent_query_reads_only_the_genes_in_a_tile_view(stores):
+    originals, tiles = stores
+    model = make_model(PIANO, originals[0], memory_mode='CPU')
+    # The source also stores the omitted genes. Their counts must stay hidden.
+    reference = originals[1].copy()
+    counts = reference.X.toarray()
+    counts[:, ~reference.var_names.isin(['9', '1'])] = 0
+    reference.X = counts
+    expected = model.get_latent_representation(reference, batch_size=16)
+    with pytest.warns(UserWarning, match='2 of 12'):
+        actual = model.get_latent_representation(tiles[1][:, [9, 1]], memory_mode='backed', batch_size=16)
+    np.testing.assert_array_equal(actual, expected)
 
 def test_reload_with_supplied_store_and_query_view(stores, tmp_path):
     originals, tiles = stores

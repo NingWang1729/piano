@@ -104,8 +104,8 @@ Labels and missing values:
 - Cells with the value 'Unknown' have no label. The value must be this exact string, and it is case-sensitive. Cells
   with a missing value have no label either. The covariate of a cell without a label is all zeros, and missing values
   also give a warning. `exact=True` needs a label for every cell.
-- In `get_latent_representation`, query cells of a category not seen in training are encoded the same way, with a
-  warning. `get_counterfactuals` raises a `ValueError` for them, unless `covariates` replaces that covariate.
+- For explicit queries, `get_latent_representation` ignores batch labels and covariates, including unseen categories.
+  `get_counterfactuals` raises a `ValueError` for unseen categories unless `covariates` replaces that covariate.
   'marginal' replaces every categorical covariate. A dict that names a sparse continuous covariate's category column
   replaces that covariate.
 - A categorical column must hold one kind of value, so not both 1 and '1'. Otherwise you get a `ValueError`.
@@ -297,8 +297,11 @@ random state.
 
 - `get_latent_representation()` without an AnnData returns the cells of all training AnnDatas, in the order you gave
   them. With a query AnnData, it returns exactly that AnnData's cells.
-- A query must hold all of the model's genes (`model.var_names`), or you get a `ValueError`. It may hold them in any
-  order, and it may hold extra genes, which are left out. Either case gives a warning.
+- For PIANO latent inference, a query must share at least one gene with `model.var_names`. Use unique string gene names.
+  PIANO aligns columns by name and ignores batch labels and covariates, including unseen batches. Reordering alone
+  is silent. One warning per call reports how many model genes are filled with zeros and how many extra query
+  genes are ignored. A query with little overlap may give unreliable embeddings.
+- SCVI latent queries and ordinary PIANO counterfactual queries still require all model genes.
 - Pass options after `adata` and `indices` by keyword. The default `mc_samples=0` returns posterior means.
   Use `mc_samples=1` for one draw per cell from torch's global generator or a larger integer to average draws.
 - Before training, the inference methods work from the initial weights.

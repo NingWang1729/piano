@@ -35,7 +35,7 @@ from piano._warnings import warn
 from piano.model import _arguments, _files
 from piano.core.adata_checks import (
     check_adatas_for_trained_model, check_query_adata, check_same_genes_as_model, check_settings_fit_cells,
-    check_training_adatas, check_training_labels, checked_adata_list, is_indexed_source,
+    check_training_adatas, check_training_labels, checked_adata_list, is_indexed_source, latent_query_gene_mask,
 )
 from piano.core.config import (
     GROUPS, build_config, canonical_memory_mode, canonical_traversal, validate_bool, validate_integer,
@@ -555,9 +555,10 @@ class _BaseModel:
         """
         Return a float32 array with one row per selected cell. A scalar position or name returns a vector.
 
-        With adata=None, training cells follow input order across sources. A query needs the training genes
-        and count layer. The encoder ignores batch labels and other covariates. Before training it uses the
-        initial weights.
+        With adata=None, training cells follow input order across sources. A query needs the count layer.
+        PIANO ignores query covariates and batch labels and requires at least one shared gene. It aligns genes
+        by name and warns once if it fills missing genes with zeros or ignores extra genes. SCVI requires all
+        training genes. Before training the encoder uses its initial weights.
 
         :param traversal: 'auto' lets compatible stores read physical blocks. 'logical' processes input rows in
             order. Both restore input order. Changing traversal can reassign seeded draws. Exact SCVI stays logical.
@@ -580,17 +581,22 @@ class _BaseModel:
                                   'pass adata, or load the model with load(dir_path, adata=...)')
         config, encodings = self._call_config(), self._model_state.encodings
         memory_mode = inference_memory_mode(memory_mode, config)
+        indices, scalar = wrap_scalar_index(indices)
+        rows = self._prediction_rows(adata, indices, memory_mode)
+        gene_presence_mask = None
         if adata is None:
             self._check_memory_mode_reads_sparse_covariates(memory_mode)
         else:
-            # The encoder only reads counts. Skip both validation and encoding of decoder inputs.
+            # The encoder reads counts only. Resolve a query's genes even for an empty row selection.
             config = config.replace_quietly(batch_key=None, categorical_covariate_keys=(),
                                             continuous_covariate_keys=(), sparse_continuous_covariate_keys=())
-            check_query_adata(adata, config, pd.Index(encodings.var_names), memory_mode)
-        indices, scalar = wrap_scalar_index(indices)
-        rows = self._prediction_rows(adata, indices, memory_mode)
+            genes = pd.Index(encodings.var_names)
+            if config.model.mode == 'piano':
+                gene_presence_mask = latent_query_gene_mask(adata, genes, memory_mode, config.data.layer)
+            else:
+                check_query_adata(adata, config, genes, memory_mode, rows)
         batches = self._inference_loader(adata, batch_size, memory_mode, config, traversal,
-                                         config.model.latent_size, rows)
+                                         config.model.latent_size, rows, gene_presence_mask=gene_presence_mask)
         with batches as loader, inference_settings(config):
             latent = self.module.get_latent_representation(loader, mc_samples=mc_samples)
         return latent[0] if scalar else latent
@@ -617,7 +623,8 @@ class _BaseModel:
             return None
         return cell_positions(self._training_data.adatas if adata is None else [adata], indices, memory_mode)
 
-    def _inference_loader(self, adata, batch_size, memory_mode, config, traversal, width, rows):
+    def _inference_loader(self, adata, batch_size, memory_mode, config, traversal, width, rows, *,
+                          gene_presence_mask=None):
         """Read a validated query or reuse the training dataset when its memory mode matches."""
         traversal = canonical_traversal(traversal)
         # Exact scVI matches scvi-tools' 128 cells per batch because the batch size can change floating-point results.
@@ -633,7 +640,8 @@ class _BaseModel:
             else:
                 datasets, rows = data.selected_datasets(rows, memory_mode, config, encodings)
         else:
-            datasets = [query_dataset(adata, memory_mode, config, encodings, rows)]
+            datasets = [query_dataset(adata, memory_mode, config, encodings, rows,
+                                      gene_presence_mask=gene_presence_mask)]
             if rows is not None:
                 # The query dataset already contains the selected cells. Use its local
                 # positions so a request like [8, 2, 8] becomes three distinct slots [0, 1, 2].
@@ -783,12 +791,12 @@ class _BaseModel:
         again as at creation. A state file that is missing (as in an earlier save format), unreadable or does not fit
         this version raises a ValueError naming the file and the fix. Only load folders you trust.
 
-        :param adata: The AnnData or list of AnnDatas must hold the model's genes in the same order (else a ValueError
-            naming the difference; reorder or subset them first), with the layer and obs columns it reads. Nothing is
-            written into it. Labels of a categorical covariate the model was not trained on are fine for latents, but
-            train() raises a ValueError for them. None: the saved AnnData if the folder holds one (read backed for a
-            model in memory_mode 'backed'), else none: then train() and get_latent_representation() without adata raise
-            a ValueError.
+        :param adata: Supply the model's genes in the same order, with the layer and obs columns it reads. For a
+            model with gene_availability, each source needs known batch labels and the genes measured in those
+            batches, in any order. Nothing is written into it. Other categorical covariates may have new labels
+            for latents, but train() raises a ValueError for them. With None, load the saved AnnData if present
+            (read backed for a model in memory_mode 'backed'). Without data, train() and get_latent_representation()
+            without adata raise a ValueError.
         :param accelerator: 'auto' (a CUDA GPU if there is one, else the CPU with a warning), 'gpu' or 'cuda' (a
             ValueError without a CUDA GPU) or 'cpu', in any case. A model trained on a GPU loads on the CPU. Loaded on
             the CPU, with 'cpu' or without a CUDA GPU, a model built with memory_mode 'GPU' or 'SparseGPU' switches to
@@ -892,9 +900,9 @@ class _BaseModel:
         """
         Set adata as the model's AnnData and as its training data.
 
-        adata is an AnnData, a list of them, or None. Its genes must be the model's, in the same order, and it must pass
-        the checks for a trained model. Nothing is written into it. train()'s default max_epochs then follows the
-        class's default for adata's cells, as for a model built on them.
+        adata is an AnnData, a list of them, or None. Require the saved gene order unless the model uses panels.
+        Each source must pass the checks for a trained model. Nothing is written into it. The default number of
+        training epochs then follows the class's default for adata's cells, as for a model built on them.
         """
         if adata is None:
             self._adata = None
@@ -902,8 +910,9 @@ class _BaseModel:
         adatas = checked_adata_list(adata)
         self._adata = adata
         config, var_names = self._model_state.config, pd.Index(self._model_state.encodings.var_names)
-        for index, one_adata in enumerate(adatas):
-            check_same_genes_as_model(one_adata, var_names, index)
+        if config.model.gene_availability is None:
+            for index, one_adata in enumerate(adatas):
+                check_same_genes_as_model(one_adata, var_names, index)
         check_adatas_for_trained_model(adatas, config, var_names)
         self._training_data = TrainingData(adatas, config.data.layer, config.data.copy_adata,
                                            config.data.memory_mode)
@@ -947,10 +956,7 @@ class _BaseModel:
 
     @property
     def var_names(self):
-        """
-        The model's genes (those it was built with), in their order, as a query must hold them: a new pandas Index at
-        each read.
-        """
+        """Return a fresh pandas Index of the model's genes in network order."""
         return pd.Index(self._model_state.encodings.var_names)
 
     @property

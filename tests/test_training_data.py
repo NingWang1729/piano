@@ -26,6 +26,7 @@ from scipy.sparse import csr_matrix
 import piano.model
 from piano.core.adata_checks import unseen_categorical_values, unseen_sparse_categories
 from piano.core.config import build_config
+from piano.core.inference import query_dataset
 from piano.core.loaders import sampler_device
 from piano.core.training_data import Encodings, TrainingData, encode_covariates, make_dataset
 from piano.utils.covariates import encode_categorical_covariates, encode_categorical_covariates_as_pandas
@@ -521,3 +522,32 @@ def test_models_sharing_inputs_keep_independent_caches(tmp_path):
     assert second._training_data.cached_datasets is not first._training_data.cached_datasets
     np.testing.assert_array_equal(second.get_latent_representation(), second.get_latent_representation(adata))
     np.testing.assert_array_equal(first.get_latent_representation(), expected)
+
+@pytest.mark.parametrize('mode', ['CPU', 'SparseCPU', 'backed', pytest.param('GPU', marks=GPU),
+                                  pytest.param('SparseGPU', marks=GPU)])
+def test_panel_batches_restore_union_order_and_preserve_covariates(mode, tmp_path):
+    source = make_adata(batch=['b'] * 8)[:, ['gene_3', 'gene_0']].copy()
+    training = make_adata(batch=['a'] * 8)
+    settings = dict(categorical_covariate_keys=['batch'], continuous_covariate_keys=['age'],
+                    parameterization='mu-theta', gene_availability={'a': GENES, 'b': ['gene_3', 'gene_0']})
+    config = make_config(memory_mode=mode, **settings)
+    encodings = encode([training, source], **settings)
+    if mode == 'backed':
+        source = write_backed(source, tmp_path)
+    rows = np.array([3, 0, 3])
+    expected = torch.tensor([[2, 0, 0, 3, 0, 1, 3], [1, 0, 0, 3, 0, 1, 0], [2, 0, 0, 3, 0, 1, 3]],
+                            dtype=torch.float32)
+    try:
+        data = TrainingData([source], None, False, mode)
+        part, = data.datasets(config, encodings)
+        indices = torch.tensor(rows, device=sampler_device(mode))
+        torch.testing.assert_close(part[indices].cpu(), expected, rtol=0, atol=0)
+        if mode in ('CPU', 'SparseCPU'):
+            compact = part.stored_batch(torch.tensor(rows))
+            torch.testing.assert_close(compact.counts.float(), expected[:, :4], rtol=0, atol=0)
+        query = query_dataset(source, mode, config, encodings, rows)
+        slots = torch.arange(len(rows), device=sampler_device(mode))
+        torch.testing.assert_close(query[slots].cpu(), expected, rtol=0, atol=0)
+    finally:
+        if mode == 'backed':
+            source.file.close()

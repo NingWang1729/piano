@@ -44,6 +44,8 @@ def is_indexed_source(adata):
     return not isinstance(adata, ad.AnnData) and callable(getattr(getattr(adata, 'X', None), 'read', None))
 
 class AnnDataset(Dataset):
+    model_columns = None
+
     def __init__(
         self, adata, memory_mode: Literal['GPU', 'CPU'] = 'GPU',
         categorical_covariate_keys=(), continuous_covariate_keys=(),
@@ -78,7 +80,19 @@ class AnnDataset(Dataset):
 
     def stored_batch(self, index):
         """Return the cells' counts as stored and their covariates, as a StoredBatch."""
-        return StoredBatch(self.counts[index], self.aug_data[index])
+        return StoredBatch(self._model_counts(self.counts[index]), self.aug_data[index])
+
+    def set_panel_columns(self, gene_presence_mask):
+        """Record where the source genes belong in the model's union of genes."""
+        self.model_width = len(gene_presence_mask)
+        self.model_columns = torch.as_tensor(np.flatnonzero(gene_presence_mask), device=self.aug_data.device)
+
+    def _model_counts(self, counts):
+        """Fill absent genes with zeros for this batch, preserving the count dtype."""
+        if self.model_columns is None:
+            return counts
+        result = counts.new_zeros((*counts.shape[:-1], self.model_width))
+        return result.index_copy_(-1, self.model_columns, counts)
 
     def _initialize_cells(self, obs, memory_mode, stratify_column, categorical_covariate_keys,
                           continuous_covariate_keys, obs_encoding_dict, obs_decoding_dict):
@@ -393,7 +407,7 @@ class SparseGPUAnnDataset(AnnDataset):
     def __getitem__(self, index):
         nvtx.range_push("AnnDataset.__getitem__")
         aug_data = torch.hstack([
-            self.sparse_data[index].to(torch.float32), 
+            self._model_counts(self.sparse_data[index].to(torch.float32)),
             self.aug_data[index].to(torch.float32), 
         ])
         nvtx.range_pop()
@@ -473,7 +487,7 @@ class SparseCPUAnnDataset(AnnDataset):
         np_idx = index.cpu().numpy() if isinstance(index, torch.Tensor) else index
         # The counts are widened to float32 as they are densified, in one pass
         aug_data = torch.hstack([
-            torch.tensor(self.sparse_data[np_idx].toarray(), dtype=torch.float32),
+            self._model_counts(torch.tensor(self.sparse_data[np_idx].toarray(), dtype=torch.float32)),
             self.aug_data[index].to(torch.float32),
             self._extract_sparse_continuous_covariates(self.sparse_continuous_covariate_keys, np_idx)
         ])
@@ -492,7 +506,7 @@ class SparseCPUAnnDataset(AnnDataset):
             self.aug_data[index].to(torch.float32),
             self._extract_sparse_continuous_covariates(self.sparse_continuous_covariate_keys, np_idx)
         ])
-        return StoredBatch(counts, covariates)
+        return StoredBatch(self._model_counts(counts), covariates)
 
 class BackedAnnDataset(AnnDataset):
     """
@@ -585,7 +599,7 @@ class BackedAnnDataset(AnnDataset):
             self._warned_about_clipping = True
 
         genes = torch.from_numpy(counts).to(torch.float32)
-        aug_data = torch.hstack([genes, self.aug_data[torch.from_numpy(rows)]])
+        aug_data = torch.hstack([self._model_counts(genes), self.aug_data[torch.from_numpy(rows)]])
         nvtx.range_pop()
 
         return aug_data

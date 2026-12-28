@@ -146,7 +146,9 @@ For example, store a latent representation in an AnnData object's observation ma
 adata.obsm["X_latent"] = model.get_latent_representation(adata)
 ```
 
-Latent queries need the training genes and count layer. They ignore batch labels and all other covariates.
+PIANO latent queries need the count layer and at least one model gene. They ignore batch labels and all other
+covariates. Genes are aligned by name. PIANO warns once if it pads missing genes with zeros or ignores extra genes.
+SCVI latent queries require all training genes.
 Counterfactual queries still need the model’s covariate columns.
 
 Both methods predict all cells by default. To select a subset, pass positions, unique observation names, or a boolean mask.

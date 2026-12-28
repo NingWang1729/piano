@@ -26,6 +26,9 @@ import torch
 from scipy.sparse import csr_matrix
 
 from piano.core.config import build_config
+from piano.model import PIANO
+from piano.core.inference import _source_loader
+from piano.core.loaders import _tile_sources
 from piano.core.training_data import encode_covariates, make_dataset
 from piano.utils.covariates import encode_categorical_covariates
 from settings_helpers import config_arguments
@@ -79,3 +82,36 @@ def test_indexed_query_missing_training_gene_fails_before_reading_counts():
     with pytest.raises(ValueError):
         backed_dataset(view, ['g1', 'missing'])
     assert view.X.reads == []
+
+def test_indexed_panel_pads_missing_columns_without_reading_unrelated_genes():
+    view = indexed_view()
+    settings = config_arguments(memory_mode='backed', categorical_covariate_keys=['batch'],
+                                parameterization='mu-theta',
+                                gene_availability={'a': ['g1', 'g3'], 'b': ['g1', 'g2', 'g3']},
+                                continuous_covariate_keys=['age'])
+    config = build_config(view.n_obs, **settings)[0]
+    training = ad.AnnData(obs=view.obs.copy(), var=pd.DataFrame(index=['g1', 'g2', 'g3']))
+    encodings = encode_covariates([training], config, encode_categorical_covariates)
+    dataset = make_dataset(view, 'backed', config, encodings, None, np.array([2, 1, 2]))
+    expected = torch.tensor([[65535, 0, 0, 1, 0, 30], [4, 0, 7, 1, 0, 20]], dtype=torch.float32)
+    torch.testing.assert_close(dataset[torch.tensor([2, 1])], expected, rtol=0, atol=0)
+    assert view.X.reads == [([2, 1], [2, 0])]
+    torch.testing.assert_close(dataset[0], expected[0], rtol=0, atol=0)
+
+    # Native readers return the source width and would bypass padding.
+    view.inference_loader_for_stores = lambda *args, **kwargs: pytest.fail('unexpected store loader')
+    view.block_size = lambda **kwargs: 1
+    assert _source_loader([dataset], 2, 'backed', torch.device('cpu')) is None
+    with pytest.warns(UserWarning, match='indexed reads'):
+        assert _tile_sources([dataset], False, type(view)) == ({}, set())
+
+def test_indexed_latent_query_reads_only_overlapping_genes():
+    view = indexed_view()
+    aligned = ad.AnnData(np.array([[0, 0, 5], [4, 0, 7], [65535, 0, 0], [1, 0, 3]], dtype=np.float32),
+                         var=pd.DataFrame(index=['g1', 'g2', 'g3']))
+    model = PIANO(aligned, memory_mode='CPU', num_workers=0, n_hidden=8, n_layers=1)
+    rows = [2, 1, 2]
+    with pytest.warns(UserWarning, match='Model gene coverage in the query is 2 of 3'):
+        actual = model.get_latent_representation(view, rows, memory_mode='backed')
+    assert view.X.reads == [([2, 1, 2], [2, 0])]
+    np.testing.assert_array_equal(actual, model.get_latent_representation(aligned, rows))

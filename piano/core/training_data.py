@@ -202,13 +202,15 @@ class _IndexedDataset(AnnDataset):
         if counts.dtype != np.uint16:
             raise TypeError(f"X.read returned {counts.dtype} counts, expected uint16")
         tensor = counts_to_tensor(counts).to(self.aug_data.device)
-        return StoredBatch(tensor[0] if rows.ndim == 0 else tensor, self.aug_data[index])
+        counts = self._model_counts(tensor)
+        return StoredBatch(counts[0] if rows.ndim == 0 else counts, self.aug_data[index])
 
 def has_indexed_sources(parts):
     """Whether any source provides indexed count reads."""
     return any(isinstance(part, _IndexedDataset) for part in parts)
 
-def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=None, *, require_integer_counts=False):
+def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=None, *, require_integer_counts=False,
+                 gene_presence_mask=None):
     """
     Return the dataset over adata in memory_mode, encoded with encodings.
 
@@ -216,7 +218,27 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=No
     class labels, which queries pass, since a query may lack the column or hold NaN in it. A backed dataset reads only
     the training genes, in their order. The in-memory datasets print their notes on the stored counts only if
     config.output.print_notes is True.
+
+    gene_presence_mask is a Boolean vector in model gene order. True means the source view contains that gene.
+    With None, infer the mask from the view if gene availability is configured, or use all model genes otherwise.
     """
+    genes = pd.Index(encodings.var_names)
+    # A latent query supplies its own mask. Otherwise align panel inputs against the view,
+    # even when the backing file contains additional genes.
+    if gene_presence_mask is None and encodings.gene_availability is not None:
+        gene_presence_mask = genes.isin(adata.var_names)
+    if gene_presence_mask is not None:
+        genes = genes[gene_presence_mask]
+        if memory_mode != 'backed' and not is_indexed_source(adata) and not adata.var_names.equals(genes):
+            adata = adata[:, genes]
+    dataset = _source_dataset(adata, genes, memory_mode, config, encodings, stratify_column, rows,
+                              require_integer_counts)
+    if gene_presence_mask is not None and not gene_presence_mask.all():
+        dataset.set_panel_columns(gene_presence_mask)
+    return dataset
+
+def _source_dataset(adata, genes, memory_mode, config, encodings, stratify_column, rows, require_integer_counts):
+    """Build a reader for the genes physically present in one source, in model order."""
     # The in-memory datasets' notes on how they store the counts (to_stored_csr); backed datasets store none
     notes = config.output.print_notes
     dataset_kwargs = dict(
@@ -228,7 +250,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=No
         stratify_column=stratify_column,
     )
     if is_indexed_source(adata):
-        return _IndexedDataset(adata, encodings.var_names, rows, **dataset_kwargs)
+        return _IndexedDataset(adata, genes, rows, **dataset_kwargs)
     match memory_mode:
         case 'GPU' | 'CPU':
             return AnnDataset(adata, notes=notes, **dataset_kwargs)
@@ -242,7 +264,7 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=No
         case 'backed':
             dataset = BackedAnnDataset(adata, source_rows=rows, require_integer_counts=require_integer_counts,
                                        **dataset_kwargs)
-            dataset.set_var_subset(pd.Index(encodings.var_names))
+            dataset.set_var_subset(genes)
             return dataset
     raise NotImplementedError('Only GPU, SparseGPU, SparseCPU, CPU, and backed modes are supported')
 

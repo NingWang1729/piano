@@ -76,7 +76,7 @@ class PIANO(_BaseModel):
 
     A cell whose value of batch_key or of a categorical covariate is 'Unknown' (this exact string, case-sensitive) has
     no label for that covariate: the covariate is all zeros for it. A missing value (NaN, None, pd.NA) is encoded the
-    same way, with a warning. At inference, labels not seen in training are encoded as zeros too, with a warning.
+    same way, with a warning. Explicit latent queries ignore batch labels and covariates.
 
     :param adata: An AnnData or an open AnnTile with raw counts, or a list with the same genes in the same order.
         Indexed sources use X directly. Leave layer and sparse_continuous_covariate_keys unset.

@@ -209,9 +209,17 @@ def test_latents_missing_covariate_values_are_ignored(model_class):
     assert warning_files(record, "missing values, encoded as 'Unknown' (no label)") == []
 
 
-@pytest.mark.parametrize('model_class', MODEL_CLASSES, ids=MODEL_CLASS_IDS)
-def test_latents_reordered_genes_point_at_the_call(model_class):
-    model = make_model(model_class)
+def test_piano_latent_gene_mismatch_points_at_the_call():
+    model = make_model(piano.model.PIANO)
+    query = make_adata(seed=1)
+    query.var_names = ['extra', *query.var_names[1:]]
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        model.get_latent_representation(query)
+    assert warning_files(record, 'Model gene coverage') == [__file__]
+
+def test_scvi_latents_reordered_genes_point_at_the_call():
+    model = make_model(piano.model.SCVI)
     query = make_adata(seed=1)
     query = query[:, query.var_names[::-1]].copy()
     with warnings.catch_warnings(record=True) as record:
