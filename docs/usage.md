@@ -356,6 +356,10 @@ To train a finished run for more epochs, load one of its files into a model buil
 For weights trained with PIANO 0.5.0's default, pass `parameterization='ksi-psi'` when creating the model before
 `load_weights()`. A folder written by `save()` already records the parameterization for `load()`.
 
+The `ksi-psi` parameterization now uses a minimum library size of 1 before taking the logarithm,
+even with older weights. For cells with fewer than 200 counts, reconstructions can differ from
+those produced with the previous minimum of 200.
+
 Train into a new folder.
 
 ```python

@@ -140,7 +140,7 @@ class _PianoMixin:
         self.max_mu_clip = 2e4
         self.max_ksi_clip = 1e8
         self.min_clip = 1e-8
-        self.min_library_size = 2e2
+        self.min_library_size = 1
 
         # Initialize distribution
         match distribution:
