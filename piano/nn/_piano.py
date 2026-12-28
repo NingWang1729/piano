@@ -84,6 +84,7 @@ class _PianoMixin:
         # Training mode
         distribution: Literal['nb', 'zinb'] = 'nb',
         adversarial: bool = True,
+        count_thinning: tuple[float, float] | None = None,
     ):
         super().__init__()
 
@@ -97,6 +98,7 @@ class _PianoMixin:
 
         # Save hyperparameters
         self.dropout_rate = dropout_rate
+        self.count_thinning = count_thinning
         self.decoder_dropout_rate = dropout_rate if decoder_dropout_rate is None else decoder_dropout_rate
         self.bn_eps = batchnorm_eps
         self.bn_moment = batchnorm_momentum
@@ -167,6 +169,9 @@ class _PianoMixin:
         else:
             self._adversarial_loss = self._zero_adversarial_loss
             self.batch_classifier = None
+
+        # Select input augmentation once. Only training_step applies it.
+        self._augment_counts = self._thin_counts if count_thinning is not None else self._keep_counts
 
     def _init_glm(self):
         self.b_mu = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
@@ -245,10 +250,23 @@ class _PianoMixin:
         """Match the reconstruction loss's shape, dtype, and device when there is no classifier."""
         return torch.zeros_like(nll_loss)
 
+    @staticmethod
+    def _keep_counts(counts):
+        return counts
+
+    def _thin_counts(self, counts):
+        """Thin integer counts independently for each cell and gene before encoding."""
+        probabilities = torch.empty_like(counts).uniform_(*self.count_thinning)
+        return torch.binomial(counts, probabilities)
+
     def forward(self, x_aug):
-        """Compute reconstruction, KL, and adversarial losses from one posterior draw per cell."""
+        """Compute losses without input augmentation, regardless of training mode."""
         counts, covariates, categorical, library = self._parse_augmented_matrix(x_aug)
-        posterior_dist = self.posterior(counts)
+        return self._losses(counts, covariates, categorical, library, encoder_counts=counts)
+
+    def _losses(self, counts, covariates, categorical, library, encoder_counts):
+        """Encode the supplied inputs and reconstruct the original measured counts."""
+        posterior_dist = self.posterior(encoder_counts)
         latent = posterior_dist.rsample()
 
         x_bar, dropout_logits = self._decode_latent(latent, covariates)
@@ -260,7 +278,10 @@ class _PianoMixin:
         return {'nll': nll_loss, 'kld': kld_loss, 'adv': adv_loss}
 
     def training_step(self, batch, kld_weight, adv_weight):
-        losses_dict = self.forward(batch)
+        """Apply configured input augmentation to the encoder only, regardless of module mode."""
+        counts, covariates, categorical, library = self._parse_augmented_matrix(batch)
+        encoder_counts = self._augment_counts(counts)
+        losses_dict = self._losses(counts, covariates, categorical, library, encoder_counts=encoder_counts)
         nll_loss, kld_loss, adv_loss = losses_dict['nll'], losses_dict['kld'], losses_dict['adv']
         elbo_loss = (nll_loss + kld_loss * kld_weight)
         total_loss = elbo_loss + adv_loss * adv_weight

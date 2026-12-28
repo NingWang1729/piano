@@ -29,8 +29,8 @@ What the two classes share:
   names the argument. For example, the str 'False' is the wrong type for a True/False argument, and so is 2.0 for an
   integer.
 
-`piano.model.PIANO` has its own constructor options: `decoder_dropout_rate`, `adversarial`, `parameterization`,
-`sparse_continuous_covariate_keys`, `stratify_column`, and `samples_per_class`.
+The constructor options specific to `piano.model.PIANO` include `decoder_dropout_rate`, `count_thinning`,
+`adversarial`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, and `samples_per_class`.
 
 PIANO does not accept `exact` or `dispersion`. Its `train()` takes `train_size` only as None and does not take
 `early_stopping_monitor='elbo_validation'`. Its `history` is None.
@@ -206,6 +206,18 @@ model with any number of workers.
 - `piano.model.SCVI` trains as scvi-tools does, with Adam, lr 1e-3, weight decay 1e-6, and eps 0.01.
 - `dropout_rate` (0.1) is the dropout of the encoder layers only. `decoder_dropout_rate` (PIANO only, 0 by default)
   is that of the decoder layers. The adversary has no dropout.
+
+### Count thinning
+
+To train PIANO to reconstruct the original counts from fewer observations, pass
+`count_thinning=(0.25, 1.0)` to `piano.model.PIANO`. Each time a cell is used for training, PIANO draws a
+retention probability independently for each gene, uniformly between the two bounds. It samples the retained
+count from a binomial distribution with that probability and the original count as the number of trials.
+Only the encoder receives these counts. Library sizes, reconstruction targets, and inference use the original data.
+
+Use nonnegative integer training counts. Backed AnnData files are checked as batches are read.
+The bounds must satisfy `0 < minimum <= maximum <= 1`. For a fixed retention probability, use equal bounds.
+The default `count_thinning=None` disables thinning.
 
 ### KL and adversary weights
 

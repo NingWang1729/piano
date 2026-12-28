@@ -39,7 +39,7 @@ from piano.core.scvi_mode import SCVI_TRAIN_FRACTION, scvi_split_sizes
 from piano.utils.covariates import UNLABELED, get_unseen_values
 from piano.utils.data import (
     _check_backed_view_keeps_cells, _read_stored_obs, backed_h5ad_path, count_batches, count_cells_per_epoch,
-    is_indexed_source,
+    is_indexed_source, validate_thinning_counts,
 )
 from piano.utils.preprocessing import _check_adata_has_layer, _get_counts_matrix
 
@@ -56,7 +56,7 @@ def check_training_adatas(adatas, config, extra_checks):
     """
     data = config.data
     for index, adata in enumerate(adatas):
-        _check_adata(adata, index, data.memory_mode, data.layer)
+        _check_adata(adata, index, data.memory_mode, data.layer, require_integer_counts=config.model.count_thinning is not None)
     for index, adata in enumerate(adatas):
         _validate_covariates(adata, adata.obs, index, config)
     _check_categorical_covariates_have_labels(adatas, config)
@@ -103,7 +103,7 @@ def check_exact_categorical_labels(adatas, config):
 # ---------------------------------------------------------------------------
 # An AnnData's contents and memory mode
 # ---------------------------------------------------------------------------
-def _check_adata(adata, index, memory_mode, layer):
+def _check_adata(adata, index, memory_mode, layer, *, require_integer_counts=False):
     """
     Check one dataset for memory_mode, so unsupported inputs fail here rather than during training or inference.
 
@@ -117,8 +117,7 @@ def _check_adata(adata, index, memory_mode, layer):
     An AnnData with zero cells is refused in every memory mode.
 
     In-memory counts (adata.X, or layer) are checked for NaN, infinite and negative values, after checking that the
-    layer exists. Backed counts are not checked, as that would read the whole file; invalid backed counts fail at the
-    first batch that holds them, with an error from torch.
+    layer exists. Thinning also requires integers. Backed counts are checked as each batch is read for thinning.
     """
     validate_source(adata, index)
     _check_adata_has_cells(adata, index)
@@ -131,7 +130,10 @@ def _check_adata(adata, index, memory_mode, layer):
     if adata.isbacked:
         _check_backed_view_keeps_cells(adata, f'adata {index}')
     else:
-        _check_count_values(_get_counts_matrix(adata, layer), index, layer)
+        counts = _get_counts_matrix(adata, layer)
+        _check_count_values(counts, index, layer)
+        if require_integer_counts:
+            validate_thinning_counts(counts)
 
 
 def checked_adata_list(adata):
@@ -678,7 +680,7 @@ def _describe_train_size(train_size):
 # ---------------------------------------------------------------------------
 # Query AnnDatas, and AnnDatas given to a loaded model
 # ---------------------------------------------------------------------------
-def check_query_adata(adata, config, var_names, memory_mode, rows=None):
+def check_query_adata(adata, config, var_names, memory_mode, rows=None, *, require_integer_counts=False):
     """
     Check a query adata for a model trained on the genes var_names with the same checks as training data, for
     memory_mode (already resolved), before any dataset is built or any state changes. Warns as the training checks do
@@ -687,7 +689,7 @@ def check_query_adata(adata, config, var_names, memory_mode, rows=None):
     layer = config.data.layer
     # First: a backed query cannot read the layer, whatever adata is
     check_layer_fits_memory_mode(layer, memory_mode)
-    _check_adata(adata, 'query', memory_mode, layer)
+    _check_adata(adata, 'query', memory_mode, layer, require_integer_counts=require_integer_counts)
     # The query must have every training gene, checked here so the message is the same in every memory mode
     # (backed's BackedAnnDataset.set_var_subset stays as a fallback for the dataset used on its own)
     _check_query_has_model_genes(adata, var_names)
@@ -721,7 +723,7 @@ def check_adatas_for_trained_model(adatas, config, var_names):
     for index, adata in enumerate(adatas):
         if isinstance(adata, ad.AnnData):
             _check_adata_memory_mode_for_trained_model(adata, index, memory_mode)
-        check_query_adata(adata, config, var_names, memory_mode)
+        check_query_adata(adata, config, var_names, memory_mode, require_integer_counts=config.model.count_thinning is not None)
 
 
 def _check_adata_memory_mode_for_trained_model(adata, index, memory_mode):

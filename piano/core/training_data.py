@@ -199,7 +199,7 @@ def has_indexed_sources(parts):
     """Whether any source provides indexed count reads."""
     return any(isinstance(part, _IndexedDataset) for part in parts)
 
-def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=None):
+def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=None, *, require_integer_counts=False):
     """
     Return the dataset over adata in memory_mode, encoded with encodings.
 
@@ -231,7 +231,8 @@ def make_dataset(adata, memory_mode, config, encodings, stratify_column, rows=No
                 sparse_continuous_covariates_dict=encodings.sparse, notes=notes, **dataset_kwargs,
             )
         case 'backed':
-            dataset = BackedAnnDataset(adata, source_rows=rows, **dataset_kwargs)
+            dataset = BackedAnnDataset(adata, source_rows=rows, require_integer_counts=require_integer_counts,
+                                       **dataset_kwargs)
             dataset.set_var_subset(pd.Index(encodings.var_names))
             return dataset
     raise NotImplementedError('Only GPU, SparseGPU, SparseCPU, CPU, and backed modes are supported')
@@ -281,7 +282,8 @@ class TrainingData:
     def datasets(self, config, encodings):
         """Prepare each source once. Only training populates this cache."""
         if self.cached_datasets is None:
-            self.cached_datasets = self._build_datasets(self.training_memory_mode, config, encodings)
+            self.cached_datasets = self._build_datasets(self.training_memory_mode, config, encodings,
+                                                       require_integer_counts=config.model.count_thinning is not None)
         return self.cached_datasets
 
     def inference_datasets(self, memory_mode, config, encodings):
@@ -315,7 +317,8 @@ class TrainingData:
             offset += len(part)
         return parts, positions
 
-    def _build_datasets(self, memory_mode, config, encodings):
+    def _build_datasets(self, memory_mode, config, encodings, *, require_integer_counts=False):
         """Prepare each source once, preserving input order for training and prediction."""
-        return [make_dataset(adata, memory_mode, config, encodings, config.data.stratify_column)
+        return [make_dataset(adata, memory_mode, config, encodings, config.data.stratify_column,
+                             require_integer_counts=require_integer_counts)
                 for adata in self.adatas]
