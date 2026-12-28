@@ -29,6 +29,7 @@ import torch
 
 from piano.core.adata_checks import check_adata_memory_mode, class_sizes, is_indexed_source
 from piano.core.multi_source import source_rows
+from piano.core.panels import panel_encoding
 from piano.data import DataSource
 from piano.utils.covariates import encode_sparse_continuous_covariates
 from piano.utils.data import (
@@ -46,7 +47,7 @@ class Encodings:
     objects. Frozen only shallowly: its fields cannot be reassigned, but its dicts can be changed in place, which no
     caller may do.
     """
-    # The training genes, in the first training AnnData's order
+    # Training genes in first-seen order across the sources
     var_names: tuple
     # {key: {label: code}} per categorical covariate, in the network's order (scVI mode's batch first): labels are
     # str() of the obs values, the unlabeled value has code -1 and the others 0, 1, ...
@@ -57,6 +58,7 @@ class Encodings:
     sparse: dict
     # The continuous covariate keys, one covariate column each
     continuous: tuple
+    gene_availability: tuple | None = None
 
     @property
     def n_categories(self):
@@ -108,10 +110,12 @@ class Encodings:
     @staticmethod
     def from_dict(values):
         """The Encodings of as_dict()'s values (lists are stored as tuples again)."""
+        panels = values.get("gene_availability")
         sparse = {key: (n_categories, dict(indices)) for key, (n_categories, indices) in values['sparse'].items()}
         return Encodings(
             var_names=tuple(values['var_names']), categorical=values['categorical'], decoding=values['decoding'],
             sparse=sparse, continuous=tuple(values['continuous']),
+            gene_availability=None if panels is None else tuple(tuple(row) for row in panels),
         )
 
 
@@ -133,8 +137,13 @@ def encode_covariates(adatas: Sequence[DataSource], config, encode_categorical):
     keys = list(config.categorical_covariate_keys)
     _, categorical, decoding = encode_categorical(obs_list, keys)
     sparse = encode_sparse_continuous_covariates(obs_list, list(config.data.sparse_continuous_covariate_keys))
+    genes = tuple(str(name) for name in adatas[0].var_names)
+    panels = None
+    if config.model.gene_availability is not None:
+        codes = categorical[keys[0]]
+        genes, panels = panel_encoding(adatas, config.model.gene_availability, codes)
     return Encodings(
-        var_names=tuple(str(name) for name in adatas[0].var_names),
+        var_names=genes, gene_availability=panels,
         categorical={
             key: {_builtin(label): int(code) for label, code in codes.items()} for key, codes in categorical.items()
         },

@@ -727,6 +727,7 @@ class ModelConfig:
     count_thinning: tuple[float, float] | None = None
     input_dropout_rate: float = 0.0
     layer_norm: bool = False
+    gene_availability: dict | None = None
 
     def __post_init__(self):
         object.__setattr__(self, 'mode', canonical_mode(self.mode))

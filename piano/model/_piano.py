@@ -146,7 +146,7 @@ class PIANO(_BaseModel):
     _setting_defaults = {'latent_size': PIANO_DEFAULTS['latent_size'], 'distribution': PIANO_DISTRIBUTION}
     # scVI's settings, which PIANO takes no argument for (dispersion only None, train_size only None), and the settings'
     # batch_key, which is scVI mode's: PIANO holds its batch_key as the first categorical covariate key
-    _settings_not_taken = ('exact', 'dispersion', 'train_size', 'batch_key')
+    _settings_not_taken = ('exact', 'dispersion', 'train_size', 'batch_key', 'gene_availability')
 
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
