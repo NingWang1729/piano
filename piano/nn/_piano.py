@@ -89,6 +89,7 @@ class _PianoMixin:
         input_dropout_rate: float = 0.0,
         layer_norm: bool = False,
         gene_availability: tuple[tuple[bool, ...], ...] | None = None,
+        panel_dropout_rate: float = 0.0,
     ):
         super().__init__()
 
@@ -106,6 +107,7 @@ class _PianoMixin:
         self.dropout_rate = dropout_rate
         self.count_thinning = count_thinning
         self.input_dropout_rate = input_dropout_rate
+        self.panel_dropout_rate = panel_dropout_rate
         self.decoder_dropout_rate = dropout_rate if decoder_dropout_rate is None else decoder_dropout_rate
         self.bn_eps = batchnorm_eps
         self.bn_moment = batchnorm_momentum
@@ -216,6 +218,26 @@ class _PianoMixin:
         # An all-True table is equivalent to omitting panels. Returning None selects
         # the unmasked decoder and avoids building a mask for every minibatch.
         return None if table.all() else table
+
+    def _init_panel_dropout(self):
+        """Store indices of distinct panels that hide at least one measured gene for each source label."""
+        panel_mask = self.gene_availability
+        if panel_mask is None:
+            raise ValueError(f"panel_dropout_rate={self.panel_dropout_rate} needs distinct panels in gene_availability")
+        # Deduplicate by gene membership in first-seen order so repeated batches
+        # neither bias the draw nor change the order of choices for a fixed seed.
+        first = {}
+        for index, row in enumerate(panel_mask):
+            first.setdefault(tuple(row.tolist()), index)
+        representatives = torch.tensor(list(first.values()), device=panel_mask.device)
+        # Count hidden genes per label and panel without building a labels by panels by genes tensor.
+        hides = panel_mask.float() @ (~panel_mask[representatives]).float().T > 0
+        # Sort the padding to the right. A source without eligible panels draws its own row.
+        padded = torch.where(hides, representatives, len(panel_mask)).sort(dim=1).values
+        own = torch.arange(len(panel_mask), device=panel_mask.device)
+        choices = torch.where(padded == len(panel_mask), own[:, None], padded)
+        self.register_buffer('hiding_panels', choices, persistent=False)
+        self.register_buffer('hiding_panel_counts', hides.sum(dim=1).clamp_min(1), persistent=False)
 
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
         """Prevent a checkpoint from changing which genes a panel measures, even with equal tensor shapes."""
@@ -342,6 +364,9 @@ class _PianoMixin:
             augmentations.append(self._thin_counts)
         if self.input_dropout_rate:
             augmentations.append(self._drop_inputs)
+        if self.panel_dropout_rate > 0:
+            self._init_panel_dropout()
+            augmentations.append(self._drop_panels)
         return tuple(augmentations)
 
     def _augment_counts(self, counts, covariates):
@@ -357,6 +382,16 @@ class _PianoMixin:
     def _drop_inputs(self, counts, covariates):
         """Hide inputs without rescaling the surviving counts."""
         return counts.masked_fill(torch.rand_like(counts) < self.input_dropout_rate, 0)
+
+    def _drop_panels(self, counts, covariates):
+        """For each selected cell, keep only counts measured by a uniform draw from its hiding panels."""
+        source = covariates[:, :self.gene_availability.shape[0]].argmax(dim=1)
+        size = self.hiding_panel_counts[source]
+        drop = torch.rand(len(counts), device=counts.device) < self.panel_dropout_rate
+        # Multiplying a uniform draw by the number of choices can round up to that number.
+        rank = (torch.rand(len(counts), device=counts.device) * size).long().clamp(max=size - 1)
+        shown = self.gene_availability[self.hiding_panels[source, rank]]
+        return counts.masked_fill(drop[:, None] & ~shown, 0)
 
     def _unmasked_decoder_losses(self, counts, covariates, measured_gene_mask, latent, posterior_dist):
         """Reconstruct all genes using each cell's total count."""

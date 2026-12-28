@@ -30,7 +30,7 @@ What the two classes share:
   integer.
 
 The constructor options specific to `piano.model.PIANO` include `decoder_dropout_rate`, `layer_norm`, `count_thinning`, `input_dropout_rate`,
-`adversarial`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, and `samples_per_class`.
+`panel_dropout_rate`, `adversarial`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, and `samples_per_class`.
 
 PIANO does not accept `exact` or `dispersion`. Its `train()` takes `train_size` only as None and does not take
 `early_stopping_monitor='elbo_validation'`. Its `history` is None.
@@ -255,6 +255,20 @@ model with any number of workers.
 - With `input_dropout_rate=0.1`, PIANO independently hides each gene of each cell with probability 0.1
   after optional count thinning. It leaves retained counts unchanged. This affects only the encoder during
   training. Library sizes, reconstruction targets, and inference use the original counts. The default is 0.
+
+### Panel dropout
+
+With at least two distinct panels in `gene_availability`, set `panel_dropout_rate=0.5` to restrict the
+encoder inputs of each cell to a panel overlap with probability 0.5 during training. PIANO draws uniformly
+from the distinct panels that omit at least one gene measured in the cell. A panel shared by multiple
+batches counts once.
+The encoder receives only the genes shared with the drawn panel, after any count thinning and
+input dropout. If no panel can hide a gene, the cell keeps its inputs.
+
+For example, if one panel measures A and B and another measures only A, the first panel's cells can
+lose B. The second panel's cells always keep A. All originally measured genes remain in the reconstruction
+loss and library size. Inference uses all measured genes. The rate must be at least 0 and below 1.
+The default of 0 disables panel dropout.
 
 ### Count thinning
 

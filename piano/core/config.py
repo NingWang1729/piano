@@ -82,12 +82,13 @@ EARLY_STOPPING_MONITORS = {
 
 # Settings unavailable in scVI mode must keep their field defaults below.
 SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate', 'count_thinning',
-                            'input_dropout_rate', 'layer_norm', 'gene_availability')
+                            'input_dropout_rate', 'layer_norm', 'gene_availability', 'panel_dropout_rate')
 
 # The settings that make up the model kwargs (Config.model_kwargs), the network's constructor settings
 MODEL_KWARGS_SETTINGS = (
     'n_hidden', 'n_layers', 'latent_size', 'adversarial', 'dropout_rate', 'decoder_dropout_rate', 'batchnorm_eps',
     'batchnorm_momentum', 'epsilon', 'distribution', 'count_thinning', 'input_dropout_rate', 'layer_norm',
+    'panel_dropout_rate',
 )
 
 
@@ -557,6 +558,7 @@ MODEL_VALUE_RULES = {
     'dropout_rate': functools.partial(validate_number, at_least=0, below=1),
     'decoder_dropout_rate': functools.partial(validate_number, at_least=0, below=1),
     'input_dropout_rate': functools.partial(validate_number, at_least=0, below=1),
+    'panel_dropout_rate': functools.partial(validate_number, at_least=0, below=1),
     # None selects the mode's numerical constants at creation. Batch normalization's
     # term added to the variance, and epsilon (the floor of PIANO's posterior standard deviation, added to scVI's
     # posterior variance): 0 could divide by zero
@@ -726,6 +728,7 @@ class ModelConfig:
     decoder_dropout_rate: float = 0.0
     count_thinning: tuple[float, float] | None = None
     input_dropout_rate: float = 0.0
+    panel_dropout_rate: float = 0.0
     layer_norm: bool = False
     gene_availability: dict | None = None
 
@@ -746,6 +749,9 @@ class ModelConfig:
     def _check_piano_settings(self):
         """Validate the hidden width and require the default dispersion in PIANO mode."""
         validate_layer_norm_width(self.n_hidden, self.layer_norm)
+        if self.panel_dropout_rate and self.gene_availability is None:
+            raise ValueError(f"panel_dropout_rate={self.panel_dropout_rate} requires gene_availability. "
+                             "Specify panels or set panel_dropout_rate=0.")
         if self.gene_availability is not None:
             if str(self.parameterization).lower() != 'mu-theta' or self.distribution != 'nb':
                 raise ValueError("gene_availability requires parameterization='mu-theta' and distribution='nb'")

@@ -5,6 +5,11 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ## [Unreleased]
 
+### Added
+
+- Set `panel_dropout_rate` in PIANO to hide genes from the encoder during training according to
+  another panel. The reconstruction loss still uses all measured genes. The default is 0.
+
 ### Changed
 
 - PIANO latent queries now accept any nonempty subset of model genes. Reordering is silent. One warning reports
