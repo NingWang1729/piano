@@ -112,34 +112,12 @@ class _PianoMixin:
         self.bn_moment = batchnorm_momentum
         self.epsilon = epsilon
 
-        # Encoder layers
-        layers = []
-        normalization = self._build_normalization(layer_norm)
-        layers.append(nn.Linear(self.input_size, self.n_hidden))
-        layers.append(normalization)
-        layers.append(nn.ReLU())
-        layers.append(nn.Dropout(p=self.dropout_rate))
-        for _ in range(self.n_layers - 1):
-            layers.append(nn.Linear(self.n_hidden, self.n_hidden))
-            layers.append(self._build_normalization(layer_norm))
-            layers.append(nn.ReLU())
-            layers.append(nn.Dropout(p=self.dropout_rate))
-        self.encoder_layers = nn.Sequential(*layers)
+        self.encoder_layers = self._build_hidden_layers(self.input_size, self.dropout_rate, layer_norm)
         self.encoder_mean = nn.Linear(self.n_hidden, self.latent_size)
         self.encoder_log_var = nn.Linear(self.n_hidden, self.latent_size)
 
-        # Decoder layers
-        layers = []
-        layers.append(nn.Linear(self.latent_size + self.n_total_covariate_dims, self.n_hidden))
-        layers.append(self._build_normalization(layer_norm))
-        layers.append(nn.ReLU())
-        layers.append(nn.Dropout(p=self.decoder_dropout_rate))
-        for _ in range(self.n_layers - 1):
-            layers.append(nn.Linear(self.n_hidden, self.n_hidden))
-            layers.append(self._build_normalization(layer_norm))
-            layers.append(nn.ReLU())
-            layers.append(nn.Dropout(p=self.decoder_dropout_rate))
-        self.decoder_layers = nn.Sequential(*layers)
+        decoder_input_size = self.latent_size + self.n_total_covariate_dims
+        self.decoder_layers = self._build_hidden_layers(decoder_input_size, self.decoder_dropout_rate, layer_norm)
         self.decoder_recon = nn.Linear(self.n_hidden, self.input_size)
         self.decoder_recon_act = nn.Softmax(dim=-1)
 
@@ -248,6 +226,16 @@ class _PianoMixin:
                     or not torch.equal(saved.cpu(), expected.cpu())):
                 raise ValueError('The saved gene_availability differs from this network. Use the original panels.')
         super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
+    def _build_hidden_layers(self, input_size, dropout_rate, layer_norm):
+        """Build the hidden layers of one encoder or decoder."""
+        layers = []
+        # Direct network callers have always received at least one hidden layer.
+        for _ in range(max(1, self.n_layers)):
+            normalization = self._build_normalization(layer_norm)
+            layers.extend([nn.Linear(input_size, self.n_hidden), normalization, nn.ReLU(), nn.Dropout(p=dropout_rate)])
+            input_size = self.n_hidden
+        return nn.Sequential(*layers)
 
     def _build_normalization(self, layer_norm):
         """Build the normalization for one encoder or decoder hidden layer."""
