@@ -80,14 +80,13 @@ EARLY_STOPPING_MONITORS = {
     'weighted_elbo_train': 'elbo', 'unweighted_loss_train': 'ref',
 }
 
-# Settings that have no meaning in scVI mode, which has no adversary and no decoder dropout: they must keep their
-# default, which is the default of their field below
-SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate')
+# Settings unavailable in scVI mode must keep their field defaults below.
+SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate', 'count_thinning')
 
 # The settings that make up the model kwargs (Config.model_kwargs), the network's constructor settings
 MODEL_KWARGS_SETTINGS = (
     'n_hidden', 'n_layers', 'latent_size', 'adversarial', 'dropout_rate', 'decoder_dropout_rate', 'batchnorm_eps',
-    'batchnorm_momentum', 'epsilon', 'distribution',
+    'batchnorm_momentum', 'epsilon', 'distribution', 'count_thinning',
 )
 
 
@@ -264,6 +263,19 @@ def validate_number(name, value, *, above=None, at_least=None, below=None, at_mo
     if not fits:
         raise ValueError(f"{name} must be {_shown_bounds(above, at_least, below, at_most)}, not {value!r}")
 
+
+def canonical_count_thinning(name, value):
+    """Return immutable bounds for the per-gene retention probabilities, or None to disable thinning."""
+    if value is None:
+        return None
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        raise ValueError(f"{name} must be a pair (minimum, maximum) or None, got {value!r}")
+    low, high = value
+    validate_number(f"{name} minimum", low, above=0, at_most=1)
+    validate_number(f"{name} maximum", high, above=0, at_most=1)
+    if low > high:
+        raise ValueError(f"{name} requires minimum <= maximum, got {value!r}")
+    return float(low), float(high)
 
 def _shown_bounds(above, at_least, below, at_most):
     """
@@ -581,7 +593,7 @@ OUTPUT_VALUE_RULES = {
     'print_epoch_lines': validate_bool, 'show_minibatch_progress': validate_bool, 'print_notes': validate_bool,
 }
 # The rules that also give a setting's canonical value, which the group stores (_store_canonical_group_values)
-MODEL_CANONICAL_RULES = {'distribution': canonical_distribution}
+MODEL_CANONICAL_RULES = {'distribution': canonical_distribution, 'count_thinning': canonical_count_thinning}
 DATA_CANONICAL_RULES = {
     'num_workers': canonical_num_workers,
     'categorical_covariate_keys': canonical_covariate_keys, 'continuous_covariate_keys': canonical_covariate_keys,
@@ -704,6 +716,7 @@ class ModelConfig:
     epsilon: float
     # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): scVI mode requires their defaults
     decoder_dropout_rate: float = 0.0
+    count_thinning: tuple[float, float] | None = None
 
     def __post_init__(self):
         object.__setattr__(self, 'mode', canonical_mode(self.mode))

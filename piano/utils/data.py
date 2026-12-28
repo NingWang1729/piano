@@ -254,6 +254,16 @@ def _count_non_integers(values):
         return 0
     return int(np.count_nonzero(values != np.rint(values)))
 
+def validate_thinning_counts(counts):
+    """Check the binomial trial counts in bounded chunks without copying an entire count matrix."""
+    values = counts.data if issparse(counts) else np.asarray(counts)
+    if values.size == 0 or values.dtype.kind == 'u':
+        return
+    for chunk in np.nditer(values, flags=['external_loop', 'buffered']):
+        if chunk.min() < 0 or not np.isfinite(chunk.max()) or _count_non_integers(chunk):
+            raise ValueError("count_thinning requires nonnegative integer counts. Supply raw counts or disable "
+                             "thinning with count_thinning=None.")
+
 def _clip_to_uint16_max(values):
     """
     Clip values above 65535 (the largest uint16) to 65535, keeping their dtype, so non-integer values stay unrounded.
@@ -512,10 +522,11 @@ class BackedAnnDataset(AnnDataset):
         self, adata, memory_mode: Literal['backed'] = 'backed',
         categorical_covariate_keys=(), continuous_covariate_keys=(),
         obs_encoding_dict=None, obs_decoding_dict=None,
-        stratify_column=None, *, source_rows=None,
+        stratify_column=None, *, source_rows=None, require_integer_counts=False,
     ):
         assert memory_mode == 'backed', "ERROR: BackedAnnDataset only supports backed memory mode"
         self.filename = backed_h5ad_path(adata)
+        self.require_integer_counts = require_integer_counts
         self._adata = None  # Opened on first use in each process
         if isinstance(self.adata.X, CSCDataset):
             raise ValueError(
@@ -564,6 +575,8 @@ class BackedAnnDataset(AnnDataset):
         # original file positions, which may repeat or arrive out of order.
         file_rows = rows if self.source_rows is None else self.source_rows[rows]
         X = _read_backed_counts(self.adata.X, file_rows, self.var_indices)
+        if self.require_integer_counts:
+            validate_thinning_counts(X)
 
         # Clip counts above 65535, as the in-memory modes store them (a new array: the file is not changed)
         counts, n_clipped = _clip_to_uint16_max(X.toarray() if issparse(X) else np.asarray(X))

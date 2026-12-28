@@ -95,6 +95,9 @@ class PIANO(_BaseModel):
     :param n_layers: Hidden layers of the encoder and decoder.
     :param dropout_rate: Dropout of the encoder layers, a number in [0, 1).
     :param decoder_dropout_rate: Dropout of the decoder's hidden layers, a number in [0, 1); 0.0 (default) has none.
+    :param count_thinning: Optional pair of retention probabilities (0 < minimum <= maximum <= 1). During training,
+        draw a uniform probability for each gene in each cell and thin its integer count by binomial sampling.
+        Only the encoder sees the thinned counts. None (default) disables thinning.
     :param batchnorm_eps: The batch normalization layers' eps, added to the variance, a number above 0; None (default):
         1e-5, torch's default.
     :param batchnorm_momentum: The weight of each new minibatch in the batch normalization layers' running statistics,
@@ -144,7 +147,7 @@ class PIANO(_BaseModel):
     def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
                  n_hidden=PIANO_DEFAULTS['n_hidden'], latent_size=None, n_layers=PIANO_DEFAULTS['n_layers'],
-                 dropout_rate=0.1, decoder_dropout_rate=0.0,
+                 dropout_rate=0.1, decoder_dropout_rate=0.0, count_thinning=None,
                  batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
                  distribution=None, parameterization='mu-theta', adversarial=PIANO_DEFAULTS['adversarial'],
                  stratify_column=None, samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None,
