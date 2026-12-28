@@ -295,6 +295,17 @@ def get_usable_memory_mode(memory_mode):
     return fallback
 
 
+def validation_genes(adata, var_names, require_all):
+    """Return shared genes in model order for the unintegrated plot and count export."""
+    if not adata.var_names.is_unique:
+        raise ValueError("--adata_valid needs unique gene names. Resolve duplicates in var_names first.")
+    if require_all:
+        _check_query_has_model_genes(adata, var_names)
+    shared = var_names.intersection(adata.var_names, sort=False)
+    if shared.empty:
+        raise ValueError("--adata_valid and the selected training genes have no genes in common.")
+    return shared
+
 def select_training_genes(source, var_names):
     """Reuse aligned inputs. Detach an AnnData subset so the full matrix can be released."""
     if not source.var_names.equals(var_names):
@@ -395,9 +406,9 @@ def main(args):
                     print("  - Using same validation data as first training data")
             else:
                 adata_valid = read_adata(args.adata_valid)
-                if not adata_valid.var_names.is_unique:
-                    raise ValueError("--adata_valid needs unique gene names. Resolve duplicates in var_names first.")
-                _check_query_has_model_genes(adata_valid, var_names)
+            # Keep the original PIANO query so the encoder can report missing and extra genes once.
+            require_all = args.mode == 'scvi' or args.plot_counterfactual
+            shared_genes = validation_genes(adata_valid, var_names, require_all)
 
     if args.plot_unintegrated:
         with time_code('Original data: PCA & UMAP'):
@@ -408,8 +419,12 @@ def main(args):
                 adata_norm = ad.AnnData(X=adata_valid.X.tocsr(), var=adata_valid.var.copy())
             sc.pp.normalize_total(adata_norm, target_sum=1e4)
             sc.pp.log1p(adata_norm)
-            adata_norm = adata_norm[:, var_names].copy()  # Normalize over all genes before selecting training genes.
-            sc.pp.pca(adata_norm, n_comps=n_pcs_pca, use_highly_variable=False)  # Avoid using hvg mask
+            # Normalize over all observed genes before restricting PCA to the shared columns.
+            adata_norm = adata_norm[:, shared_genes].copy()
+            max_components = min(adata_norm.shape) - 1
+            if max_components < 1:
+                raise ValueError("--plot_unintegrated needs at least two cells and two shared genes.")
+            sc.pp.pca(adata_norm, n_comps=min(n_pcs_pca, max_components), use_highly_variable=False)
             adata_valid.obsm['X__Original__PCA'] = adata_norm.obsm['X_pca']; del adata_norm
             visualize_embedding(adata_valid, 'X__Original__PCA', compute_neighbors, compute_umap,
                                 random_state, umap_labels, outdir)
@@ -420,7 +435,7 @@ def main(args):
         if not args.train_only:
             if use_first_train:
                 adata_valid = adata_train_list[0]
-            else:
+            elif args.mode == 'scvi':
                 adata_valid = select_training_genes(adata_valid, var_names)
 
     with time_code('Training PIANO model'):
@@ -450,12 +465,12 @@ def main(args):
     if args.plot_counterfactual:
         with time_code('Counterfactual analysis'):
             with time_code('Compute Counterfactual PIANO UMAPs'):
-                # The batch is a categorical covariate of the model too, so its latents read it
+                # Predictions are in model order even when validation columns are reordered.
                 batch_keys = [] if batch_key is None else [batch_key]
                 adata_cf = ad.AnnData(
                     X=model.get_counterfactuals(inference_data),
                     obs=adata_valid.obs[np.unique(batch_keys + args.categorical_covariate_keys + args.continuous_covariate_keys + umap_labels)].copy(),  # Copy only unique, relevant columns for dataloader and umap plotting; the .copy() is probably not necessary
-                    var=pd.DataFrame(index=adata_valid.var_names.copy()),  # Do not modify reference to .var; the .copy() is probably not necessary
+                    var=pd.DataFrame(index=model.var_names),
                 )
                 adata_valid.obsm['X__Counterfactual__PIANO'] = model.get_latent_representation(adata_cf)
                 visualize_embedding(adata_valid, 'X__Counterfactual__PIANO', compute_neighbors, compute_umap,
@@ -472,6 +487,8 @@ def main(args):
     print(f"Final integrated data: {adata_valid}")
     if args.save_adata:
         with time_code('Saving Anndata'):
+            # Save measured columns only. Zero padding belongs to the encoder input.
+            adata_valid = select_training_genes(adata_valid, shared_genes)
             if not isinstance(adata_valid, ad.AnnData):
                 warn("--save_adata loads selected validation counts into memory for H5AD export")
                 adata_valid = adata_valid.to_anndata()
@@ -500,7 +517,10 @@ if __name__ == '__main__':
     parser.add_argument("--version", type=str, default='0.0', help="Name of run")
     parser.add_argument("--train_only", action="store_true", help="Save the model and skip validation files, inference, and plots")
     parser.add_argument("--adata_train_list", type=str, nargs='+', required=True, help="Path(s) to training data: .h5ad, .zarr, .loom, or .anntile inputs")
-    parser.add_argument("--adata_valid", type=str, help="Path to validation data: a .h5ad, .zarr, .loom, or .anntile input. Default = the first file of --adata_train_list")
+    parser.add_argument("--adata_valid", type=str,
+                        help="Validation data (.h5ad, .zarr, .loom, or .anntile). Defaults to the first training file. "
+                             "PIANO latent inference needs at least one model gene, fills missing genes with zeros, "
+                             "and ignores extra genes.")
     parser.add_argument("--outdir", type=str, required=True, help="Path to output directory")
     parser.add_argument("--random_seed", type=int, default=0, help="Random seed")
     parser.add_argument("--memory_mode", type=str, default='GPU', help="Memory mode. Backed requires .anntile inputs. Default = 'GPU'")

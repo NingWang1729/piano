@@ -26,9 +26,10 @@ import anndata as ad
 import numpy as np
 import pytest
 
+from piano.model import PIANO
 from piano.pp import highly_variable_genes
 from piano.utils.preprocessing import DEFAULT_N_TOP_GENES
-from test_cli_scvi_mode import CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, write_adata
+from test_cli_scvi_mode import CLI_ENTRY_POINTS, CPU_ENV, REPO_ROOT, RUN_ENTRY_POINTS, cli_args, run_cli, write_adata
 
 N_GENES = 60
 # 40 of the 60 genes, scrambled (not in the AnnData's order): enough genes to fit the mean-variance trend within the set
@@ -42,7 +43,7 @@ def run_until_model(entry_point, args):
     """
     Run a script until it creates its model, in a fresh interpreter where piano.model.PIANO and piano.model.SCVI are
     replaced by a function that prints, as JSON, the var_names of each training AnnData passed to it and the
-    highly_variable genes of the script's validation AnnData (adata_valid in the caller's frame), and stops the script,
+    gene names of the script's validation AnnData (adata_valid in the caller's frame), and stops the script,
     so no model is created or trained. Return the finished process.
     """
     code = f'''
@@ -57,7 +58,7 @@ def run_until_model(entry_point, args):
             adata_valid = sys._getframe(1).f_locals['adata_valid']
             print(json.dumps({{
                 'train': [list(map(str, adata.var_names)) for adata in adatas],
-                'valid': list(map(str, adata_valid.var_names[adata_valid.var['highly_variable'].to_numpy()])),
+                'valid': list(map(str, adata_valid.var_names)),
             }}))
             raise ModelCalled
 
@@ -74,7 +75,7 @@ def run_until_model(entry_point, args):
 
 def genes_given_to_model(entry_point, args):
     """
-    The var_names of each training AnnData the script passes to its model class, the highly_variable genes of its
+    The var_names of each training AnnData the script passes to its model class, the gene names of its
     validation AnnData then, and what the script printed before (see run_until_model).
     """
     result = run_until_model(entry_point, args)
@@ -164,7 +165,7 @@ def test_gene_set_with_n_top_genes_selects_hvgs_within_set(tmp_path, entry_point
 @pytest.mark.parametrize('entry_point', CLI_ENTRY_POINTS)
 def test_gene_set_matched_by_name_in_files_with_other_gene_orders(tmp_path, entry_point):
     # A second training file and a separate validation file with their genes in other orders than the first file's:
-    # both training and validation must follow the first file's order.
+    # training follows the first file, while PIANO aligns the separate query during inference.
     first_path = write_adata(tmp_path, n_genes=N_GENES)
     second_path = write_with_genes_shuffled(tmp_path, 'second', seed=1)
     valid_path = write_with_genes_shuffled(tmp_path, 'valid', seed=2)
@@ -172,21 +173,58 @@ def test_gene_set_matched_by_name_in_files_with_other_gene_orders(tmp_path, entr
                               write_gene_set(tmp_path, GENE_SET))
     genes, valid_genes, _ = genes_given_to_model(entry_point, args)
     assert genes == [in_adata_order(ad.read_h5ad(first_path).var_names, GENE_SET)] * 2
-    assert valid_genes == genes[0]
+    assert valid_genes == list(ad.read_h5ad(valid_path).var_names)
 
 
-def test_validation_with_extra_genes_uses_training_order(tmp_path):
+def test_separate_query_keeps_extra_genes_until_inference(tmp_path):
     first = write_adata(tmp_path, n_genes=N_GENES - 1)
     valid = write_with_genes_shuffled(tmp_path, 'valid', seed=2)
     args = several_files_args(tmp_path, [first], valid, '--n_top_genes', '-1')
     _, valid_genes, _ = genes_given_to_model('piano', args)
-    assert valid_genes == list(ad.read_h5ad(first).var_names)
+    assert valid_genes == list(ad.read_h5ad(valid).var_names)
 
 
-def test_missing_validation_gene_fails_before_training(tmp_path):
+def test_partial_validation_matches_manual_alignment(tmp_path):
     train = write_with_genes_shuffled(tmp_path, 'train', seed=1)
     valid = write_adata(tmp_path, n_genes=N_GENES - 1)
-    args = several_files_args(tmp_path, [train], valid, '--n_top_genes', '-1')
+    query = ad.read_h5ad(valid)
+    query.var_names = ['extra', *query.var_names[1:]]
+    query.obs['batch'] = 'unseen'
+    query.write_h5ad(valid)
+    args = several_files_args(tmp_path, [train], valid, '--n_top_genes', '-1', '--max_epochs', '1',
+                              '--batch_size', '64', '--compile_model', 'False', '--save_adata', '--plot_unintegrated',
+                              '--n_pcs_pca', '8')
+    result = run_cli('piano', args)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.count('Model gene coverage in the query is 58 of 60') == 1
+    folder = tmp_path / 'outdir/piano/piano_v0.0'
+    model = PIANO.load(str(folder / 'model'), accelerator='cpu')
+    saved = ad.read_h5ad(folder / 'integration_results/adata_integrated.h5ad')
+    shared = model.var_names.intersection(query.var_names, sort=False)
+    assert saved.var_names.equals(shared)
+    np.testing.assert_array_equal(saved.X.toarray(), query[:, shared].X.toarray())
+    aligned = query.to_df().reindex(columns=model.var_names, fill_value=0)
+    reference = model.get_latent_representation(ad.AnnData(aligned))
+    np.testing.assert_allclose(saved.obsm['X__Original__PIANO'], reference, atol=1e-5, rtol=1e-5)
+
+
+def test_disjoint_validation_fails_before_training(tmp_path):
+    train = write_with_genes_shuffled(tmp_path, 'train', seed=1)
+    valid = write_adata(tmp_path)
+    query = ad.read_h5ad(valid)
+    query.var_names = 'other_' + query.var_names
+    query.write_h5ad(valid)
+    result = run_until_model('piano', several_files_args(tmp_path, [train], valid, '--n_top_genes', '-1'))
+    assert result.returncode != 0
+    assert 'no genes in common' in result.stderr
+    assert 'Training PIANO model' not in result.stdout
+
+
+@pytest.mark.parametrize('options', [('--mode', 'scvi'), ('--plot_counterfactual',)])
+def test_missing_validation_gene_fails_before_training(tmp_path, options):
+    train = write_with_genes_shuffled(tmp_path, 'train', seed=1)
+    valid = write_adata(tmp_path, n_genes=N_GENES - 1)
+    args = several_files_args(tmp_path, [train], valid, '--n_top_genes', '-1', *options)
     result = run_until_model('piano', args)
     assert result.returncode != 0
     assert 'missing' in result.stderr and f'gene_{N_GENES - 1}' in result.stderr
