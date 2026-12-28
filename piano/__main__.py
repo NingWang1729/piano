@@ -141,16 +141,16 @@ def check_num_workers_fits_memory_mode(parser, args):
 
 def get_piano_only_flags_given(parser, args):
     """
-    Return the flags of PIANO_ONLY_FLAGS given away from their defaults.
+    Return the PIANO-only flags that scVI mode rejects.
 
-    --parameterization is compared in any case, as the model classes compare it. --adversarial False is not counted,
-    since it asks for no adversary, and scVI mode has none.
+    For compatibility, accept the former PIANO default --parameterization ksi-psi in any case.
+    --adversarial False asks for no adversary, and scVI mode has none.
     """
     given = []
     for flag in PIANO_ONLY_FLAGS:
         value, default = getattr(args, flag), parser.get_default(flag)
-        if flag == 'parameterization':
-            value = value.lower()
+        if flag == 'parameterization' and value is not None and value.lower() == 'ksi-psi':
+            continue
         if flag == 'adversarial':
             value = True if optional_bool(value) else default
         if value != default:
@@ -229,8 +229,7 @@ def get_model_kwargs(args, memory_mode):
                 'matmul_precision': defaults['matmul_precision']}
     return {
         **shared,
-        **given_keywords(adversarial=optional_bool(args.adversarial)),
-        'parameterization': args.parameterization,
+        **given_keywords(adversarial=optional_bool(args.adversarial), parameterization=args.parameterization),
         'decoder_dropout_rate': args.decoder_dropout_rate,
         'stratify_column': args.stratify_column,
         'samples_per_class': args.samples_per_class,
@@ -517,7 +516,7 @@ if __name__ == '__main__':
     flag_or_alias = parser.add_mutually_exclusive_group()
     flag_or_alias.add_argument("--distribution", type=str, default=None, help="Distribution for log-likelihood, 'nb' or 'zinb'. Default = 'nb' (scVI mode: 'zinb')")
     flag_or_alias.add_argument("--gene_likelihood", type=str, default=None, help="scvi-tools' name of --distribution, an alias (not with --distribution)")
-    parser.add_argument("--parameterization", type=str, default='ksi-psi', help="Parameterization for negative binomial. Default = 'ksi-psi'")
+    parser.add_argument("--parameterization", type=str, default=None, help="PIANO negative binomial parameterization. Default = 'mu-theta'. Use 'ksi-psi' for the previous default.")
 
     # Training parameters
     parser.add_argument("--stratify_column", type=str, default=None, help="Column for stratified training")

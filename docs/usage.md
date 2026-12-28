@@ -353,7 +353,10 @@ no files. A leading '~' in the folder stands for the home folder, and '' raises 
 ### Training on from a checkpoint
 
 To train a finished run for more epochs, load one of its files into a model built with the same settings and genes.
-Then train into a new folder:
+For weights trained with PIANO 0.5.0's default, pass `parameterization='ksi-psi'` when creating the model before
+`load_weights()`. A folder written by `save()` already records the parameterization for `load()`.
+
+Train into a new folder.
 
 ```python
 model = piano.model.PIANO(adata, layer='counts', categorical_covariate_keys=['batch'])

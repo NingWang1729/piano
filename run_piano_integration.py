@@ -153,7 +153,7 @@ def train_piano(adatas, covariate_keys, max_epochs, outdir):
         n_hidden=256,
         latent_size=32,
         distribution='nb',  # Or 'zinb'
-        parameterization='ksi-psi',  # Or 'mu-theta'
+        parameterization='mu-theta',  # Or 'ksi-psi'
         adversarial=True,
         decoder_dropout_rate=0.0,
         memory_mode=None,  # None: 'GPU' on a GPU, 'CPU' on the CPU; 'SparseGPU' or 'SparseCPU' hold less in memory

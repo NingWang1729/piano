@@ -49,8 +49,8 @@ Counterfactual inference is optional. On both PIANO variants, `network.get_count
 counts. Pass `mask` and `counterfactuals` to replace encoded covariates, or use `model.get_counterfactuals` with
 named covariates and AnnData. Both scVI variants raise `NotImplementedError` on the network call.
 
-- `EtudeKsiPsi`: PIANO's default negative binomial parameterization (`parameterization='ksi-psi'`).
-- `EtudeMuTheta`: PIANO with mean and inverse dispersion (`parameterization='mu-theta'`).
+- `EtudeMuTheta` uses the negative binomial mean and inverse dispersion (default, `parameterization='mu-theta'`).
+- `EtudeKsiPsi` fits a generalized linear model for the negative binomial mean (`parameterization='ksi-psi'`).
 - `EtudeSCVI`: scvi-tools 1.4.2's VAE. It is the network of `piano.model.SCVI`.
 - `ExactEtudeSCVI`: an `EtudeSCVI` that computes bit for bit as scvi-tools does. It is the network of
   `piano.model.SCVI(exact=True)`.
