@@ -87,8 +87,11 @@ def test_layer_norm_rejects_one_hidden_unit():
 
 @pytest.mark.parametrize('network', [EtudeKsiPsi, EtudeMuTheta])
 def test_network_rejects_layer_norm_with_one_hidden_unit(network):
+    # Reject the invalid width before initializing any random weights.
+    before = torch.random.get_rng_state()
     with pytest.raises(ValueError, match='n_hidden'):
         network(n_hidden=1, layer_norm=True)
+    assert torch.equal(torch.random.get_rng_state(), before)
 
 def test_layer_norm_rejects_one_hidden_unit_before_reading_data(reject_cli, tmp_path):
     from test_cli_scvi_mode import cli_args
