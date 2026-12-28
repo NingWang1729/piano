@@ -96,7 +96,6 @@ class _PianoMixin:
         # Save architecture (Must be Python ints)
         self.input_size = int(input_size)
         self.n_hidden = int(n_hidden)
-        validate_layer_norm_width(self.n_hidden, layer_norm)
         self.n_layers = int(n_layers)
         self.latent_size = int(latent_size)
         self.n_total_covariate_dims = int(n_total_covariate_dims)
@@ -115,8 +114,9 @@ class _PianoMixin:
 
         # Encoder layers
         layers = []
+        normalization = self._build_normalization(layer_norm)
         layers.append(nn.Linear(self.input_size, self.n_hidden))
-        layers.append(self._build_normalization(layer_norm))
+        layers.append(normalization)
         layers.append(nn.ReLU())
         layers.append(nn.Dropout(p=self.dropout_rate))
         for _ in range(self.n_layers - 1):
@@ -251,6 +251,7 @@ class _PianoMixin:
 
     def _build_normalization(self, layer_norm):
         """Build the normalization for one encoder or decoder hidden layer."""
+        validate_layer_norm_width(self.n_hidden, layer_norm)  # Centering a single hidden unit always gives zero.
         batch_norm = nn.BatchNorm1d(self.n_hidden, eps=self.bn_eps, momentum=self.bn_moment)
         if not layer_norm:
             return batch_norm
