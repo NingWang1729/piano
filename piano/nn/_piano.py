@@ -24,6 +24,7 @@ from torch import nn
 from torch.distributions import NegativeBinomial, Normal
 from torch.distributions.kl import _kl_normal_normal
 
+from piano.core.config import validate_layer_norm_width
 from . import _inference
 from ._base import Etude
 
@@ -86,12 +87,14 @@ class _PianoMixin:
         adversarial: bool = True,
         count_thinning: tuple[float, float] | None = None,
         input_dropout_rate: float = 0.0,
+        layer_norm: bool = False,
     ):
         super().__init__()
 
         # Save architecture (Must be Python ints)
         self.input_size = int(input_size)
         self.n_hidden = int(n_hidden)
+        validate_layer_norm_width(self.n_hidden, layer_norm)
         self.n_layers = int(n_layers)
         self.latent_size = int(latent_size)
         self.n_total_covariate_dims = int(n_total_covariate_dims)
@@ -109,12 +112,12 @@ class _PianoMixin:
         # Encoder layers
         layers = []
         layers.append(nn.Linear(self.input_size, self.n_hidden))
-        layers.append(nn.BatchNorm1d(self.n_hidden, eps=self.bn_eps, momentum=self.bn_moment))
+        layers.append(self._build_normalization(layer_norm))
         layers.append(nn.ReLU())
         layers.append(nn.Dropout(p=self.dropout_rate))
         for _ in range(self.n_layers - 1):
             layers.append(nn.Linear(self.n_hidden, self.n_hidden))
-            layers.append(nn.BatchNorm1d(self.n_hidden, eps=self.bn_eps, momentum=self.bn_moment))
+            layers.append(self._build_normalization(layer_norm))
             layers.append(nn.ReLU())
             layers.append(nn.Dropout(p=self.dropout_rate))
         self.encoder_layers = nn.Sequential(*layers)
@@ -124,12 +127,12 @@ class _PianoMixin:
         # Decoder layers
         layers = []
         layers.append(nn.Linear(self.latent_size + self.n_total_covariate_dims, self.n_hidden))
-        layers.append(nn.BatchNorm1d(self.n_hidden, eps=self.bn_eps, momentum=self.bn_moment))
+        layers.append(self._build_normalization(layer_norm))
         layers.append(nn.ReLU())
         layers.append(nn.Dropout(p=self.decoder_dropout_rate))
         for _ in range(self.n_layers - 1):
             layers.append(nn.Linear(self.n_hidden, self.n_hidden))
-            layers.append(nn.BatchNorm1d(self.n_hidden, eps=self.bn_eps, momentum=self.bn_moment))
+            layers.append(self._build_normalization(layer_norm))
             layers.append(nn.ReLU())
             layers.append(nn.Dropout(p=self.decoder_dropout_rate))
         self.decoder_layers = nn.Sequential(*layers)
@@ -173,6 +176,14 @@ class _PianoMixin:
             self.batch_classifier = None
 
         self._augmentations = self._build_augmentations()
+
+    def _build_normalization(self, layer_norm):
+        """Build the normalization for one encoder or decoder hidden layer."""
+        batch_norm = nn.BatchNorm1d(self.n_hidden, eps=self.bn_eps, momentum=self.bn_moment)
+        if not layer_norm:
+            return batch_norm
+        # Nesting changes the batch normalization weight names so load_weights detects a different architecture.
+        return nn.Sequential(nn.LayerNorm(self.n_hidden, eps=self.bn_eps, elementwise_affine=False), batch_norm)
 
     def _init_glm(self):
         self.b_mu = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)

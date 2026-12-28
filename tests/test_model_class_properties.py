@@ -220,7 +220,7 @@ def test_best_epoch_cannot_be_set(model_class):
 # ---------------------------------------------------------------------------
 # Settings only one class takes
 PIANO_ONLY = ('adversarial', 'parameterization', 'decoder_dropout_rate', 'count_thinning', 'input_dropout_rate',
-              'sparse_continuous_covariate_keys',
+              'layer_norm', 'sparse_continuous_covariate_keys',
               'stratify_column', 'samples_per_class', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs')
 SCVI_ONLY = ('exact', 'dispersion', 'train_size')
 # scvi-tools' names, which the view never shows (it shows the field names), and the settings no class takes

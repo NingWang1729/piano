@@ -38,6 +38,7 @@ The network settings below take effect when you create the model. See [model usa
 | `decoder_dropout_rate` | 0 | — | — | — | — |
 | `input_dropout_rate` | 0 | — | — | — | — |
 | `count_thinning` | None | — | — | — | — |
+| `layer_norm` | False | — | — | — | — |
 | `batchnorm_eps` | 1e-5 | 1e-3 | 1e-3 | 1e-3 | 1e-3 |
 | `batchnorm_momentum` | 0.1 | 0.01 | 0.01 | 0.01 | 0.01 |
 | `epsilon` | 1e-5 | 1e-4 | 1e-4 | 1e-4 | 1e-4 |

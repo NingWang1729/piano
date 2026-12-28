@@ -29,7 +29,7 @@ What the two classes share:
   names the argument. For example, the str 'False' is the wrong type for a True/False argument, and so is 2.0 for an
   integer.
 
-The constructor options specific to `piano.model.PIANO` include `decoder_dropout_rate`, `count_thinning`, `input_dropout_rate`,
+The constructor options specific to `piano.model.PIANO` include `decoder_dropout_rate`, `layer_norm`, `count_thinning`, `input_dropout_rate`,
 `adversarial`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, and `samples_per_class`.
 
 PIANO does not accept `exact` or `dispersion`. Its `train()` takes `train_size` only as None and does not take
@@ -206,6 +206,11 @@ model with any number of workers.
 - `piano.model.SCVI` trains as scvi-tools does, with Adam, lr 1e-3, weight decay 1e-6, and eps 0.01.
 - `dropout_rate` (0.1) is the dropout of the encoder layers only. `decoder_dropout_rate` (PIANO only, 0 by default)
   is that of the decoder layers. The adversary has no dropout.
+- Set `layer_norm=True` to normalize each cell across hidden units before batch normalization in every
+  encoder and decoder hidden layer. This applies during both training and inference. Layer normalization
+  uses `batchnorm_eps` and has no learned scale or shift. The adversary stays unchanged.
+  Use at least two hidden units (`n_hidden >= 2`) because a single unit normalizes to zero for every cell.
+  The default is `False`. Use the same setting when loading weights.
 - With `input_dropout_rate=0.1`, PIANO independently hides each gene of each cell with probability 0.1
   after optional count thinning. It leaves retained counts unchanged. This affects only the encoder during
   training. Library sizes, reconstruction targets, and inference use the original counts. The default is 0.

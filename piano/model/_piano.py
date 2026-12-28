@@ -100,8 +100,10 @@ class PIANO(_BaseModel):
     :param count_thinning: Optional pair of retention probabilities (0 < minimum <= maximum <= 1). During training,
         draw a uniform probability for each gene in each cell and thin its integer count by binomial sampling.
         Only the encoder sees the thinned counts. None (default) disables thinning.
-    :param batchnorm_eps: The batch normalization layers' eps, added to the variance, a number above 0; None (default):
-        1e-5, torch's default.
+    :param layer_norm: Apply layer normalization without a learned scale or shift before batch normalization
+        in every encoder and decoder hidden layer. Requires n_hidden of at least 2. Off by default.
+    :param batchnorm_eps: Positive number added to the variance in batch normalization and, when enabled, layer
+        normalization. None uses the torch default of 1e-5.
     :param batchnorm_momentum: The weight of each new minibatch in the batch normalization layers' running statistics,
         a number in [0, 1]; None (default): 0.1, torch's default. 0 freezes the running statistics. torch's cumulative
         average (torch's momentum=None) is not available.
@@ -150,7 +152,7 @@ class PIANO(_BaseModel):
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
                  n_hidden=PIANO_DEFAULTS['n_hidden'], latent_size=None, n_layers=PIANO_DEFAULTS['n_layers'],
                  dropout_rate=0.1, decoder_dropout_rate=0.0, count_thinning=None, input_dropout_rate=0.0,
-                 batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
+                 layer_norm=False, batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
                  distribution=None, parameterization='mu-theta', adversarial=PIANO_DEFAULTS['adversarial'],
                  stratify_column=None, samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None,
                  num_workers='auto', compile_model=None, matmul_precision=PIANO_DEFAULTS['matmul_precision'],
