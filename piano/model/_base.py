@@ -125,6 +125,8 @@ def _check_weights_fit_network(weights, network, path):
         raise ValueError(f"{path} does not hold this model's weights (missing: {missing[:5]}, not in this model: "
                          f"{extra[:5]}): {fix}")
     for name, tensor in expected.items():
+        if name == 'gene_availability' and not torch.equal(tensor.cpu(), weights[name].cpu()):
+            raise ValueError(f"{path} has a different gene_availability table. Use the original batch panels.")
         if weights[name].shape != tensor.shape:
             raise ValueError(f"{path} does not fit this model: its {name} has shape {tuple(weights[name].shape)}, this "
                              f"model's {tuple(tensor.shape)}: {fix}")

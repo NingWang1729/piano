@@ -44,7 +44,7 @@ Some flags only make sense in one mode:
 - `--exact True` needs `--mode scvi`. Otherwise it is a usage error.
 - In scVI mode, leave out PIANO-only flags to avoid a usage error. The PIANO-only flags are the
   adversary's flags, `--parameterization`, `--decoder_dropout_rate`, `--input_dropout_rate`, `--count_thinning`,
-  `--stratify_column`, `--samples_per_class`, `--layer_norm`, and `--early_stopping_monitor`.
+  `--gene_availability`, `--stratify_column`, `--samples_per_class`, `--layer_norm`, and `--early_stopping_monitor`.
   - For compatibility, scVI mode accepts the former PIANO default `--parameterization ksi-psi` in any case.
     It rejects `--parameterization mu-theta`.
   - `--adversarial False` asks for no adversary, so it is allowed in scVI mode.
@@ -113,7 +113,12 @@ file.
 
 ## Gene selection
 
-The model classes train on all genes they are given, so `python -m piano` selects genes before training. It uses
+For [different gene panels](usage.md#different-gene-panels), use `--batch_key platform --gene_availability auto`
+when each training file contains exactly its measured genes. For padded training files, replace `auto` with a path to a JSON
+object such as `{"single_cell": ["A", "B"], "spatial": ["B", "C"]}`. This mode uses the full union. Omit
+`--geneset_path` and `--n_top_genes`. Select genes in each file before training if necessary.
+
+Without panel information, `python -m piano` selects genes before training. It uses
 `piano.pp.highly_variable_genes`, which runs Seurat v3 on the raw counts of all training files.
 The `--batch_key` column identifies the batches.
 
@@ -121,7 +126,7 @@ The `--batch_key` column identifies the batches.
 - `--n_top_genes N` selects N highly variable genes. With `--geneset_path`, they are ranked within the gene set.
 - `--n_top_genes` of 0 or less (e.g. -1) keeps all genes of the first training file, or the whole gene set. Use it
   when the genes are already selected, for a targeted panel, or to reproduce scvi-tools.
-- Every training file must have the selected genes.
+- Without panel information, every training file must have the selected genes.
 
 ## Devices and output
 
@@ -171,11 +176,24 @@ For example, suppose the encoder expects `[A, B, C]`. A validation cell with cou
 for `[C, A, D]` enters the encoder as `[2, 0, 7]`. The encoder ignores batch labels and covariates.
 Include any observation columns requested for plot colors or benchmarking.
 
+`--gene_availability` changes which genes the model trains on. The same validation rule applies
+with or without it. Without the flag, the encoder uses the selected training genes. With the flag,
+it uses the union of the training panels.
+
+**List only training batches.** For example, if the training files have `single_cell` and `spatial`
+in the `platform` column, the complete mapping could be
+`{"single_cell": ["A", "B"], "spatial": ["B", "C"]}`. With `auto`, PIANO infers the mapping from the training
+files alone. Adding a batch found only in validation raises an unused batch error. Even if the
+validation cell above is labeled `single_cell`, the encoder still receives its count for C. Replace nonzero
+placeholders for unmeasured genes with zeros before passing a separate validation file.
+
 - `--save_adata` saves the shared genes in model order, without zero padding.
 - `--plot_unintegrated` normalizes all validation genes before computing principal components on
   shared genes. It needs at least two cells and two shared genes. The component count is capped
   below both dimensions.
-- scVI mode and `--plot_counterfactual` require all selected training genes.
+- scVI mode requires all selected training genes. For `--plot_counterfactual` with declared panels,
+  supply known training batch labels and all genes measured in those batches. Otherwise counterfactual
+  plots require all selected training genes.
 
 `python -m piano --help` lists the defaults. In the tables, "both" means both modes. "PIANO" marks the PIANO-only
 flags. See the scVI mode exceptions above.
@@ -224,6 +242,7 @@ flags. See the scVI mode exceptions above.
 | `--parameterization` | the negative binomial parameterization, 'mu-theta' (default) or 'ksi-psi' | PIANO |
 | `--adversarial` | train with an adversary (`True`/`False`) | PIANO |
 | `--decoder_dropout_rate` | the dropout of the decoder's hidden layers | PIANO |
+| `--gene_availability` | `auto` or a JSON file of measured genes by training batch. [How validation genes are aligned](#which-validation-genes-reach-the-encoder) | PIANO |
 | `--input_dropout_rate` | probability of hiding each encoder input during training, from 0 (default) up to but excluding 1 | PIANO |
 | `--count_thinning MIN MAX` | [thin integer encoder inputs](usage.md#count-thinning) during training (0 < MIN ≤ MAX ≤ 1) | PIANO |
 | `--layer_norm` | apply layer normalization before batch normalization in the encoder and decoder (`True`/`False`, default `False`). Requires `--n_hidden` of at least 2 | PIANO |

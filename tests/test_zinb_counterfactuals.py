@@ -156,7 +156,8 @@ def batch_and_reference_means(module, x_aug, mc_samples):
         output = module.get_batch_counterfactuals(x_aug, mc_samples=mc_samples)
 
         torch.manual_seed(0)  # Same draws as above
-        x_raw, covariates_matrix, _, library = module._parse_augmented_matrix(x_aug)
+        x_raw, covariates_matrix, _, _ = module._parse_unmasked_batch(x_aug)
+        library = x_raw.sum(dim=1, keepdim=True)
         posterior_dist = module.posterior(x_raw)
         draws = posterior_dist.sample([mc_samples]) if mc_samples else [posterior_dist.loc]
         expected = torch.mean(torch.stack([

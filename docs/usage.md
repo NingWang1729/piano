@@ -78,9 +78,49 @@ piano.pp.highly_variable_genes(adata, n_top_genes=4096, layer='counts', batch_ke
 - A curated gene list is a text file with one gene name per line. To use one, you can subset every AnnData to
   `genes = piano.utils.read_gene_set_genes(adata.var_names, path)` with `adata = adata[:, genes].copy()`. Or rank
   highly variable genes within the list with `piano.pp.highly_variable_genes(..., genes=genes)`.
-- Several training AnnDatas must have the same genes in the same order. Otherwise you get a `ValueError`.
+- By default, several training AnnDatas must have the same genes in the same order.
 - Creating a model warns if a training AnnData has a boolean `var['highly_variable']` column with False values,
   because that is a mask that was not applied. A column of another dtype is not read as a mask, and does not warn.
+
+### Different gene panels
+
+Suppose you have two AnnData objects or AnnTile datasets. In `single_cell_data`, the
+`platform` column in `.obs` contains `single_cell` and the measured genes are A and B.
+In `spatial_data`, the label is `spatial` and the measured genes are B and C.
+
+If each dataset contains only its measured genes, pass
+`PIANO([single_cell_data, spatial_data], batch_key='platform', gene_availability='auto')`.
+If you have already padded both datasets to the same columns, use the labels in
+`.obs['platform']` as keys and list the genes measured in each batch explicitly.
+
+```python
+panels = {'single_cell': ['A', 'B'], 'spatial': ['B', 'C']}
+model = PIANO([single_cell_data, spatial_data], batch_key='platform', gene_availability=panels)
+```
+
+A zero count alone cannot tell PIANO whether a gene was measured.
+Every input gene must be measured in at least one training batch.
+List only training batches. A batch that appears only in a latent query needs no entry and is rejected
+if included in the mapping.
+
+Use the default negative binomial distribution and `parameterization='mu-theta'`. During training,
+PIANO encodes the union in first-seen order with unmeasured counts set to zero. The joint decoder
+normalizes over measured genes in each cell and excludes unmeasured genes from the loss.
+
+`get_latent_representation()` uses the training panels to mask unmeasured entries. With an explicit
+query, `get_latent_representation(adata)` uses every supplied model gene and ignores batch labels
+and covariates. Replace nonzero placeholders in padded queries with zeros before calling it.
+A query containing only A and C is valid even though neither training panel measured both genes.
+Check embedding quality on held-out cells when the query differs from the training panels.
+
+For `get_counterfactuals`, supply known batch labels and all genes measured in those batches.
+The original batch labels identify the measured genes even when you request a different target batch.
+
+With `get_counterfactuals(covariates=None)`, genes outside the cell's panel have zero output.
+A target batch predicts its own genes. A mixture of batches predicts their union, and the default marginal
+predicts all genes. Each draw is scaled so that the predicted total on genes shared with the source
+matches the observed count on those genes. An empty overlap or zero predicted mass raises an error.
+A shared count of zero yields zero predictions. Small overlaps can give unstable estimates.
 
 ## Covariates
 
@@ -106,6 +146,7 @@ Labels and missing values:
   also give a warning. `exact=True` needs a label for every cell.
 - For explicit queries, `get_latent_representation` ignores batch labels and covariates, including unseen categories.
   `get_counterfactuals` raises a `ValueError` for unseen categories unless `covariates` replaces that covariate.
+  With gene panels, the original batch label must always be known so PIANO can identify the source panel.
   'marginal' replaces every categorical covariate. A dict that names a sparse continuous covariate's category column
   replaces that covariate.
 - A categorical column must hold one kind of value, so not both 1 and '1'. Otherwise you get a `ValueError`.
@@ -337,8 +378,10 @@ For marginal expected counts, call `model.get_counterfactuals(covariates="margin
 `piano.model.SCVI.load`) loads it. They work as in scvi-tools, with `prefix`, `overwrite`, and `save_anndata`. A save
 holds the model's weights, history, and training split.
 
-- `load` needs the model's genes in the same order. Otherwise it raises a `ValueError` that names the difference,
-  where scvi-tools only warns and does not reorder them. A missing layer or covariate column also raises an error.
+- `load` attaches training data. For a PIANO model with gene panels, each dataset needs known batch
+  labels and all genes measured in its batches, in any order. Other models require the model genes
+  in the original order. Missing layers or required covariates raise an error. To embed a new panel,
+  load the saved PIANO model and pass the query directly to `get_latent_representation`.
   `load` writes nothing into the AnnData.
 - `train()` on a loaded model trains it for more epochs, starting from the saved weights. A loaded model cannot learn
   new categorical labels, so `train()` raises a `ValueError` for them.

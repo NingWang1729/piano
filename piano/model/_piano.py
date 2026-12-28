@@ -17,6 +17,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
 from piano._warnings import warn
+from piano.core.adata_checks import checked_adata_list
+from piano.core.panels import resolve_gene_availability
 from piano.core.config import EARLY_STOPPING_MONITORS, check_covariate_kinds, validate_integer
 from piano.core.defaults import PIANO_DEFAULTS, PIANO_DISTRIBUTION
 from piano.core.counterfactuals import (
@@ -76,11 +78,17 @@ class PIANO(_BaseModel):
 
     A cell whose value of batch_key or of a categorical covariate is 'Unknown' (this exact string, case-sensitive) has
     no label for that covariate: the covariate is all zeros for it. A missing value (NaN, None, pd.NA) is encoded the
-    same way, with a warning. Explicit latent queries ignore batch labels and covariates.
+    same way, with a warning. With gene_availability, training and counterfactual prediction require a known
+    source batch for each cell. Explicit latent queries ignore batch labels and covariates.
 
-    :param adata: An AnnData or an open AnnTile with raw counts, or a list with the same genes in the same order.
-        Indexed sources use X directly. Leave layer and sparse_continuous_covariate_keys unset.
+    :param adata: An AnnData or an open AnnTile with raw counts, or a list with matching genes unless
+        gene_availability specifies panels.
+        Open AnnTile datasets use X directly. Leave layer and sparse_continuous_covariate_keys unset.
     :param layer: The layer holding the raw counts; None: X.
+    :param gene_availability: With batch_key, use 'auto' for each dataset's gene names or map each batch label to
+        its measured genes. Training uses the union in first-seen order. Explicit latent queries ignore batch labels,
+        so replace unmeasured entries in a padded query with zeros. Only measured training genes contribute to the
+        reconstruction loss. Requires mu-theta and negative binomial counts. None assumes matching genes.
     :param batch_key: Accepted for scripts written for scVI: the batch column of obs, which becomes the first
         categorical covariate; None: none. Also listed in categorical_covariate_keys, it is used once, first, with a
         warning.
@@ -146,9 +154,9 @@ class PIANO(_BaseModel):
     _setting_defaults = {'latent_size': PIANO_DEFAULTS['latent_size'], 'distribution': PIANO_DISTRIBUTION}
     # scVI's settings, which PIANO takes no argument for (dispersion only None, train_size only None), and the settings'
     # batch_key, which is scVI mode's: PIANO holds its batch_key as the first categorical covariate key
-    _settings_not_taken = ('exact', 'dispersion', 'train_size', 'batch_key', 'gene_availability')
+    _settings_not_taken = ('exact', 'dispersion', 'train_size', 'batch_key')
 
-    def __init__(self, adata, *, layer=None, batch_key=None, categorical_covariate_keys=None,
+    def __init__(self, adata, *, layer=None, batch_key=None, gene_availability=None, categorical_covariate_keys=None,
                  continuous_covariate_keys=None, sparse_continuous_covariate_keys=None,
                  n_hidden=PIANO_DEFAULTS['n_hidden'], latent_size=None, n_layers=PIANO_DEFAULTS['n_layers'],
                  dropout_rate=0.1, decoder_dropout_rate=0.0, count_thinning=None, input_dropout_rate=0.0,
@@ -162,6 +170,9 @@ class PIANO(_BaseModel):
         del init_args['other_keywords']
         _check_constructor_keywords(other_keywords)
         settings = resolve_constructor_settings(init_args, self._setting_defaults, exclude=('batch_key', 'dispersion'))
+        if gene_availability is not None:
+            settings['gene_availability'] = resolve_gene_availability(checked_adata_list(adata), batch_key,
+                                                                      gene_availability)
         if dispersion is not None:
             raise ValueError(f"dispersion={dispersion!r} is scVI's inverse dispersion setting, which PIANO's model "
                              "does not have: leave it out, or use piano.model.SCVI")
@@ -218,7 +229,8 @@ class PIANO(_BaseModel):
         initial weights, without a warning.
 
         :param adata: None: the training cells (several AnnDatas concatenated in the order given); else an AnnData with
-            the model's genes and covariate columns.
+            the model's genes and covariate columns. With gene_availability each source batch needs its measured
+            genes. Predictions cover the target panel and scale to the observed count on overlapping genes.
         :param covariates: 'marginal' (default) averages each categorical covariate over its labels and keeps each
             cell's continuous covariates, which gives batch-corrected counts. None keeps each cell's own covariates,
             which gives the reconstruction. A dict {covariate: value} replaces the covariates it names for every cell
@@ -255,6 +267,9 @@ class PIANO(_BaseModel):
         # The arguments first, before any data are read, so typos fail fast; the decoder needs the covariates the model
         # was trained with. The memory mode after them, as its GPU fallback warns
         check_counterfactual_covariates(covariates, config)
+        if config.model.gene_availability is not None and isinstance(covariates, dict):
+            if 'Unknown' in covariates.get(config.categorical_covariate_keys[0], ()):
+                raise ValueError("gene_availability requires a known target batch. Replace 'Unknown' with its label.")
         check_mc_samples(mc_samples)
         memory_mode = inference_memory_mode(memory_mode, config)
         self._check_memory_mode_reads_sparse_covariates(memory_mode)

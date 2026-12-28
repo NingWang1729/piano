@@ -1,4 +1,5 @@
 import argparse
+import json
 from contextlib import nullcontext
 from functools import partial
 from importlib.util import find_spec
@@ -65,7 +66,7 @@ sc.settings.n_jobs = -1
 # Flags that only piano.model.PIANO takes (PIANO mode); piano.model.SCVI has no such keywords, so scVI mode refuses them
 PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
                     'stratify_column', 'samples_per_class', 'decoder_dropout_rate', 'early_stopping_monitor', 'cell_order',
-                    'count_thinning', 'input_dropout_rate', 'layer_norm']
+                    'count_thinning', 'input_dropout_rate', 'layer_norm', 'gene_availability']
 
 # The flags named after scvi-tools' arguments, by the setting each sets, as the model classes take them
 FLAG_ALIASES = {**CONSTRUCTOR_ALIASES, **PLAN_KWARGS_ALIASES, **TRAINER_KWARGS_ALIASES}
@@ -89,6 +90,20 @@ def optional_bool(value):
     return None if value is None else value == 'True'
 
 
+def read_gene_availability(value):
+    """Read a batch-to-genes mapping or infer panels from source files."""
+    if value.lower() == 'auto':
+        return 'auto'
+    try:
+        with open(value, encoding='utf-8') as stream:
+            mapping = json.load(stream)
+    except (OSError, ValueError) as error:
+        raise argparse.ArgumentTypeError(f"Cannot read panel file {value!r}. {error}") from error
+    if not isinstance(mapping, dict):
+        raise argparse.ArgumentTypeError("Expected a JSON object mapping batch labels to lists of measured genes.")
+    return mapping
+
+
 def check_mode_arguments(parser, args):
     """
     Stop with a usage error for arguments the mode cannot take, before any data is read.
@@ -103,6 +118,11 @@ def check_mode_arguments(parser, args):
             validate_layer_norm_width(args.n_hidden, args.layer_norm == 'True', prefix='--')
     except ValueError as err:
         parser.error(str(err))
+    if args.gene_availability is not None and args.mode == 'piano':
+        if args.batch_key is None:
+            parser.error("--gene_availability needs --batch_key to identify each cell's panel")
+        if args.geneset_path is not None or (args.n_top_genes or 0) > 0:
+            parser.error("--gene_availability uses all input genes. Omit --geneset_path and --n_top_genes.")
     if args.mode == 'scvi' and args.plot_counterfactual:
         parser.error("--plot_counterfactual is not available in scVI mode, which has no counterfactuals yet: leave it out, or use --mode piano")
     piano_only_flags = get_piano_only_flags_given(parser, args) if args.mode == 'scvi' else []
@@ -236,6 +256,7 @@ def get_model_kwargs(args, memory_mode):
         'decoder_dropout_rate': args.decoder_dropout_rate,
         'count_thinning': args.count_thinning,
         'input_dropout_rate': args.input_dropout_rate,
+        'gene_availability': args.gene_availability,
         'layer_norm': args.layer_norm == 'True',
         'stratify_column': args.stratify_column,
         'samples_per_class': args.samples_per_class,
@@ -385,15 +406,18 @@ def main(args):
             adata_train_list = [read_adata(args.adata_train_list)]
 
         print(f"Training on: {adata_train_list}")
-        with time_code('HVG selection (Seurat v3)'):
-            # Default DEFAULT_N_TOP_GENES HVGs, -1 all genes; with a gene set, the whole set unless 0 < --n_top_genes < its size (_get_cli_genes)
-            gene_set_genes = None if args.geneset_path is None else read_gene_set_genes(adata_train_list[0].var_names, args.geneset_path)
-            _print_cli_gene_selection(args.n_top_genes, gene_set_genes)
-            var_names = _get_cli_genes(adata_train_list, args.n_top_genes, batch_key, gene_set_genes)
-            _check_cli_files_have_genes(adata_train_list, var_names)
-            if gene_set_genes is not None:
-                print(f"  - The {len(var_names)} genes used (and set as highly_variable) are: {var_names}")
-            del gene_set_genes
+        if args.gene_availability is not None:
+            var_names = pd.Index(dict.fromkeys(gene for source in adata_train_list for gene in source.var_names))
+        else:
+            with time_code('HVG selection (Seurat v3)'):
+                # Default DEFAULT_N_TOP_GENES HVGs, -1 all genes; with a gene set, the whole set unless 0 < --n_top_genes < its size (_get_cli_genes)
+                gene_set_genes = None if args.geneset_path is None else read_gene_set_genes(adata_train_list[0].var_names, args.geneset_path)
+                _print_cli_gene_selection(args.n_top_genes, gene_set_genes)
+                var_names = _get_cli_genes(adata_train_list, args.n_top_genes, batch_key, gene_set_genes)
+                _check_cli_files_have_genes(adata_train_list, var_names)
+                if gene_set_genes is not None:
+                    print(f"  - The {len(var_names)} genes used (and set as highly_variable) are: {var_names}")
+                del gene_set_genes
 
     if not args.train_only:
         use_first_train = args.adata_valid is None or args.adata_valid == args.adata_train_list[0]
@@ -407,7 +431,8 @@ def main(args):
             else:
                 adata_valid = read_adata(args.adata_valid)
             # Keep the original PIANO query so the encoder can report missing and extra genes once.
-            require_all = args.mode == 'scvi' or args.plot_counterfactual
+            # With declared panels, counterfactuals require the genes measured in each original batch.
+            require_all = args.mode == 'scvi' or (args.plot_counterfactual and args.gene_availability is None)
             shared_genes = validation_genes(adata_valid, var_names, require_all)
 
     if args.plot_unintegrated:
@@ -429,14 +454,15 @@ def main(args):
             visualize_embedding(adata_valid, 'X__Original__PCA', compute_neighbors, compute_umap,
                                 random_state, umap_labels, outdir)
 
-    with time_code('Subset data to training genes'):
-        # The model trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
-        adata_train_list = [select_training_genes(source, var_names) for source in adata_train_list]
-        if not args.train_only:
-            if use_first_train:
-                adata_valid = adata_train_list[0]
-            elif args.mode == 'scvi':
-                adata_valid = select_training_genes(adata_valid, var_names)
+    if args.gene_availability is None:
+        with time_code('Subset data to training genes'):
+            # The model trains on all genes it is given, so every training AnnData gets the selected genes, in the same order
+            adata_train_list = [select_training_genes(source, var_names) for source in adata_train_list]
+            if not args.train_only:
+                if use_first_train:
+                    adata_valid = adata_train_list[0]
+                elif args.mode == 'scvi':
+                    adata_valid = select_training_genes(adata_valid, var_names)
 
     with time_code('Training PIANO model'):
         # piano.model.PIANO in PIANO mode, piano.model.SCVI in scVI mode; settings not given take the CLI's mode defaults
@@ -592,6 +618,10 @@ if __name__ == '__main__':
     parser.add_argument("--compile_model", type=str, choices=['True', 'False'], default=None, help="Compile the training step with torch.compile, on a GPU or the CPU (True/False); the CPU needs a C++ compiler such as g++. Default = True (False with --exact True)")
 
     # Validation parameters
+    parser.add_argument("--gene_availability", type=read_gene_availability,
+                        help="PIANO only. Requires --batch_key. Use auto to infer measured genes per training file "
+                             "or give a JSON file mapping training batches only to measured genes. The encoder "
+                             "uses the training union. Separate latent queries always align by gene name.")
     parser.add_argument("--batch_key", type=str, help="Batch key for HVG selection and benchmarking (which needs it), and the model's batch: with --mode piano the first categorical covariate (listing it in --categorical_covariate_keys too is fine), with --mode scvi the scVI batch (without it, all cells are one batch)")
     parser.add_argument("--geneset_path", type=str, default=None, help="Path to a gene set (one gene per line, no header) to select genes from instead of the whole transcriptome: the whole set by default, or --n_top_genes HVGs within it")
     parser.add_argument("--umap_labels", nargs='*', type=str, help="Colors for UMAPs: the obs columns to color them by")

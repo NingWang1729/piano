@@ -224,6 +224,7 @@ class ModelState:
         if config.training.random_seed is None:
             raise ValueError("The saved settings hold no random_seed, which the model is built with")
         encodings = Encodings.from_dict(values['encodings'])
+        _validate_saved_panels(config, encodings)
         network, _ = build_network(config, encodings, config.training.random_seed)
         network.load_state_dict(values['weights'], strict=True)
         n_cells = values['n_obs']
@@ -234,6 +235,24 @@ class ModelState:
             train_indices=_indices_of_packed_mask(values['train_mask'], n_cells) if has_split else None,
             validation_indices=_indices_of_packed_mask(values['validation_mask'], n_cells) if has_split else None,
         )
+
+
+def _validate_saved_panels(config, encodings):
+    """Check that query requirements and the network mask refer to the same batches and genes."""
+    mapping = config.model.gene_availability
+    rows = encodings.gene_availability
+    if mapping is None and rows is None:
+        return
+    error = "Saved gene_availability does not match the model's batch and gene encodings"
+    if mapping is None or rows is None or not config.categorical_covariate_keys:
+        raise ValueError(error)
+    codes = encodings.categorical[config.categorical_covariate_keys[0]]
+    if len(rows) != len(mapping) or set(mapping) != {label for label, code in codes.items() if code >= 0}:
+        raise ValueError(error)
+    for label, genes in mapping.items():
+        row = rows[codes[label]]
+        if set(genes) != {gene for gene, measured in zip(encodings.var_names, row, strict=True) if measured}:
+            raise ValueError(error)
 
 
 def _check_split_fits(result):

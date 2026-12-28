@@ -37,7 +37,8 @@ def test_invalid_thinning_bounds(bounds):
 
 def reference_losses(network, batch, encoder_counts):
     """Reproduce the forward computation before augmentation with separately specified encoder counts."""
-    counts, covariates, categorical, library = network._parse_augmented_matrix(batch)
+    counts, covariates, categorical, _ = network._parse_unmasked_batch(batch)
+    library = counts.sum(dim=1, keepdim=True)
     posterior = network.posterior(encoder_counts)
     latent = posterior.rsample()
     proportions, logits = network._decode_latent(latent, covariates)

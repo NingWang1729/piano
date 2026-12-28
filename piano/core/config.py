@@ -82,7 +82,7 @@ EARLY_STOPPING_MONITORS = {
 
 # Settings unavailable in scVI mode must keep their field defaults below.
 SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate', 'count_thinning',
-                            'input_dropout_rate', 'layer_norm')
+                            'input_dropout_rate', 'layer_norm', 'gene_availability')
 
 # The settings that make up the model kwargs (Config.model_kwargs), the network's constructor settings
 MODEL_KWARGS_SETTINGS = (
@@ -746,6 +746,9 @@ class ModelConfig:
     def _check_piano_settings(self):
         """Validate the hidden width and require the default dispersion in PIANO mode."""
         validate_layer_norm_width(self.n_hidden, self.layer_norm)
+        if self.gene_availability is not None:
+            if str(self.parameterization).lower() != 'mu-theta' or self.distribution != 'nb':
+                raise ValueError("gene_availability requires parameterization='mu-theta' and distribution='nb'")
         # Compared as text in any case, so scVI mode's other dispersions get this error too, not scVI mode's
         if str(self.dispersion).lower() != 'gene-batch':
             raise ValueError(
