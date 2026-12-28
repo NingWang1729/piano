@@ -29,6 +29,21 @@ os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
 
 
 @pytest.fixture
+def compiled_distribution_defaults(monkeypatch):
+    """Use the distribution validation setting that torch.compile selects on its first call."""
+    # Importing Pyro later can turn validation back on. Its checks break a full graph.
+    # Restore the caller's setting after each test, even if compilation fails.
+    monkeypatch.setattr(torch.distributions.Distribution, '_validate_args', False)
+    # A different batch shape from an earlier test can make Dynamo retry with symbolic shapes.
+    # Each test checks a single model and requires its own full graph.
+    torch.compiler.reset()
+    try:
+        yield
+    finally:
+        torch.compiler.reset()
+
+
+@pytest.fixture
 def restore_determinism_flags(monkeypatch):
     """
     Restore torch's determinism flags and CUBLAS_WORKSPACE_CONFIG after the test.

@@ -65,7 +65,7 @@ sc.settings.n_jobs = -1
 # Flags that only piano.model.PIANO takes (PIANO mode); piano.model.SCVI has no such keywords, so scVI mode refuses them
 PIANO_ONLY_FLAGS = ['adversarial', 'parameterization', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
                     'stratify_column', 'samples_per_class', 'decoder_dropout_rate', 'early_stopping_monitor', 'cell_order',
-                    'count_thinning']
+                    'count_thinning', 'input_dropout_rate']
 
 # The flags named after scvi-tools' arguments, by the setting each sets, as the model classes take them
 FLAG_ALIASES = {**CONSTRUCTOR_ALIASES, **PLAN_KWARGS_ALIASES, **TRAINER_KWARGS_ALIASES}
@@ -233,6 +233,7 @@ def get_model_kwargs(args, memory_mode):
         **given_keywords(adversarial=optional_bool(args.adversarial), parameterization=args.parameterization),
         'decoder_dropout_rate': args.decoder_dropout_rate,
         'count_thinning': args.count_thinning,
+        'input_dropout_rate': args.input_dropout_rate,
         'stratify_column': args.stratify_column,
         'samples_per_class': args.samples_per_class,
     }
@@ -533,6 +534,8 @@ if __name__ == '__main__':
     flag_or_alias.add_argument("--min_kld_weight", type=float, default=None, help="Min KLD beta-annealing weight, the KL weight at the first epoch. Default = 0")
     flag_or_alias.add_argument("--min_kl_weight", type=float, default=None, help="scvi-tools' name of --min_kld_weight, an alias (not with --min_kld_weight)")
     parser.add_argument("--decoder_dropout_rate", type=float, default=0.0, help="Dropout of the decoder's hidden layers, a number in [0, 1) (PIANO mode only). Default = 0.0")
+    parser.add_argument("--input_dropout_rate", type=float, default=0.0,
+                        help="Probability of zeroing each encoder input during training, in [0, 1) (PIANO only). Default = 0.0")
     parser.add_argument("--count_thinning", type=float, nargs=2, metavar=('MIN', 'MAX'),
                         help="Thin integer encoder inputs during PIANO training with independent per-gene retention "
                              "probabilities uniform on [MIN, MAX] (0 < MIN <= MAX <= 1). Off by default.")

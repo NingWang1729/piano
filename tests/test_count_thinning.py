@@ -50,14 +50,17 @@ def reference_losses(network, batch, encoder_counts):
 @pytest.mark.parametrize('parameterization', ['mu-theta', 'ksi-psi'])
 @pytest.mark.parametrize('distribution', ['nb', 'zinb'])
 @pytest.mark.parametrize('bounds', [None, BOUNDS])
+@pytest.mark.parametrize('rate', [0.0, 0.2])
 @pytest.mark.parametrize('training', [True, False])
-def test_only_encoder_inputs_are_thinned(training, parameterization, distribution, bounds):
+def test_only_encoder_inputs_are_augmented(training, parameterization, distribution, bounds, rate):
     adata = make_adata(n_cells=16)
     counts = torch.from_numpy(adata.X.toarray())
     batch = torch.cat((counts, torch.eye(2).repeat(8, 1)), dim=1)
     original = batch.clone()
     settings = dict(**NETWORK, parameterization=parameterization, distribution=distribution, memory_mode='CPU')
     options = {} if bounds is None else {'count_thinning': bounds}
+    if rate:
+        options['input_dropout_rate'] = rate
     network = PIANO(adata, **options, **settings).module.train(training)
     reference = PIANO(adata, **settings).module.train(training)
 
@@ -68,6 +71,8 @@ def test_only_encoder_inputs_are_thinned(training, parameterization, distributio
         if bounds is not None:
             probabilities = torch.empty_like(counts).uniform_(*bounds)
             inputs = torch.binomial(counts, probabilities)
+        if rate:
+            inputs = torch.where(torch.rand(counts.shape) < rate, 0., inputs)
         expected = reference_losses(reference, batch, inputs)
         state = torch.random.get_rng_state()
         torch.random.default_generator.manual_seed(31)
@@ -91,6 +96,24 @@ def test_only_encoder_inputs_are_thinned(training, parameterization, distributio
         reference.eval()
         np.testing.assert_array_equal(network.get_batch_counterfactuals(batch),
                                       reference.get_batch_counterfactuals(batch))
+
+@pytest.mark.parametrize('bounds', [None, BOUNDS])
+@pytest.mark.parametrize('rate', [0.0, 0.2])
+def test_compiled_augmentation(compiled_distribution_defaults, bounds, rate):
+    adata = make_adata(n_cells=16)
+    counts = torch.from_numpy(adata.X.toarray())
+    batch = torch.cat((counts, torch.eye(2).repeat(8, 1)), dim=1)
+    model = PIANO(adata, count_thinning=bounds, input_dropout_rate=rate, memory_mode='CPU', **NETWORK).module
+    compiled = torch.compile(model.training_step, backend='eager', fullgraph=True)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(31)
+        expected = model.training_step(batch, kld_weight=0.4, adv_weight=0.5)
+        state = torch.random.get_rng_state()
+        torch.random.default_generator.manual_seed(31)
+        actual = compiled(batch, kld_weight=0.4, adv_weight=0.5)
+        assert torch.equal(torch.random.get_rng_state(), state)
+    for name in expected:
+        assert torch.equal(actual[name], expected[name]), name
 
 @pytest.mark.parametrize('memory_mode', ['CPU', 'SparseCPU'])
 def test_thinning_requires_integer_training_layer(memory_mode):

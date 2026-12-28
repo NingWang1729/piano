@@ -237,6 +237,7 @@ def test_kl_weight_matches_scvi(n_annealing_epochs, min_kl_weight, max_kl_weight
     ({'stratify_column': 'donor', 'samples_per_class': 10}, NotImplementedError, 'stratif'),
     ({'max_adv_weight': 2.0}, ValueError, 'max_adv_weight'),
     ({'decoder_dropout_rate': 0.2}, ValueError, 'decoder_dropout_rate'),
+    ({'input_dropout_rate': 0.2}, ValueError, 'input_dropout_rate'),
     ({'decoder_dropout_rate': None}, ValueError, 'decoder_dropout_rate'),  # None (same as dropout_rate) is not scVI's
     ({'mode': 'scVI-tools'}, ValueError, 'mode'),
     # scvi-tools' other dispersions could exist later; anything else is a ValueError

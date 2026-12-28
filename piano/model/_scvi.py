@@ -114,7 +114,8 @@ class SCVI(_BaseModel):
     _setting_defaults = {'latent_size': SCVI_DEFAULTS['latent_size'], 'distribution': SCVI_DISTRIBUTION}
     # PIANO's settings, which SCVI takes no argument for
     _settings_not_taken = (
-        'adversarial', 'parameterization', 'decoder_dropout_rate', 'count_thinning', 'sparse_continuous_covariate_keys',
+        'adversarial', 'parameterization', 'decoder_dropout_rate', 'count_thinning', 'input_dropout_rate',
+        'sparse_continuous_covariate_keys',
         'stratify_column', 'samples_per_class', 'min_adv_weight', 'max_adv_weight', 'n_adv_annealing_epochs',
     )
 

@@ -202,11 +202,13 @@ PIANO_FLAGS_RUN = Configuration(
     flags=['--batch_key', 'batch', '--categorical_covariate_keys', 'donor', '--umap_labels', 'cell_type', *SHARED_FLAGS,
            '--parameterization', 'ksi-psi', '--min_adv_weight', '0.0', '--max_adv_weight', '5.0', '--lr', '0.001',
            '--stratify_column', 'cell_type', '--samples_per_class', '150', '--decoder_dropout_rate', '0.2',
+           '--input_dropout_rate', '0.2',
            '--early_stopping_monitor', 'train_loss', '--plot_counterfactual'],
     model_class='PIANO',
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['donor'], **SHARED_MODEL,
                   'parameterization': 'ksi-psi', 'adversarial': True,
                   'stratify_column': 'cell_type', 'samples_per_class': 150, 'decoder_dropout_rate': 0.2,
+                  'input_dropout_rate': 0.2,
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision']},
     train_kwargs={**SHARED_TRAIN, 'early_stopping_monitor': 'train_loss',
                   'plan_kwargs': {'lr': 1e-3, 'weight_decay': 0.01, 'max_kl_weight': 2.0, 'n_epochs_kl_warmup': 1,
@@ -329,6 +331,7 @@ CHANGES = {
         'adversary_weights': change(plan=DEFAULT_ADVERSARY_WEIGHTS),
         'stratified_sampling': change(model={'stratify_column': None, 'samples_per_class': None}),
         'decoder_dropout_rate': change(model={'decoder_dropout_rate': 0.0}),
+        'input_dropout_rate': change(model={'input_dropout_rate': 0.0}),
         'lr': change(plan={'lr': 2e-4}),
     },
     'piano_adversary_warmup': {
@@ -521,6 +524,7 @@ def same_latent(first, second):
     ('n_adv_annealing_epochs', '5'), ('adversarial', 'True'), ('parameterization', 'mu-theta'),
     ('min_adv_weight', '0.0'), ('max_adv_weight', '1.0'), ('stratify_column', 'cell_type'), ('samples_per_class', '10'),
     ('decoder_dropout_rate', '0.1'), ('early_stopping_monitor', 'train_loss'),
+    ('input_dropout_rate', '0.1'),
 ])
 def test_piano_only_flag_in_scvi_mode_is_an_error(tmp_path, data_paths, reject_cli, flag, value):
     # piano.model.SCVI takes none of the PIANO-only flags: the run stops before training with an error naming the flag

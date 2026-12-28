@@ -36,6 +36,7 @@ The network settings below take effect when you create the model. See [model usa
 | `dispersion` | — | gene | gene-batch | gene-batch | gene |
 | `dropout_rate` | 0.1 | 0.1 | 0.1 | 0.1 | 0.1 |
 | `decoder_dropout_rate` | 0 | — | — | — | — |
+| `input_dropout_rate` | 0 | — | — | — | — |
 | `count_thinning` | None | — | — | — | — |
 | `batchnorm_eps` | 1e-5 | 1e-3 | 1e-3 | 1e-3 | 1e-3 |
 | `batchnorm_momentum` | 0.1 | 0.01 | 0.01 | 0.01 | 0.01 |
