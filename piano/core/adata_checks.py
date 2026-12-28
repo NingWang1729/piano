@@ -35,6 +35,7 @@ from scipy.sparse import issparse
 
 from piano._warnings import warn
 from piano.core.config import check_layer_fits_memory_mode
+from piano.core.panels import validate_panel_source
 from piano.core.scvi_mode import SCVI_TRAIN_FRACTION, scvi_split_sizes
 from piano.utils.covariates import UNLABELED, get_unseen_values
 from piano.utils.data import (
@@ -52,7 +53,7 @@ def check_training_adatas(adatas, config, extra_checks):
     Raise if the training AnnDatas adatas cannot be trained on with config, and warn about values that are used but
     may not be meant. In this order: each AnnData's contents and memory mode (_check_adata), each AnnData's covariate
     columns, every categorical covariate has labels, the extra checks (callables check(adatas, config)), the missing
-    categorical values warning, the same genes in every AnnData, the stratify column, the unapplied HVG mask warning.
+    categorical values warning, matching genes or panel labels, the stratify column, the unapplied HVG mask warning.
     """
     data = config.data
     for index, adata in enumerate(adatas):
@@ -65,7 +66,10 @@ def check_training_adatas(adatas, config, extra_checks):
     # After the checks, so a column that raises does not also warn
     for index, adata in enumerate(adatas):
         warn_missing_categorical_values(adata, index, config)
-    _check_same_training_genes(adatas)
+    if config.model.gene_availability is None:
+        _check_same_training_genes(adatas)
+    elif data.memory_mode == 'backed':
+        _validate_stored_panel_labels(adatas, config.categorical_covariate_keys[0])
     # The training datasets read class labels from the stratify column even when samples_per_class is None, so a
     # missing column or missing labels are reported now, naming the AnnData, instead of as a bare KeyError or TypeError
     if data.stratify_column is not None:
@@ -494,6 +498,16 @@ def _check_sparse_continuous_covariates(obs, index, sparse_continuous_covariate_
 # ---------------------------------------------------------------------------
 # Genes
 # ---------------------------------------------------------------------------
+def _validate_stored_panel_labels(adatas, key):
+    """Require the labels used to fit panel masks to match the labels read at training time."""
+    for index, adata in enumerate(adatas):
+        if is_indexed_source(adata):
+            continue
+        stored = query_obs(adata, 'backed')
+        if key not in stored or not stored[key].equals(adata.obs[key]):
+            raise ValueError(f"adata {index} panel labels in obs[{key!r}] differ from the backed file. "
+                             "Write the updated labels to the file before training.")
+
 def _check_same_training_genes(adatas):
     """
     Raise a ValueError if the training AnnDatas do not all have the same genes in the same order, which training on
@@ -518,9 +532,10 @@ def _warn_unapplied_hvg_mask(adatas):
     if not masked:
         return
     which = f'AnnData {masked[0]} has' if len(masked) == 1 else f'AnnDatas {masked} have'
+    n_genes = len(set().union(*(adata.var_names for adata in adatas)))
     warn(
         f"Training {which} a boolean var['highly_variable'] column with False values, but piano trains on all "
-        f"{adatas[0].n_vars} genes of the AnnDatas it is given: to train on the highly variable genes only, subset "
+        f"{n_genes} genes of the AnnDatas it is given: to train on the highly variable genes only, subset "
         "first, e.g. adata = adata[:, adata.var['highly_variable']].copy() (for a backed AnnData, the view "
         "adata[:, adata.var['highly_variable']])"
     )
@@ -680,6 +695,28 @@ def _describe_train_size(train_size):
 # ---------------------------------------------------------------------------
 # Query AnnDatas, and AnnDatas given to a loaded model
 # ---------------------------------------------------------------------------
+def _validate_latent_query(adata, var_names, memory_mode, layer):
+    """Check the count source and unambiguous gene names without reading decoder covariates."""
+    check_layer_fits_memory_mode(layer, memory_mode)
+    _check_adata(adata, 'query', memory_mode, layer)
+    if not var_names.is_unique or not adata.var_names.is_unique or not all(isinstance(g, str) for g in adata.var_names):
+        raise ValueError('PIANO latent queries require unique string gene names in both the query and the model')
+
+def latent_query_gene_mask(adata, var_names, memory_mode, layer):
+    """Return the query's gene presence mask in model order. Warn once before reading minibatches."""
+    _validate_latent_query(adata, var_names, memory_mode, layer)
+    # Never infer a panel from batch labels. A query can combine genes from different training panels.
+    gene_presence_mask = var_names.isin(adata.var_names)
+    shared = int(gene_presence_mask.sum())
+    if not shared:
+        raise ValueError('The query and model have no genes in common. Check the gene names in adata.var_names.')
+    missing = len(var_names) - shared
+    extra = len(adata.var_names) - shared
+    if missing or extra:
+        warn(f"Model gene coverage in the query is {shared} of {len(var_names)}. "
+             f"PIANO will fill {missing} with zeros and ignore {extra} from the query.")
+    return gene_presence_mask
+
 def check_query_adata(adata, config, var_names, memory_mode, rows=None, *, require_integer_counts=False):
     """
     Check a query adata for a model trained on the genes var_names with the same checks as training data, for
@@ -690,15 +727,16 @@ def check_query_adata(adata, config, var_names, memory_mode, rows=None, *, requi
     # First: a backed query cannot read the layer, whatever adata is
     check_layer_fits_memory_mode(layer, memory_mode)
     _check_adata(adata, 'query', memory_mode, layer, require_integer_counts=require_integer_counts)
-    # The query must have every training gene, checked here so the message is the same in every memory mode
-    # (backed's BackedAnnDataset.set_var_subset stays as a fallback for the dataset used on its own)
-    _check_query_has_model_genes(adata, var_names)
+    if config.model.gene_availability is None:
+        _check_query_has_model_genes(adata, var_names)
     # Backed datasets reopen the file. Validate the same values even after edits to adata.obs.
     reads_covariates = config.categorical_covariate_keys or config.data.continuous_covariate_keys
     obs = query_obs(adata, memory_mode) if reads_covariates else adata.obs
     if rows is not None:
         obs = obs.iloc[rows]
     _validate_covariates(adata, obs, 'query', config)
+    if config.model.gene_availability is not None:
+        validate_panel_source(adata, config, obs=obs)
     return obs
 
 

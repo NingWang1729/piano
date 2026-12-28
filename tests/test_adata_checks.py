@@ -29,6 +29,7 @@ from scipy.sparse import csr_matrix
 import piano.model
 from piano.core import adata_checks
 from piano.core.config import build_config
+from piano.core.counterfactuals import validate_counterfactual_query
 from piano.core.model_factory import model_implementation
 from piano.utils.covariates import encode_categorical_covariates, encode_sparse_continuous_covariates
 from settings_helpers import config_arguments
@@ -590,3 +591,36 @@ def test_query_obs_in_backed_mode_is_the_obs_stored_in_the_file(tmp_path):
         assert list(obs.index) == list(backed.obs_names)
     finally:
         backed.file.close()
+
+def test_panel_query_validates_selected_batches_from_file(tmp_path):
+    query = write_backed(make_adata(n_genes=1), tmp_path)
+    config = make_config(memory_mode='backed', parameterization='mu-theta',
+                         gene_availability={'a': ['gene_0'], 'b': ['gene_1']})
+    genes = pd.Index(['gene_0', 'gene_1'])
+    try:
+        query.obs['batch'] = 'b'
+        obs = adata_checks.check_query_adata(query, config, genes, 'backed', np.array([2, 0, 2]))
+        assert list(obs['batch']) == ['a'] * 3
+        with pytest.raises(ValueError, match="missing genes.*gene_1"):
+            adata_checks.check_query_adata(query, config, genes, 'backed', np.array([1]))
+    finally:
+        query.file.close()
+
+def test_panel_training_rejects_batch_edits_hidden_from_backed_reader(tmp_path):
+    source = write_backed(make_adata(n_genes=2), tmp_path)
+    config = make_config(memory_mode='backed', parameterization='mu-theta',
+                         gene_availability={'a': ['gene_0'], 'b': ['gene_1']})
+    try:
+        adata_checks.check_training_adatas([source], config, [])
+        source.obs['batch'] = list(source.obs['batch'])[::-1]
+        with pytest.raises(ValueError, match='batch.*file'):
+            adata_checks.check_training_adatas([source], config, [])
+    finally:
+        source.file.close()
+
+def test_panel_counterfactual_requires_original_batch_genes():
+    query = make_adata(n_genes=1)
+    config = make_config(parameterization='mu-theta', gene_availability={'a': ['gene_0'], 'b': ['gene_1']})
+    encodings = types.SimpleNamespace(var_names=('gene_0', 'gene_1'))
+    with pytest.raises(ValueError, match="missing genes.*gene_1"):
+        validate_counterfactual_query(query, {'batch': 'a'}, 'CPU', config, encodings, np.array([1]))

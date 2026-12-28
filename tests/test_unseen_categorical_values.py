@@ -264,7 +264,9 @@ def test_query_that_is_not_an_anndata_raises_the_type_error(model, piano_model, 
 
 
 def test_query_that_fails_its_checks_does_not_warn_about_unseen_values(model):
-    query = make_query()[:, :N_GENES - 1].copy()  # A training gene is missing
+    query = make_query()
+    # Partial overlap is valid for PIANO. Disjoint genes must fail before either model reads labels.
+    query.var_names = [f'outside_{i}' for i in range(query.n_vars)]
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         with pytest.raises(ValueError, match='gene'):

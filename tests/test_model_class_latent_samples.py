@@ -142,9 +142,9 @@ def test_explicit_query_prepares_only_selected_rows(model, monkeypatch):
     prepare = inference.make_dataset
     sizes = []
 
-    def record(data, *args):
+    def record(data, *args, **kwargs):
         sizes.append(len(data))
-        return prepare(data, *args)
+        return prepare(data, *args, **kwargs)
 
     monkeypatch.setattr(inference, 'make_dataset', record)
     actual = model.get_latent_representation(query, indices=['8', '2', '8'])

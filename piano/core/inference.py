@@ -66,11 +66,10 @@ def inference_memory_mode(memory_mode, config):
     return available_memory_mode(canonical_memory_mode(memory_mode), MEMORY_MODE_FALLBACK_WARNING)
 
 
-def query_dataset(adata, memory_mode, config, encodings, rows=None):
+def query_dataset(adata, memory_mode, config, encodings, rows=None, *, gene_presence_mask=None):
     """
-    The dataset over query adata (already checked with check_query_adata) in memory_mode, with the training genes in
-    their order. Warns about categorical covariate columns with missing values, and if adata has other genes than the
-    training genes or another order (only the training genes are used).
+    Build a validated query in model gene order. Explicit PIANO latent queries supply the gene presence
+    mask computed during validation, which already warned about missing or extra genes.
     """
     if memory_mode != 'backed' and not is_indexed_source(adata):
         if rows is not None:
@@ -83,11 +82,11 @@ def query_dataset(adata, memory_mode, config, encodings, rows=None):
             # The datasets read counts from X: an AnnData whose X is the query's layer, not copied (the datasets copy
             # it). obs and var stay the caller's: the query dataset lives only for one call
             adata = ad.AnnData(X=_get_counts_matrix(adata, config.data.layer), obs=adata.obs, var=adata.var)
-        if not (len(adata.var_names) == len(var_names) and (adata.var_names == var_names).all()):
+        if gene_presence_mask is None and encodings.gene_availability is None and not adata.var_names.equals(var_names):
             # The datasets copy X, so a view with the training genes is enough
             warn(GENE_SUBSET_WARNING)
             adata = adata[:, var_names]
-    dataset = make_dataset(adata, memory_mode, config, encodings, None, rows)
+    dataset = make_dataset(adata, memory_mode, config, encodings, None, rows, gene_presence_mask=gene_presence_mask)
     warn_missing_categorical_values(dataset, 'query', config)
     return dataset
 
@@ -118,6 +117,9 @@ def inference_loader(dataset, batch_size, memory_mode, num_workers, device, *, i
 
 def _source_loader(parts, batch_size, memory_mode, device):
     """Ask a compatible group of stores for one joined prediction loader."""
+    # Native loaders bypass the dataset's padding for missing genes.
+    if any(part.model_columns is not None for part in parts):
+        return None
     sources = [getattr(part, 'source', None) for part in parts]
     factory = getattr(sources[0], 'inference_loader_for_stores', None)
     if not callable(factory) or any(source is None for source in sources):

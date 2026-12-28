@@ -16,6 +16,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+import warnings
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -111,7 +113,7 @@ def test_backed_query_in_backed_mode_matches_in_memory(model, backed_query):
 
 
 # ---------------------------------------------------------------------------
-# A query must have every gene the model was trained on, in every memory mode
+# Latent queries can use partial panels. Counterfactuals still need every model gene here.
 # ---------------------------------------------------------------------------
 GPU = pytest.mark.skipif(not torch.cuda.is_available(), reason='needs a CUDA GPU')
 ALL_MODES = ['CPU', 'SparseCPU', 'backed', pytest.param('GPU', marks=GPU), pytest.param('SparseGPU', marks=GPU)]
@@ -125,16 +127,77 @@ def as_memory_mode(adata, memory_mode, tmp_path):
     return ad.read_h5ad(tmp_path / 'query.h5ad', backed='r')
 
 
-@pytest.mark.parametrize('query', QUERIES)
 @pytest.mark.parametrize('memory_mode', ALL_MODES)
-def test_query_missing_training_gene_raises(model, query, memory_mode, tmp_path):
-    # Previously in-memory modes raised anndata's bare KeyError listing every gene, and backed mode
-    # BackedAnnDataset's '<K> genes are missing from <file>'
+def test_counterfactual_missing_training_gene_raises(model, memory_mode, tmp_path):
     adata = make_adata(seed=1)
     adata = adata[:, [gene for gene in adata.var_names if gene != 'gene_3']].copy()
     with pytest.raises(ValueError, match=r"adata query is missing 1 of the 50 selected genes, e\.g\. \['gene_3'\]"):
-        query(model, as_memory_mode(adata, memory_mode, tmp_path), memory_mode=memory_mode)
+        model.get_counterfactuals(as_memory_mode(adata, memory_mode, tmp_path), memory_mode=memory_mode)
 
+@pytest.mark.parametrize('memory_mode', ALL_MODES)
+@pytest.mark.parametrize('sparse', [True, False])
+def test_latent_query_aligns_partial_panel_once(model, memory_mode, sparse, tmp_path):
+    query = make_adata(seed=1, sparse=sparse)
+    # Keep the first and last model genes, with an unrelated column between them.
+    # Slice after opening the file to detect accidental reads of genes outside a backed view.
+    expected = query.copy()
+    counts = expected.X.toarray() if sparse else expected.X
+    counts[:, 1:-1] = 0
+    expected.X = counts
+    query.var_names = ['extra' if name == 'gene_4' else name for name in query.var_names]
+    del query.obs['batch']
+    subset = as_memory_mode(query, memory_mode, tmp_path)[:, [49, 4, 0]]
+    rows = [7, 3, 7, 1, 0]
+    reference = model.get_latent_representation(expected, rows, batch_size=2)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        actual = model.get_latent_representation(subset, rows, memory_mode=memory_mode, batch_size=2)
+    messages = [str(item.message) for item in record if item.category is UserWarning]
+    assert len(messages) == 1
+    assert '2 of 50' in messages[0] and 'fill 48 with zeros' in messages[0]
+    assert 'ignore 1 from the query' in messages[0]
+    np.testing.assert_array_equal(actual, reference)
+
+@pytest.mark.parametrize('missing, extra', [(0, 0), (1, 0), (0, 1)])
+def test_latent_query_warns_only_for_gene_set_changes(model, missing, extra):
+    query = make_adata(seed=1)[:, missing:].copy()
+    if extra:
+        query = ad.concat([query, ad.AnnData(np.ones((N_CELLS, 1)), obs=query.obs.copy(),
+                                            var=pd.DataFrame(index=['extra']))], axis=1)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        model.get_latent_representation(query)
+    messages = [str(item.message) for item in record if item.category is UserWarning]
+    assert len(messages) == int(bool(missing or extra))
+    if messages:
+        assert f'fill {missing} with zeros' in messages[0]
+        assert f'ignore {extra} from the query' in messages[0]
+
+@pytest.mark.parametrize('label', ['a', 'unseen', None])
+def test_latent_query_reorders_silently_regardless_of_batch(model, label):
+    query = make_adata(seed=1)
+    reference = model.get_latent_representation(query)
+    query.obs['batch'] = label
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', UserWarning)
+        actual = model.get_latent_representation(query[:, ::-1])
+    np.testing.assert_array_equal(actual, reference)
+
+def test_latent_query_validates_genes_even_for_empty_selection(model):
+    query = make_adata(seed=1)
+    with pytest.warns(UserWarning, match='Model gene coverage in the query is 1 of 50'):
+        result = model.get_latent_representation(query[:, :1], indices=[])
+    assert result.shape == (0, 8)
+    query.var_names = [f'other_{i}' for i in range(N_GENES)]
+    with pytest.raises(ValueError, match='no genes in common'):
+        model.get_latent_representation(query, indices=[])
+
+@pytest.mark.parametrize('names', [['gene_1', 'gene_1'], ['gene_1', 42]])
+def test_latent_query_rejects_ambiguous_gene_names(model, names):
+    query = make_adata(seed=1)[:, :2].copy()
+    query.var.index = pd.Index(names)
+    with pytest.raises(ValueError, match='unique'):
+        model.get_latent_representation(query)
 
 @pytest.mark.parametrize('query', QUERIES)
 @pytest.mark.parametrize('memory_mode', ALL_MODES)

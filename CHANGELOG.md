@@ -7,6 +7,8 @@ All notable changes to PIANO are listed here, newest first, in the style of
 
 ### Changed
 
+- PIANO latent queries now accept any nonempty subset of model genes. Reordering is silent. One warning reports
+  how many missing genes are filled with zeros and how many extra genes are ignored. SCVI is unchanged.
 - PIANO now uses the negative binomial mean and inverse dispersion (`mu-theta`) by default in Python and
   on the command line. This changes training results. To select the previous parameterization, pass
   `parameterization='ksi-psi'` or `--parameterization ksi-psi`. Saved model folders retain their

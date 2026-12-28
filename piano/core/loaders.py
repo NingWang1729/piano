@@ -118,6 +118,9 @@ def _tile_sources(parts, shuffle, tile_type):
     for i, part in enumerate(parts):
         if not hasattr(part, 'source'):
             continue
+        if part.model_columns is not None:
+            warn(f'Using indexed reads for source {i} to fill missing genes with zeros')
+            continue
         source = part.source
         if not isinstance(source, tile_type) or not hasattr(source, 'block_size'):
             warn(f'Using indexed reads for source {i} because it does not provide AnnTile block reads')
