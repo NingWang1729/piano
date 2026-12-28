@@ -259,6 +259,7 @@ def test_exact_mode_without_a_seed_raises_naming_random_seed():
 # Number settings: (values that raise for their bounds, boundary values taken, whether None is taken)
 NUMBER_SETTINGS = {
     'dropout_rate': ([-0.1, 1.0], [0, 0.99], False), 'decoder_dropout_rate': ([-0.1, 1.0], [0, 0.99], False),
+    'input_dropout_rate': ([-0.1, 1.0], [0, 0.99], False),
     'lr': ([0, -1e-3], [1e-12], False), 'weight_decay': ([-1e-6], [0], False),
     'min_kld_weight': ([-0.1], [0], False), 'max_kld_weight': ([-0.1], [0], False),
     'min_adv_weight': ([-0.1], [0], False), 'max_adv_weight': ([-0.1], [0], False), 'min_delta': ([-1.0], [0], False),
@@ -572,4 +573,4 @@ def test_scvi_fixed_settings_default_to_scvi_modes_values():
         if group_field.name in SCVI_MODE_FIXED_SETTINGS
     }
     assert field_defaults == {'min_adv_weight': 0.5, 'max_adv_weight': 0.5, 'decoder_dropout_rate': 0.0,
-                              'count_thinning': None}
+                              'count_thinning': None, 'input_dropout_rate': 0.0}

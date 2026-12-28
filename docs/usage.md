@@ -29,7 +29,7 @@ What the two classes share:
   names the argument. For example, the str 'False' is the wrong type for a True/False argument, and so is 2.0 for an
   integer.
 
-The constructor options specific to `piano.model.PIANO` include `decoder_dropout_rate`, `count_thinning`,
+The constructor options specific to `piano.model.PIANO` include `decoder_dropout_rate`, `count_thinning`, `input_dropout_rate`,
 `adversarial`, `parameterization`, `sparse_continuous_covariate_keys`, `stratify_column`, and `samples_per_class`.
 
 PIANO does not accept `exact` or `dispersion`. Its `train()` takes `train_size` only as None and does not take
@@ -206,6 +206,9 @@ model with any number of workers.
 - `piano.model.SCVI` trains as scvi-tools does, with Adam, lr 1e-3, weight decay 1e-6, and eps 0.01.
 - `dropout_rate` (0.1) is the dropout of the encoder layers only. `decoder_dropout_rate` (PIANO only, 0 by default)
   is that of the decoder layers. The adversary has no dropout.
+- With `input_dropout_rate=0.1`, PIANO independently hides each gene of each cell with probability 0.1
+  after optional count thinning. It leaves retained counts unchanged. This affects only the encoder during
+  training. Library sizes, reconstruction targets, and inference use the original counts. The default is 0.
 
 ### Count thinning
 

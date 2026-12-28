@@ -85,6 +85,7 @@ class _PianoMixin:
         distribution: Literal['nb', 'zinb'] = 'nb',
         adversarial: bool = True,
         count_thinning: tuple[float, float] | None = None,
+        input_dropout_rate: float = 0.0,
     ):
         super().__init__()
 
@@ -99,6 +100,7 @@ class _PianoMixin:
         # Save hyperparameters
         self.dropout_rate = dropout_rate
         self.count_thinning = count_thinning
+        self.input_dropout_rate = input_dropout_rate
         self.decoder_dropout_rate = dropout_rate if decoder_dropout_rate is None else decoder_dropout_rate
         self.bn_eps = batchnorm_eps
         self.bn_moment = batchnorm_momentum
@@ -170,8 +172,7 @@ class _PianoMixin:
             self._adversarial_loss = self._zero_adversarial_loss
             self.batch_classifier = None
 
-        # Select input augmentation once. Only training_step applies it.
-        self._augment_counts = self._thin_counts if count_thinning is not None else self._keep_counts
+        self._augmentations = self._build_augmentations()
 
     def _init_glm(self):
         self.b_mu = nn.Parameter(torch.ones(1, self.input_size))  # Shape (1, G)
@@ -250,14 +251,28 @@ class _PianoMixin:
         """Match the reconstruction loss's shape, dtype, and device when there is no classifier."""
         return torch.zeros_like(nll_loss)
 
-    @staticmethod
-    def _keep_counts(counts):
+    def _build_augmentations(self):
+        """Select the encoder transformations once, in the order used during training."""
+        augmentations = []
+        if self.count_thinning is not None:
+            augmentations.append(self._thin_counts)
+        if self.input_dropout_rate:
+            augmentations.append(self._drop_inputs)
+        return tuple(augmentations)
+
+    def _augment_counts(self, counts, covariates):
+        for augment in self._augmentations:
+            counts = augment(counts, covariates)
         return counts
 
-    def _thin_counts(self, counts):
+    def _thin_counts(self, counts, covariates):
         """Thin integer counts independently for each cell and gene before encoding."""
         probabilities = torch.empty_like(counts).uniform_(*self.count_thinning)
         return torch.binomial(counts, probabilities)
+
+    def _drop_inputs(self, counts, covariates):
+        """Hide inputs without rescaling the surviving counts."""
+        return counts.masked_fill(torch.rand_like(counts) < self.input_dropout_rate, 0)
 
     def forward(self, x_aug):
         """Compute losses without input augmentation, regardless of training mode."""
@@ -280,7 +295,7 @@ class _PianoMixin:
     def training_step(self, batch, kld_weight, adv_weight):
         """Apply configured input augmentation to the encoder only, regardless of module mode."""
         counts, covariates, categorical, library = self._parse_augmented_matrix(batch)
-        encoder_counts = self._augment_counts(counts)
+        encoder_counts = self._augment_counts(counts, covariates)
         losses_dict = self._losses(counts, covariates, categorical, library, encoder_counts=encoder_counts)
         nll_loss, kld_loss, adv_loss = losses_dict['nll'], losses_dict['kld'], losses_dict['adv']
         elbo_loss = (nll_loss + kld_loss * kld_weight)

@@ -157,6 +157,7 @@ def train_piano(adatas, covariate_keys, max_epochs, outdir):
         adversarial=True,
         decoder_dropout_rate=0.0,
         count_thinning=None,  # For integer counts, try (0.25, 1.0) to thin the encoder input during training
+        input_dropout_rate=0.0,  # Set to 0.1 to hide each input gene with probability 0.1 during training
         memory_mode=None,  # None: 'GPU' on a GPU, 'CPU' on the CPU; 'SparseGPU' or 'SparseCPU' hold less in memory
         num_workers=0,  # Data loading workers, for the CPU memory modes only
         compile_model=None,  # None compiles the training step; on the CPU this needs a C++ compiler such as g++

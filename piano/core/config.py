@@ -81,12 +81,13 @@ EARLY_STOPPING_MONITORS = {
 }
 
 # Settings unavailable in scVI mode must keep their field defaults below.
-SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate', 'count_thinning')
+SCVI_MODE_FIXED_SETTINGS = ('min_adv_weight', 'max_adv_weight', 'decoder_dropout_rate', 'count_thinning',
+                            'input_dropout_rate')
 
 # The settings that make up the model kwargs (Config.model_kwargs), the network's constructor settings
 MODEL_KWARGS_SETTINGS = (
     'n_hidden', 'n_layers', 'latent_size', 'adversarial', 'dropout_rate', 'decoder_dropout_rate', 'batchnorm_eps',
-    'batchnorm_momentum', 'epsilon', 'distribution', 'count_thinning',
+    'batchnorm_momentum', 'epsilon', 'distribution', 'count_thinning', 'input_dropout_rate',
 )
 
 
@@ -549,6 +550,7 @@ MODEL_VALUE_RULES = {
     # Dropout probabilities: 1 would drop every unit
     'dropout_rate': functools.partial(validate_number, at_least=0, below=1),
     'decoder_dropout_rate': functools.partial(validate_number, at_least=0, below=1),
+    'input_dropout_rate': functools.partial(validate_number, at_least=0, below=1),
     # None selects the mode's numerical constants at creation. Batch normalization's
     # term added to the variance, and epsilon (the floor of PIANO's posterior standard deviation, added to scVI's
     # posterior variance): 0 could divide by zero
@@ -717,6 +719,7 @@ class ModelConfig:
     # Fixed in scVI mode (SCVI_MODE_FIXED_SETTINGS): scVI mode requires their defaults
     decoder_dropout_rate: float = 0.0
     count_thinning: tuple[float, float] | None = None
+    input_dropout_rate: float = 0.0
 
     def __post_init__(self):
         object.__setattr__(self, 'mode', canonical_mode(self.mode))
