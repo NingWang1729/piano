@@ -63,7 +63,7 @@ class PIANO(_BaseModel):
         adata.obsm['X_PIANO'] = model.get_latent_representation()
 
     The defaults are PIANO's: an adversary that keeps the categorical covariates
-    out of the latent space, NB likelihood in the ksi-psi parameterization, a network of 3 hidden layers of 256 units
+    out of the latent space, a negative binomial likelihood with mean and inverse dispersion, 3 hidden layers of 256 units
     and 32 latent dimensions, TF32 matrix products and, in train(), PIANO's training (minibatches of 512 cells, 50
     epochs, its learning rate and KL schedule, no early stopping). For larger datasets such as whole-brain integrations,
     n_layers=4, n_hidden=512 is recommended.
@@ -104,7 +104,8 @@ class PIANO(_BaseModel):
         piano.model.SCVI instead adds its epsilon to the posterior variance (default 1e-4, scvi-tools' var_eps).
     :param distribution: The count distribution, 'nb' or 'zinb' in any case (alias gene_likelihood); None: 'nb'.
         'poisson' and 'normal' raise NotImplementedError.
-    :param parameterization: 'ksi-psi' or 'mu-theta', the parameterization of the likelihood.
+    :param parameterization: 'mu-theta' (default) uses the library size times the decoder proportions for the
+        negative binomial mean. 'ksi-psi' fits a generalized linear model for the mean.
     :param adversarial: Train the adversary on the categorical covariates (without batch_key or
         categorical_covariate_keys it has nothing to predict, so it is turned off, with a warning). The adversary's
         weight and warm-up are training settings, given in train(plan_kwargs=...).
@@ -145,7 +146,7 @@ class PIANO(_BaseModel):
                  n_hidden=PIANO_DEFAULTS['n_hidden'], latent_size=None, n_layers=PIANO_DEFAULTS['n_layers'],
                  dropout_rate=0.1, decoder_dropout_rate=0.0,
                  batchnorm_eps=None, batchnorm_momentum=None, epsilon=None,
-                 distribution=None, parameterization='ksi-psi', adversarial=PIANO_DEFAULTS['adversarial'],
+                 distribution=None, parameterization='mu-theta', adversarial=PIANO_DEFAULTS['adversarial'],
                  stratify_column=None, samples_per_class=None, dispersion=None, copy_adata=False, memory_mode=None,
                  num_workers='auto', compile_model=None, matmul_precision=PIANO_DEFAULTS['matmul_precision'],
                  deterministic=False, random_seed=None, n_latent=None, gene_likelihood=None, **other_keywords):

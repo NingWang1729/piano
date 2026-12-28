@@ -149,7 +149,7 @@ PIANO_DEFAULTS_RUN = Configuration(
     model_class='PIANO',
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['batch'], 'memory_mode': 'CPU',
                   'num_workers': 'auto', **network_of(PIANO_DEFAULTS),
-                  'adversarial': PIANO_DEFAULTS['adversarial'], 'gene_likelihood': 'nb', 'parameterization': 'ksi-psi',
+                  'adversarial': PIANO_DEFAULTS['adversarial'], 'gene_likelihood': 'nb', 'parameterization': 'mu-theta',
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision'], 'random_seed': 0, **COMMON_MODEL},
     train_kwargs={'max_epochs': 2, 'batch_size': PIANO_DEFAULTS['batch_size'], 'early_stopping': False,
                   'plan_kwargs': {**plan_kwargs(PIANO_DEFAULTS), **DEFAULT_ADVERSARY_WEIGHTS}},
@@ -200,12 +200,12 @@ ADVERSARY_WARMUP_MODEL, ADVERSARY_WARMUP_PLAN = adversary_warmup(N_ADV_ANNEALING
 PIANO_FLAGS_RUN = Configuration(
     mode='piano', exact=False,
     flags=['--batch_key', 'batch', '--categorical_covariate_keys', 'donor', '--umap_labels', 'cell_type', *SHARED_FLAGS,
-           '--parameterization', 'mu-theta', '--min_adv_weight', '0.0', '--max_adv_weight', '5.0', '--lr', '0.001',
+           '--parameterization', 'ksi-psi', '--min_adv_weight', '0.0', '--max_adv_weight', '5.0', '--lr', '0.001',
            '--stratify_column', 'cell_type', '--samples_per_class', '150', '--decoder_dropout_rate', '0.2',
            '--early_stopping_monitor', 'train_loss', '--plot_counterfactual'],
     model_class='PIANO',
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['donor'], **SHARED_MODEL,
-                  'parameterization': 'mu-theta', 'adversarial': True,
+                  'parameterization': 'ksi-psi', 'adversarial': True,
                   'stratify_column': 'cell_type', 'samples_per_class': 150, 'decoder_dropout_rate': 0.2,
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision']},
     train_kwargs={**SHARED_TRAIN, 'early_stopping_monitor': 'train_loss',
@@ -236,7 +236,7 @@ PIANO_FILES_RUN = Configuration(
     model_class='PIANO',
     model_kwargs={'batch_key': 'batch', 'categorical_covariate_keys': ['donor'], 'memory_mode': 'CPU',
                   'num_workers': 'auto', **SMALL_NETWORK,
-                  'adversarial': False, 'gene_likelihood': 'nb', 'parameterization': 'ksi-psi',
+                  'adversarial': False, 'gene_likelihood': 'nb', 'parameterization': 'mu-theta',
                   'matmul_precision': PIANO_DEFAULTS['matmul_precision'], 'random_seed': 3, **COMMON_MODEL},
     train_kwargs={'max_epochs': 2, 'batch_size': 64, 'early_stopping': False,
                   'plan_kwargs': {**plan_kwargs(PIANO_DEFAULTS), **DEFAULT_ADVERSARY_WEIGHTS}},
@@ -325,7 +325,7 @@ CHANGES = {
         **SHARED_CHANGES,
         # Without --batch_key reaching the class, the batch would only select genes, as in PIANO mode before
         'batch_key': change(model={'batch_key': None}),
-        'parameterization': change(model={'parameterization': 'ksi-psi'}),
+        'parameterization': change(model={'parameterization': 'mu-theta'}),
         'adversary_weights': change(plan=DEFAULT_ADVERSARY_WEIGHTS),
         'stratified_sampling': change(model={'stratify_column': None, 'samples_per_class': None}),
         'decoder_dropout_rate': change(model={'decoder_dropout_rate': 0.0}),
@@ -537,11 +537,9 @@ def test_piano_only_flag_in_scvi_mode_is_an_error(tmp_path, data_paths, reject_c
 
 
 @pytest.mark.parametrize('flag_args', [['--adversarial', 'False'], ['--parameterization', 'KSI-PSI']],
-                         ids=['adversarial_false', 'parameterization_default_in_capitals'])
-def test_default_valued_piano_only_flags_in_scvi_mode_run(tmp_path, data_paths, script_env, flag_args):
-    # PIANO-only flags at their defaults are not refused in scVI mode: --adversarial False asks for no adversary, which
-    # scVI mode has none of (coverage: it ran before too), and the default parameterization is accepted in any case, as
-    # the settings object compares it
+                         ids=['adversarial_false', 'legacy_parameterization_in_capitals'])
+def test_compatible_piano_only_flags_in_scvi_mode_run(tmp_path, data_paths, script_env, flag_args):
+    # Preserve scVI support for an explicitly disabled adversary and the former PIANO default in any case.
     args = script_args(SCVI_DEFAULTS_RUN, data_paths, tmp_path / 'outdir') + [*SMALL_NETWORK_FLAGS, '--max_epochs', '1',
                                                                                *flag_args]
     result = subprocess.run(CLI_ENTRY_POINTS['piano'] + args, cwd=REPO_ROOT, capture_output=True, text=True,

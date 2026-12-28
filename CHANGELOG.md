@@ -3,6 +3,15 @@
 All notable changes to PIANO are listed here, newest first, in the style of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow the package version on PyPI.
 
+## [Unreleased]
+
+### Changed
+
+- PIANO now uses the negative binomial mean and inverse dispersion (`mu-theta`) by default in Python and
+  on the command line. This changes training results. To reproduce the previous default, pass
+  `parameterization='ksi-psi'` or `--parameterization ksi-psi`. Saved model folders retain their
+  parameterization. scVI mode is unchanged.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

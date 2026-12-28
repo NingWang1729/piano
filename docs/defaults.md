@@ -32,7 +32,7 @@ The network settings below take effect when you create the model. See [model usa
 | `n_layers` | 3 | 3 | 3 | 3 | 1 |
 | `latent_size` | 32 | 32 | 32 | 32 | 10 |
 | `distribution` | nb | zinb | zinb | zinb | zinb |
-| `parameterization` | ksi-psi | — | — | — |  |
+| `parameterization` | mu-theta | — | — | — |  |
 | `dispersion` | — | gene | gene-batch | gene-batch | gene |
 | `dropout_rate` | 0.1 | 0.1 | 0.1 | 0.1 | 0.1 |
 | `decoder_dropout_rate` | 0 | — | — | — | — |

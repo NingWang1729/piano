@@ -198,7 +198,7 @@ def test_constructor_defaults_are_piano_mode_defaults():
     assert (settings['latent_size'], settings['distribution']) == (DEFAULT_NETWORK['n_latent'], 'nb')
     assert defaults['matmul_precision'] == PIANO_DEFAULTS['matmul_precision']
     # PIANO mode's values of the settings PIANO_DEFAULTS leaves out, pinned
-    pinned = {'dropout_rate': 0.1, 'parameterization': 'ksi-psi'}
+    pinned = {'dropout_rate': 0.1, 'parameterization': 'mu-theta'}
     assert {key: defaults[key] for key in pinned} == pinned
     for key in ['layer', 'batch_key', 'categorical_covariate_keys', 'continuous_covariate_keys',
                 'sparse_continuous_covariate_keys', 'stratify_column', 'samples_per_class']:
@@ -273,7 +273,7 @@ def test_same_seed_trains_the_same(default_latent):
 OPTIONS = {
     'no_adversary': ({'adversarial': False}, None),
     'adversary_weight': ({}, {'min_adv_weight': 5.0, 'max_adv_weight': 5.0}),
-    'mu_theta': ({'parameterization': 'mu-theta'}, None),
+    'ksi_psi': ({'parameterization': 'ksi-psi'}, None),
     'zinb': ({'gene_likelihood': 'zinb'}, None),
     'kl_weight': ({}, {'min_kl_weight': 0.5, 'max_kl_weight': 0.5}),
     'stratified_sampling': ({'stratify_column': 'cell_type', 'samples_per_class': 180}, None),
@@ -288,11 +288,22 @@ def test_option_changes_the_trained_model(option, default_latent):
     assert not np.array_equal(trained_latent(plan_kwargs=plan_kwargs, **kwargs), default_latent)
 
 
-@pytest.mark.parametrize('kwargs', [{'adversarial': True}, {'parameterization': 'ksi-psi'}, {'gene_likelihood': 'nb'},
+@pytest.mark.parametrize('kwargs', [{'adversarial': True}, {'parameterization': 'mu-theta'}, {'gene_likelihood': 'nb'},
                                     {'decoder_dropout_rate': 0.0}],
-                         ids=['adversary', 'ksi_psi', 'nb', 'no_decoder_dropout'])
+                         ids=['adversary', 'mu_theta', 'nb', 'no_decoder_dropout'])
 def test_explicit_default_option_trains_as_the_default(kwargs, default_latent):
     np.testing.assert_array_equal(trained_latent(**kwargs), default_latent)
+
+
+def test_saved_model_keeps_the_previous_parameterization(tmp_path):
+    # A saved model records the constructor arguments, including the previous default.
+    model = make_model(parameterization='ksi-psi')
+    model.train(**SMALL_TRAINING)
+    model.save(tmp_path / 'model')
+    loaded = piano.model.PIANO.load(tmp_path / 'model', adata=make_adata(), accelerator='cpu')
+
+    assert loaded.settings['parameterization'] == 'ksi-psi'
+    np.testing.assert_array_equal(loaded.get_latent_representation(), model.get_latent_representation())
 
 
 @pytest.mark.parametrize('rate', [-0.1, 1.0, 1.5, float('nan'), True, '0.1', None])

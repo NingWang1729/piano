@@ -158,12 +158,12 @@ def test_best_epoch_is_none_before_training(model_class):
 
 
 def test_piano_best_epoch_is_the_epoch_of_the_final_weights(tmp_path):
-    # A fast KL warm-up to a large weight, so that the monitors pick different epochs: the weighted total rises with
-    # the KL weight, so it picks an epoch before the last
+    # With this seed and the generalized linear model for the mean, the fast warm-up makes the two
+    # monitors pick different epochs. With the mean and inverse dispersion, both pick the first.
     n_epochs = 4
     best_epochs = {}
     for monitor in ('unweighted_loss_train', 'train_loss'):
-        model = make_model(piano.model.PIANO)
+        model = make_model(piano.model.PIANO, parameterization='ksi-psi')
         model.train(**{**TRAINING, 'max_epochs': n_epochs}, checkpoint_dir=str(tmp_path / monitor),
                     checkpoint_epochs=list(range(1, n_epochs + 1)), early_stopping_monitor=monitor,
                     plan_kwargs={'n_epochs_kl_warmup': 3, 'max_kl_weight': 20.0})
@@ -191,9 +191,9 @@ def test_scvi_best_epoch_is_none_without_checkpoint_epochs():
 
 
 def test_best_epoch_counts_within_the_last_call():
-    model = make_model(piano.model.PIANO)
+    # The generalized linear model for the mean gives a later best epoch on the first call.
+    model = make_model(piano.model.PIANO, parameterization='ksi-psi')
     model.train(**{**TRAINING, 'max_epochs': 3})
-    # Every loss falls over these 3 epochs, so the first call's best epoch is its last
     assert model.best_epoch == 3
 
     model.train(**{**TRAINING, 'max_epochs': 1})

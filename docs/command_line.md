@@ -42,10 +42,11 @@ convenience: the batch key becomes the model's first categorical covariate. List
 Some flags only make sense in one mode:
 
 - `--exact True` needs `--mode scvi`. Otherwise it is a usage error.
-- In scVI mode, a PIANO-only flag given away from its default is a usage error. The PIANO-only flags are the
+- In scVI mode, leave out PIANO-only flags to avoid a usage error. The PIANO-only flags are the
   adversary's flags, `--parameterization`, `--decoder_dropout_rate`, `--stratify_column`, `--samples_per_class`, and
   `--early_stopping_monitor`.
-  - `--parameterization` is compared with its default ignoring case.
+  - For compatibility, scVI mode accepts the former PIANO default `--parameterization ksi-psi` in any case.
+    It rejects `--parameterization mu-theta`.
   - `--adversarial False` asks for no adversary, so it is allowed in scVI mode.
 
 ## How flags reach the model classes
@@ -164,7 +165,7 @@ A separate validation file must have unique gene names and contain every selecte
 The CLI accepts extra genes and puts the selected genes in training order before inference.
 
 `python -m piano --help` lists the defaults. In the tables, "both" means both modes. "PIANO" marks the PIANO-only
-flags, which are a usage error in scVI mode when given away from their defaults.
+flags. See the scVI mode exceptions above.
 
 ### Data and run
 
@@ -207,7 +208,7 @@ flags, which are a usage error in scVI mode when given away from their defaults.
 | `--n_layers` | number of hidden layers | both |
 | `--latent_size` (`--n_latent`) | number of latent dimensions | both |
 | `--distribution` (`--gene_likelihood`) | the count distribution, 'nb' or 'zinb' | both |
-| `--parameterization` | the NB parameterization, 'ksi-psi' or 'mu-theta' | PIANO |
+| `--parameterization` | the negative binomial parameterization, 'mu-theta' (default) or 'ksi-psi' | PIANO |
 | `--adversarial` | train with an adversary (`True`/`False`) | PIANO |
 | `--decoder_dropout_rate` | the dropout of the decoder's hidden layers | PIANO |
 

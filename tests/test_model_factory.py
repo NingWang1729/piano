@@ -115,7 +115,7 @@ ONE_PER_ROW = ['piano-ksi-psi', 'piano-mu-theta', 'scvi-gene-no-batch', 'scvi-ex
 # The model class and its arguments for each configuration of ONE_PER_ROW, with SMALL's network on the CPU
 MODEL_CLASS_ARGUMENTS = {
     'piano-ksi-psi': ('PIANO', {'categorical_covariate_keys': ['batch', 'cls'], 'continuous_covariate_keys': ['age'],
-                                'gene_likelihood': 'nb'}),
+                                'gene_likelihood': 'nb', 'parameterization': 'ksi-psi'}),
     'piano-mu-theta': ('PIANO', {'categorical_covariate_keys': ['batch', 'cls'], 'continuous_covariate_keys': ['age'],
                                  'gene_likelihood': 'nb', 'parameterization': 'mu-theta'}),
     'scvi-gene-no-batch': ('SCVI', {'categorical_covariate_keys': ['cls'], 'gene_likelihood': 'nb',
